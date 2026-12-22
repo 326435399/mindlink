@@ -1,0 +1,23 @@
+{
+  "name": "mindlink",
+  "version": "0.1.0",
+  "description": "本地优先的脑图笔记工具：XMind 式布局 + 双向链接 + 跨文件全局搜索",
+  "type": "module",
+  "private": true,
+  "scripts": {
+    "start": "node server.js",
+    "dev": "node --watch server.js",
+    "test": "node --test test/"
+  },
+  "keywords": [
+    "mindmap",
+    "notes",
+    "knowledge",
+    "bidirectional-links"
+  ],
+  "license": "MIT",
+  "dependencies": {
+    "fflate": "^0.8.4",
+    "mind-elixir": "^6.0.4"
+  }
+}
