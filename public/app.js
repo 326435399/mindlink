@@ -98,6 +98,7 @@ const state = {
   title: '',
   links: {},
   resolvedLinks: {},
+  incomingLinks: {},
   selectedNodeId: null,
   history: [],
   histIndex: -1,
@@ -284,6 +285,7 @@ async function deleteMap(meta) {
       state.title = '';
       state.links = {};
       state.resolvedLinks = {};
+      state.incomingLinks = {};
       state.selectedNodeId = null;
       state.history = [];
       state.histIndex = -1;
@@ -428,7 +430,177 @@ function isMindMenuOpen() {
   const m = getMindMenuEl();
   return Boolean(m && !m.hidden);
 }
+// 右键节点菜单里的「🔗 跳转链接 / 🪟 打开链接（独立窗口）」子菜单
+let ctxFlyout = null;
+let ctxFlyoutAnchor = null;
+let ctxFlyoutHideTimer = null;
+let ctxMenuToken = 0;
+
+function hideCtxFlyoutNow() {
+  clearTimeout(ctxFlyoutHideTimer);
+  if (ctxFlyout) ctxFlyout.classList.add('hidden');
+  if (ctxFlyoutAnchor) ctxFlyoutAnchor.classList.remove('active');
+  ctxFlyoutAnchor = null;
+}
+function scheduleHideCtxFlyout(delay = 180) {
+  clearTimeout(ctxFlyoutHideTimer);
+  ctxFlyoutHideTimer = setTimeout(hideCtxFlyoutNow, delay);
+}
+
+// 解析当前节点可供菜单 / 角标使用的全部跳转链接（节点链接 + 外部网页）
+function getNodeMenuLinks(nodeId) {
+  const resolved = state.resolvedLinks?.[nodeId];
+  let list = Array.isArray(resolved) ? resolved.slice() : [];
+  if (!list.length) {
+    list = (state.links?.[nodeId] || []).map((l) => {
+      if (l?.url) return { type: 'url', url: l.url, label: l.label || l.url, exists: true };
+      const raw = String(l?.to || '');
+      const sep = raw.indexOf(':');
+      if (sep <= 0) return null;
+      return { type: 'node', to: raw, mapId: raw.slice(0, sep), nodeId: raw.slice(sep + 1), label: '节点', mapTitle: '', exists: true };
+    }).filter(Boolean);
+  }
+  // 并入单向指向本节点的入链（旧单向数据 / 对方只写一边时，本节点也能看到角标与跳转菜单）
+  for (const inc of state.incomingLinks?.[nodeId] || []) {
+    if (!inc?.mapId || !inc?.nodeId) continue;
+    if (inc.mapId === state.currentMapId && inc.nodeId === nodeId) continue;
+    if (list.some((l) => l.type === 'node' && l.mapId === inc.mapId && l.nodeId === inc.nodeId)) continue;
+    list.push({
+      type: 'node',
+      mapId: inc.mapId,
+      mapTitle: inc.mapTitle || '',
+      nodeId: inc.nodeId,
+      label: inc.topic || '（空主题）',
+      exists: true,
+      incoming: true,
+    });
+  }
+  return list.filter((l) => l && ((l.type === 'url' && l.url) || (l.type === 'node' && l.mapId && l.nodeId)));
+}
+
+function ensureCtxFlyout() {
+  if (ctxFlyout?.isConnected) return ctxFlyout;
+  ctxFlyout = document.createElement('div');
+  ctxFlyout.className = 'ml-ctx-flyout hidden';
+  ctxFlyout.addEventListener('mouseenter', () => clearTimeout(ctxFlyoutHideTimer));
+  ctxFlyout.addEventListener('mouseleave', () => scheduleHideCtxFlyout());
+  ctxFlyout.addEventListener('mousedown', (e) => e.stopPropagation());
+  document.body.appendChild(ctxFlyout);
+  return ctxFlyout;
+}
+
+function showCtxFlyout(anchor, kind, nodeId) {
+  const links = getNodeMenuLinks(nodeId);
+  if (!links.length) return;
+  const flyout = ensureCtxFlyout();
+  clearTimeout(ctxFlyoutHideTimer);
+  if (ctxFlyoutAnchor && ctxFlyoutAnchor !== anchor) ctxFlyoutAnchor.classList.remove('active');
+  ctxFlyoutAnchor = anchor;
+  anchor.classList.add('active');
+  flyout.innerHTML = '';
+  const title = kind === 'jump' ? '🔗 跳转链接' : '🪟 打开链接（独立窗口）';
+  const tip = kind === 'jump' ? '点击在当前窗口跳转' : '在新独立窗口打开并聚焦';
+  flyout.appendChild(make('div', 'ml-fly-head', `${title} · ${links.length} 条 · ${tip}`));
+  for (const l of links) {
+    const btn = make('button', 'ml-fly-item');
+    btn.type = 'button';
+    btn.appendChild(make('span', 'ml-fly-ico', l.type === 'url' ? '🌐' : '🔗'));
+    const txt = make('div', 'ml-fly-txt');
+    txt.appendChild(make('div', 'ml-fly-name', l.label || '（空）'));
+    const isDead = l.type === 'node' && l.exists === false;
+    const meta = l.type === 'url' ? '外部网页' : `${l.mapTitle || ''}${isDead ? ' · 目标已失效' : ''}`;
+    txt.appendChild(make('div', 'ml-fly-meta', meta));
+    btn.appendChild(txt);
+    btn.title = l.type === 'url' ? l.url : (isDead ? '目标节点已不存在' : '点击在独立窗口打开这个节点');
+    btn.addEventListener('click', (e) => {
+      e.preventDefault();
+      e.stopPropagation();
+      hideCtxFlyoutNow();
+      closeMindMenu();
+      if (l.type === 'url') {
+        window.open(l.url, '_blank', 'noopener');
+      } else if (l.exists === false) {
+        toast('目标节点已不存在（可能已被删除）');
+      } else if (kind === 'jump') {
+        rememberHistoryNode(nodeId);
+        followNodeLink(l.mapId, l.nodeId);
+      } else {
+        openRefWindow({ mapId: l.mapId, nodeId: l.nodeId });
+      }
+    });
+    flyout.appendChild(btn);
+  }
+  flyout.classList.remove('hidden');
+  const a = anchor.getBoundingClientRect();
+  const fw = flyout.offsetWidth;
+  const fh = flyout.offsetHeight;
+  let left = a.right + 4;
+  if (left + fw > window.innerWidth - 8) left = a.left - fw - 4;
+  left = Math.max(8, left);
+  let top = a.top - 5;
+  if (top + fh > window.innerHeight - 8) top = window.innerHeight - fh - 8;
+  top = Math.max(8, top);
+  flyout.style.left = Math.round(left) + 'px';
+  flyout.style.top = Math.round(top) + 'px';
+}
+
+function clampMindMenu(list) {
+  if (!list) return;
+  const r = list.getBoundingClientRect();
+  if (!r.width || !r.height) return;
+  const maxLeft = Math.max(8, window.innerWidth - r.width - 8);
+  const maxTop = Math.max(8, window.innerHeight - r.height - 8);
+  const left = Math.min(Math.max(8, r.left), maxLeft);
+  const top = Math.min(Math.max(8, r.top), maxTop);
+  if (Math.abs(left - r.left) > 0.5) list.style.left = Math.round(left) + 'px';
+  if (Math.abs(top - r.top) > 0.5) list.style.top = Math.round(top) + 'px';
+}
+
+function decorateNodeContextMenu(nodeId) {
+  const menu = getMindMenuEl();
+  const list = menu?.querySelector('.menu-list');
+  if (!list) return;
+  for (const el of list.querySelectorAll('[data-ml-ctx]')) el.remove();
+  hideCtxFlyoutNow();
+  const links = getNodeMenuLinks(nodeId);
+  if (!links.length) {
+    clampMindMenu(list);
+    return;
+  }
+  const sep = document.createElement('li');
+  sep.className = 'ml-ctx-sep';
+  sep.dataset.mlCtx = '1';
+  list.appendChild(sep);
+  const addSub = (id, ico, label, kind) => {
+    const li = document.createElement('li');
+    li.id = id;
+    li.className = 'ml-ctx-sub';
+    li.dataset.mlCtx = '1';
+    const s1 = document.createElement('span');
+    s1.className = 'ml-ctx-label';
+    s1.textContent = `${ico} ${label}（${links.length}）`;
+    const s2 = document.createElement('span');
+    s2.className = 'key';
+    s2.textContent = '›';
+    li.appendChild(s1);
+    li.appendChild(s2);
+    li.addEventListener('mouseenter', () => showCtxFlyout(li, kind, nodeId));
+    li.addEventListener('mouseleave', () => scheduleHideCtxFlyout());
+    li.addEventListener('click', (e) => {
+      e.preventDefault();
+      e.stopPropagation();
+      showCtxFlyout(li, kind, nodeId);
+    });
+    list.appendChild(li);
+  };
+  addSub('ml-ctx-jump', '🔗', '跳转链接', 'jump');
+  addSub('ml-ctx-open', '🪟', '打开链接（独立窗口）', 'open');
+  // 追加自定义项后菜单变高：把原生菜单夹回视口内，避免底部「链接」项被屏幕裁掉
+  clampMindMenu(list);
+}
+
 function closeMindMenu() {
+  hideCtxFlyoutNow();
   const m = getMindMenuEl();
   if (m) m.hidden = true;
 }
@@ -634,6 +806,7 @@ async function openMap(mapId, { nodeId = null, pushHistory = true, focus = false
     state.title = rec.title;
     state.links = rec.links || {};
     state.resolvedLinks = rec.resolvedLinks || {};
+    state.incomingLinks = rec.incomingLinks || {};
     state.selectedNodeId = null;
     els.mapTitle.textContent = rec.title;
     els.emptyState.classList.add('hidden');
@@ -812,6 +985,7 @@ async function saveNow() {
     const saved = await api(`/api/maps/${state.currentMapId}`, jsonOptions('PUT', payload));
     state.links = saved.links || {};
     state.resolvedLinks = saved.resolvedLinks || {};
+    state.incomingLinks = saved.incomingLinks || {};
     const summary = {
       id: saved.id, title: saved.title, fileName: saved.fileName,
       createdAt: saved.createdAt, updatedAt: saved.updatedAt, nodeCount: saved.nodeCount,
@@ -1220,6 +1394,31 @@ const IMG_MAX_H = 680;
 function openImgMenu(ctx, x, y) {
   if (!els.imgMenu) return;
   state.imgMenuCtx = ctx;
+  hideCtxFlyoutNow();
+  for (const el of els.imgMenu.querySelectorAll('[data-ml-img-link]')) el.remove();
+  // 图片也属于节点：右键图片时若节点有跳转链接，同样给出「跳转链接 / 打开链接（独立窗口）」
+  const links = ctx?.nodeId ? getNodeMenuLinks(ctx.nodeId) : [];
+  if (links.length) {
+    const sep = make('div', 'im-sep');
+    sep.dataset.mlImgLink = '1';
+    els.imgMenu.appendChild(sep);
+    const head = make('div', 'im-head', `节点跳转链接（${links.length}）`);
+    head.dataset.mlImgLink = '1';
+    els.imgMenu.appendChild(head);
+    for (const [kind, ico, label] of [['jump', '🔗', '跳转链接'], ['open', '🪟', '打开链接（独立窗口）']]) {
+      const btn = make('button', 'im-item im-link-sub', `${ico} ${label}（${links.length}） ›`);
+      btn.type = 'button';
+      btn.dataset.mlImgLink = '1';
+      btn.addEventListener('mouseenter', () => showCtxFlyout(btn, kind, ctx.nodeId));
+      btn.addEventListener('mouseleave', () => scheduleHideCtxFlyout());
+      btn.addEventListener('click', (e) => {
+        e.preventDefault();
+        e.stopPropagation();
+        showCtxFlyout(btn, kind, ctx.nodeId);
+      });
+      els.imgMenu.appendChild(btn);
+    }
+  }
   els.imgMenu.classList.remove('hidden');
   const rect = els.imgMenu.getBoundingClientRect();
   const left = Math.max(8, Math.min(x, window.innerWidth - rect.width - 8));
@@ -1230,6 +1429,7 @@ function openImgMenu(ctx, x, y) {
 
 function closeImgMenu() {
   if (!els.imgMenu) return;
+  hideCtxFlyoutNow();
   els.imgMenu.classList.add('hidden');
   state.imgMenuCtx = null;
 }
@@ -1473,6 +1673,55 @@ function renderNodeMedia(el, node) {
   el.dataset.mlMedia = sig;
 }
 
+// 节点有跳转链接时显示清晰的角标（库自带 hyper-link 只有 8px 小字，几乎看不见）
+function syncLinkBadges() {
+  if (!mind) return;
+  for (const el of els.map.querySelectorAll('.me-tpc')) {
+    const node = el.nodeObj;
+    if (!node) continue;
+    const links = getNodeMenuLinks(node.id);
+    let badge = el.querySelector(':scope > .ml-link-badge');
+    if (!links.length) {
+      if (badge) badge.remove();
+      continue;
+    }
+    if (!badge) {
+      badge = document.createElement('span');
+      badge.className = 'ml-link-badge';
+      badge.setAttribute('role', 'link');
+      badge.addEventListener('pointerdown', (e) => { e.stopPropagation(); });
+      badge.addEventListener('click', (e) => {
+        e.preventDefault();
+        e.stopPropagation();
+        const tpc = badge.parentElement;
+        const nid = tpc?.nodeObj?.id;
+        if (!nid) return;
+        const first = getNodeMenuLinks(nid).find((l) => l.type === 'url' || l.exists !== false);
+        if (!first) { toast('目标节点已不存在'); return; }
+        if (state.selectedNodeId !== nid) {
+          state.selectedNodeId = nid;
+          try { mind?.selectNode(tpc); } catch { /* ignore */ }
+          renderInspector();
+        }
+        if (first.type === 'url') window.open(first.url, '_blank', 'noopener');
+        else {
+          rememberHistoryNode(nid);
+          followNodeLink(first.mapId, first.nodeId, { newWindow: e.shiftKey });
+        }
+      });
+      el.appendChild(badge);
+    }
+    if (badge.dataset.mlCount !== String(links.length)) {
+      badge.dataset.mlCount = String(links.length);
+      badge.textContent = '🔗';
+      if (links.length > 1) badge.appendChild(make('span', 'lb-count', String(links.length)));
+    }
+    const labels = links.map((l) => l.label || (l.type === 'url' ? l.url : '')).filter(Boolean);
+    badge.title = `有 ${links.length} 条跳转链接${labels.length ? '：' + labels.slice(0, 4).join(' / ') : ''}`
+      + '（点击在当前窗口跳转 · Shift+点击新窗口打开 · 右键节点可选任意一条）';
+  }
+}
+
 function applyNodeEnhancements() {
   if (!mind) return;
   state.applying = true;
@@ -1487,6 +1736,7 @@ function applyNodeEnhancements() {
       renderNodeMedia(el, node);
     }
     syncImageResizer();
+    syncLinkBadges();
   } finally {
     if (richObserver) richObserver.takeRecords();
     state.applying = false;
@@ -1864,6 +2114,7 @@ function applyHyperLinks(nodeId) {
   } finally {
     state.silent = false;
   }
+  syncLinkBadges();
   scheduleApply();
 }
 
@@ -1873,6 +2124,7 @@ async function refreshCurrentLinksFromServer() {
   if (!rec || rec.id !== state.currentMapId) return null;
   state.links = rec.links || {};
   state.resolvedLinks = rec.resolvedLinks || {};
+  state.incomingLinks = rec.incomingLinks || {};
   return rec;
 }
 
@@ -2587,7 +2839,10 @@ function bindEvents() {
     if (!e.target.closest('.search-wrap')) hideSearchResults();
     if (!e.target.closest('#richMenu')) closeRichMenu();
     if (!e.target.closest('#imgMenu')) closeImgMenu();
+    if (!e.target.closest('.ml-ctx-flyout') && !e.target.closest('.ml-ctx-sub')) hideCtxFlyoutNow();
   });
+  window.addEventListener('wheel', () => hideCtxFlyoutNow(), { passive: true, capture: true });
+  window.addEventListener('blur', () => hideCtxFlyoutNow());
 
   // 左键点图片只选中节点（拖右下角手柄可等比缩放）；右键图片弹「查看大图 / 复制图片」
   els.map.addEventListener('pointerdown', (e) => {
@@ -2682,6 +2937,19 @@ function bindEvents() {
     });
     synth.__mlInternal = true;
     tpc.dispatchEvent(synth);
+    // 原生菜单在 200ms 后才显示（MindElixir 内部 setTimeout），显示后追加「跳转链接 / 打开链接（独立窗口）」子菜单
+    const menuNodeId = tpc.nodeObj.id;
+    const token = ++ctxMenuToken;
+    let tries = 0;
+    const tryDecorate = () => {
+      if (token !== ctxMenuToken) return;
+      if (isMindMenuOpen()) {
+        decorateNodeContextMenu(menuNodeId);
+        return;
+      }
+      if (++tries < 14) setTimeout(tryDecorate, 50);
+    };
+    setTimeout(tryDecorate, 215);
   }, true);
 
   // 点击节点内图片：左键只选中节点（放大用右键「查看大图」）；点击行内链接 → 跳转
@@ -2814,6 +3082,7 @@ async function reloadCurrentMapFromServer(mapId, { preserveView = true, reason =
     state.title = rec.title;
     state.links = rec.links || {};
     state.resolvedLinks = rec.resolvedLinks || {};
+    state.incomingLinks = rec.incomingLinks || {};
     els.mapTitle.textContent = rec.title;
     const data = structuredClone(rec.data);
     if (selId) expandPath(data.nodeData, selId);
@@ -2877,6 +3146,7 @@ async function handleRemoteMapDeleted(id) {
   state.title = '';
   state.links = {};
   state.resolvedLinks = {};
+  state.incomingLinks = {};
   state.selectedNodeId = null;
   state.history = [];
   state.histIndex = -1;
