@@ -1,0 +1,77 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Neuron 播放器</title>
+  <style>
+    html, body { height: 100%; margin: 0; background: #0b0f16; color: #e5eaf2; font-family: "Microsoft YaHei", "PingFang SC", "Noto Sans SC", system-ui, sans-serif; }
+    body { display: flex; flex-direction: column; }
+    header { flex: none; display: flex; align-items: center; gap: 8px; padding: 8px 12px; font-size: 12px; color: #cbd5e1; background: #131a24; border-bottom: 1px solid #223044; }
+    header .t { font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; flex: 1; min-width: 0; }
+    header .hint { flex: none; font-size: 10px; color: #7f8ca0; white-space: nowrap; }
+    main { flex: 1; min-height: 0; display: flex; align-items: center; justify-content: center; background: #000; position: relative; }
+    video, iframe { width: 100%; height: 100%; border: 0; background: #000; display: block; }
+    video { object-fit: contain; }
+    .err { padding: 22px; text-align: center; font-size: 13px; line-height: 1.8; color: #fca5a5; }
+  </style>
+</head>
+<body>
+  <header><span class="t" id="ptitle">Neuron 播放器</span><span class="hint">可拖到副屏 / 与主窗口并排</span></header>
+  <main id="pstage"></main>
+  <script>
+    (function () {
+      const p = new URLSearchParams(location.search);
+      const title = p.get('title') || '视频播放';
+      const src = p.get('src') || '';
+      const embed = p.get('embed') || '';
+      const t = Math.max(0, Number(p.get('t')) || 0);
+      document.title = title + ' · Neuron';
+      document.getElementById('ptitle').textContent = title;
+      const stage = document.getElementById('pstage');
+      function fail(msg) {
+        stage.innerHTML = '';
+        const d = document.createElement('div');
+        d.className = 'err';
+        d.textContent = msg;
+        stage.appendChild(d);
+      }
+      try {
+        if (embed) {
+          const u = new URL(embed, location.href);
+          const ok = /^https?:$/.test(u.protocol) && /(^|\.)bilibili\.com$|(^|\.)youtube\.com$/.test(u.hostname);
+          if (!ok) throw new Error('不支持的嵌入地址');
+          const f = document.createElement('iframe');
+          f.src = u.href;
+          f.setAttribute('allow', 'autoplay; fullscreen; encrypted-media; picture-in-picture');
+          f.setAttribute('allowfullscreen', '');
+          f.referrerPolicy = 'no-referrer';
+          stage.appendChild(f);
+        } else if (src) {
+          const u = new URL(src, location.href);
+          if (!/^https?:$/.test(u.protocol)) throw new Error('不支持的视频地址');
+          const v = document.createElement('video');
+          v.controls = true;
+          v.autoplay = true;
+          v.playsInline = true;
+          v.src = u.href;
+          if (t > 0) {
+            v.addEventListener('loadedmetadata', function () {
+              try { v.currentTime = Math.min(t, Math.max(0, (v.duration || t) - 0.2)); } catch (e) { /* ignore */ }
+            }, { once: true });
+          }
+          v.addEventListener('error', function () {
+            fail('无法播放这个视频：文件可能不存在，或浏览器不支持该编码。');
+          });
+          stage.appendChild(v);
+          v.play().catch(function () { /* 自动播放被拦截时用户点一下即可 */ });
+        } else {
+          fail('缺少视频地址');
+        }
+      } catch (err) {
+        fail('打不开播放器：' + ((err && err.message) || err));
+      }
+    })();
+  </script>
+</body>
+</html>

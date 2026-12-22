@@ -526,3 +526,73 @@ test('HTTP API：/api/open 用系统默认程序打开附件（只接受 /assets
     await stop();
   }
 });
+
+test('HTTP API：附件定位 /api/reveal、/api/asset-path 与独立播放页 /player', async () => {
+  const { base, stop } = await startServer();
+  const prev = process.env.MINDLINK_NO_REVEAL;
+  process.env.MINDLINK_NO_REVEAL = '1';
+  try {
+    const png = Buffer.alloc(33);
+    Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]).copy(png, 0);
+    png.writeUInt32BE(13, 8);
+    png.write('IHDR', 12, 'ascii');
+    png.writeUInt32BE(64, 16);
+    png.writeUInt32BE(32, 20);
+    const up = await fetch(`${base}/api/assets`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'image/png', 'X-File-Name': encodeURIComponent('定位测试.png') },
+      body: png,
+    }).then((r) => r.json());
+
+    // 定位附件：打开 assets 文件夹并选中该文件（测试中不真正弹窗）
+    const rev = await fetch(`${base}/api/reveal`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ url: up.url }),
+    });
+    assert.equal(rev.status, 200);
+    const revData = await rev.json();
+    assert.equal(revData.ok, true);
+    assert.equal(revData.opened, false);
+    assert.equal(revData.file, path.join(revData.dir, up.url.split('/').pop()));
+    assert.ok(fs.existsSync(revData.file));
+
+    // 附件绝对路径（复制文件路径）
+    const info = await fetch(`${base}/api/asset-path?url=${encodeURIComponent(up.url)}`).then((r) => r.json());
+    assert.equal(info.ok, true);
+    assert.equal(info.path, revData.file);
+    assert.equal(info.dir, revData.dir);
+    assert.equal(info.name, up.url.split('/').pop());
+    const infoQuery = await fetch(`${base}/api/asset-path?url=${encodeURIComponent(up.url + '?t=1')}`).then((r) => r.json());
+    assert.equal(infoQuery.path, revData.file);
+
+    // 只接受库里的附件
+    for (const bad of ['/api/health', 'C:/Windows/win.ini', '../secret']) {
+      const r1 = await fetch(`${base}/api/reveal`, {
+        method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ url: bad }),
+      });
+      assert.equal(r1.status, 400, 'reveal 应拒绝 ' + bad);
+      const r2 = await fetch(`${base}/api/asset-path?url=${encodeURIComponent(bad)}`);
+      assert.equal(r2.status, 400, 'asset-path 应拒绝 ' + bad);
+    }
+    const missing = await fetch(`${base}/api/asset-path?url=${encodeURIComponent('/assets/0123456789abcdef0123.png')}`);
+    assert.equal(missing.status, 404);
+    const missingRev = await fetch(`${base}/api/reveal`, {
+      method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ url: '/assets/0123456789abcdef0123.png' }),
+    });
+    assert.equal(missingRev.status, 404);
+
+    // 独立播放页
+    const player = await fetch(`${base}/player`);
+    assert.equal(player.status, 200);
+    assert.match(player.headers.get('content-type') || '', /text\/html/);
+    const html = await player.text();
+    assert.ok(html.includes('Neuron 播放器'));
+    assert.ok(html.includes('ptitle'));
+    assert.ok(html.includes('requestPictureInPicture') === false);
+  } finally {
+    if (prev === undefined) delete process.env.MINDLINK_NO_REVEAL;
+    else process.env.MINDLINK_NO_REVEAL = prev;
+    await stop();
+  }
+});

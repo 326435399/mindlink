@@ -286,6 +286,9 @@ export function createHttpServer(vault) {
       if (method === 'GET' && (pathname === '/graph' || pathname === '/graph.html')) {
         return serveFile(res, path.join(PUBLIC_DIR, 'graph.html'));
       }
+      if (method === 'GET' && (pathname === '/player' || pathname === '/player.html')) {
+        return serveFile(res, path.join(PUBLIC_DIR, 'player.html'));
+      }
       if (method === 'GET' && pathname === '/favicon.ico') {
         res.writeHead(204);
         return res.end();
@@ -413,13 +416,33 @@ export function createHttpServer(vault) {
       if (method === 'POST' && pathname === '/api/reveal') {
         const body = await readJson(req).catch(() => ({}));
         const mapId = body && typeof body.mapId === 'string' ? body.mapId : '';
+        const rawUrl = body && typeof body.url === 'string' ? body.url.trim() : '';
+        let dir = vault.dir;
         let filePath = null;
         if (mapId) {
           filePath = vault.mapFilePath(mapId);
           if (!filePath) return sendJson(res, 404, { error: '脑图不存在' });
+        } else if (rawUrl) {
+          // 定位库里的某个附件（图片 / 视频 / 文档）：打开 assets 文件夹并选中该文件
+          const m = rawUrl.match(/^\/assets\/([^/?#]+)(?:[?#].*)?$/);
+          if (!m) return sendJson(res, 400, { error: '只支持定位库里的附件（/assets/…）' });
+          const asset = vault.assetPath(m[1]);
+          if (!asset) return sendJson(res, 404, { error: '附件不存在' });
+          dir = vault.assetsDir;
+          filePath = asset.path;
         }
-        const opened = revealInFileManager(vault.dir, filePath);
-        return sendJson(res, 200, { ok: true, opened, dir: vault.dir, file: filePath });
+        const opened = revealInFileManager(dir, filePath);
+        return sendJson(res, 200, { ok: true, opened, dir, file: filePath });
+      }
+
+      // ---------- 附件绝对路径（右键「复制文件路径」） ----------
+      if (method === 'GET' && pathname === '/api/asset-path') {
+        const raw = String(url.searchParams.get('url') || '').trim();
+        const m = raw.match(/^\/assets\/([^/?#]+)(?:[?#].*)?$/);
+        if (!m) return sendJson(res, 400, { error: '只支持库里的附件（/assets/…）' });
+        const asset = vault.assetPath(m[1]);
+        if (!asset) return sendJson(res, 404, { error: '附件不存在' });
+        return sendJson(res, 200, { ok: true, path: asset.path, dir: vault.assetsDir, name: m[1] });
       }
 
       // ---------- 用系统默认程序打开附件（Shift+单击 / 右键菜单） ----------
