@@ -1,0 +1,88 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>MindLink · 知识脑图</title>
+  <link rel="stylesheet" href="/vendor/mind-elixir/MindElixir.css">
+  <link rel="stylesheet" href="/static/style.css">
+</head>
+<body>
+  <div id="app">
+    <header id="topbar">
+      <div class="brand">MindLink</div>
+      <div class="nav">
+        <button id="btnBack" class="icon-btn" title="后退" disabled>←</button>
+        <button id="btnForward" class="icon-btn" title="前进" disabled>→</button>
+      </div>
+      <div id="mapTitle" class="map-title">未打开脑图</div>
+      <div class="search-wrap">
+        <input id="searchInput" type="search" placeholder="搜索全部脑图  Ctrl+K" autocomplete="off">
+        <div id="searchResults" class="search-results hidden"></div>
+      </div>
+      <div class="actions">
+        <span id="saveStatus" class="save-status"></span>
+        <button id="btnNew" class="btn">新建</button>
+        <label class="btn" for="fileImport">导入 XMind</label>
+        <input id="fileImport" type="file" accept=".xmind" hidden>
+      </div>
+    </header>
+
+    <div id="body">
+      <aside id="sidebar">
+        <div class="side-head">
+          <span>图库</span>
+          <button id="btnRefresh" class="icon-btn small" title="刷新列表">⟳</button>
+        </div>
+        <div id="mapList" class="map-list"></div>
+      </aside>
+
+      <main id="workspace">
+        <div id="map"></div>
+        <div id="emptyState" class="empty-state">
+          <div class="empty-title">还没有打开脑图</div>
+          <div class="empty-sub">左侧选一张图，或点右上角「新建 / 导入 XMind」</div>
+        </div>
+      </main>
+
+      <aside id="inspector">
+        <div class="side-head"><span>节点</span></div>
+        <div id="inspectorEmpty" class="hint">选中一个节点，查看它的备注、跳转链接和反向引用。</div>
+        <div id="inspectorBody" class="hidden">
+          <div class="field">
+            <div class="label">主题</div>
+            <div id="nodeTopic" class="topic-text"></div>
+          </div>
+          <div class="field">
+            <div class="label">备注 <span class="label-tip">（可被全局搜索）</span></div>
+            <textarea id="nodeNote" rows="4" placeholder="给这个节点写点补充说明…"></textarea>
+          </div>
+          <div class="field">
+            <div class="label">跳转链接（出链）</div>
+            <div id="outLinks" class="link-list"></div>
+            <button id="btnAddLink" class="btn small">＋ 添加跳转链接</button>
+          </div>
+          <div class="field">
+            <div class="label">被引用（反向链接）</div>
+            <div id="backLinks" class="link-list"></div>
+          </div>
+        </div>
+      </aside>
+    </div>
+
+    <div id="linkPicker" class="modal hidden">
+      <div class="modal-box">
+        <div class="modal-head">
+          <span>链接到哪个节点？</span>
+          <button id="btnClosePicker" class="icon-btn" title="关闭">×</button>
+        </div>
+        <input id="pickerInput" type="search" placeholder="输入关键词，搜索所有脑图里的节点…" autocomplete="off">
+        <div id="pickerResults" class="picker-results"></div>
+      </div>
+    </div>
+
+    <div id="toast" class="toast hidden"></div>
+  </div>
+  <script type="module" src="/static/app.js"></script>
+</body>
+</html>
