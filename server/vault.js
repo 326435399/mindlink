@@ -427,6 +427,16 @@ function wrapDocHtml(body) {
   </style></head><body>${body}</body></html>`;
 }
 
+function hashFileSha256(filePath) {
+  return new Promise((resolve, reject) => {
+    const hash = crypto.createHash('sha256');
+    const rs = fs.createReadStream(filePath);
+    rs.on('error', reject);
+    rs.on('data', (chunk) => hash.update(chunk));
+    rs.on('end', () => resolve(hash.digest('hex').slice(0, 20)));
+  });
+}
+
 function slugify(title) {
   const base = String(title || '未命名')
     .normalize('NFKC')
@@ -491,8 +501,38 @@ function convertXmindTopic(t, resolveImage) {
   return node;
 }
 
+// XMind 新画布的默认名字（「画布 1」「Canvas 1」「Sheet 1」「未命名」…）没有区分度：导入时优先用文件名
+const GENERIC_SHEET_TITLE = /^(?:画布|画板|canvas|sheet|工作表|页面|page|未命名(?:脑图|画布|画板)?)(?:\s*[-_#]?\s*\d+)?$/i;
+
+function importFileBase(filename) {
+  if (!filename) return '';
+  const base = String(filename).replace(/\\/g, '/').split('/').pop() || '';
+  return base.replace(/\.[^.\/]+$/, '').trim();
+}
+
 /**
- * 解析 .xmind（新版 zip + content.json）。返回 [{title, rootNode}]
+ * 导入 .xmind 时决定每张画布在 Neuron 库里的名字：
+ * - 有文件名：单画布直接用文件名；多画布用「文件名 - 画布名」，默认画布名（画布 1…）则用「文件名 2、文件名 3」
+ * - 没有文件名：用有意义的画布名 → 根主题 → 回退原画布名
+ */
+export function pickXmindImportTitle(sheetTitle, rootTopic, fileBase, index, total) {
+  const sheet = String(sheetTitle || '').trim();
+  const root = String(rootTopic || '').trim();
+  const meaningfulSheet = sheet && !GENERIC_SHEET_TITLE.test(sheet) ? sheet : '';
+  const base = String(fileBase || '').trim();
+  if (base) {
+    if (total <= 1) return base;
+    if (meaningfulSheet && meaningfulSheet !== base) return `${base} - ${meaningfulSheet}`;
+    return index === 0 ? base : `${base} ${index + 1}`;
+  }
+  if (meaningfulSheet) return meaningfulSheet;
+  const meaningfulRoot = root && !GENERIC_SHEET_TITLE.test(root) ? root : '';
+  if (meaningfulRoot) return meaningfulRoot;
+  return sheet || root || '导入的脑图';
+}
+
+/**
+ * 解析 .xmind（新版 zip + content.json）。返回 [{title, sheetTitle, rootNode}]
  * resolveImage(src) 可把 xmind 内部图片/资源引用转换成 {url,width,height}
  */
 export function parseXmindBuffer(buffer, resolveImage) {
@@ -521,8 +561,9 @@ export function parseXmindBuffer(buffer, resolveImage) {
     const rootTopic = sheet?.rootTopic;
     if (!rootTopic) continue;
     const rootNode = convertXmindTopic(rootTopic, resolveImage);
-    const title = String(sheet.title || rootNode.topic || '导入的脑图').trim() || '导入的脑图';
-    out.push({ title, rootNode });
+    const sheetTitle = String(sheet.title || '').trim();
+    const title = sheetTitle || String(rootNode.topic || '导入的脑图').trim() || '导入的脑图';
+    out.push({ title, sheetTitle, rootNode });
   }
   if (!out.length) throw new Error('xmind 文件里没有可导入的画布');
   return out;
@@ -570,6 +611,66 @@ export class Vault {
     if (docKind) result.docKind = docKind;
     if (!isVideo && !docKind) {
       const dims = imageDimensions(buffer, ext) || { width: 240, height: 160 };
+      const display = fitImageSize(dims.width, dims.height) || { width: 240, height: 160 };
+      result.naturalWidth = dims.width;
+      result.naturalHeight = dims.height;
+      result.width = display.width;
+      result.height = display.height;
+    }
+    return result;
+  }
+
+  /**
+   * 上传大文件（视频可达数百 MB / 数 GB）：HTTP 层先把请求体流式写到临时文件，不占内存；
+   * 这里按内容哈希把临时文件移到 assets 目录。浏览器原生格式（mp4 / webm / …）直接搬移；
+   * 需要转码的非原生视频（mkv / ts / avi …）再读入内存交给 ffmpeg，失败/无 ffmpeg 时保存原件。
+   */
+  async saveAssetFromFile(tempPath, { mime = '', filename = '', size = 0 } = {}) {
+    const cleanup = () => { try { fs.unlinkSync(tempPath); } catch { /* ignore */ } };
+    let ext = normalizeExt(extFromName(filename));
+    if (!ASSET_MIME_BY_EXT[ext]) ext = normalizeExt(ASSET_EXT_BY_MIME[String(mime).toLowerCase()] || '');
+    if (!ASSET_MIME_BY_EXT[ext]) {
+      cleanup();
+      throw new Error(
+        `不支持的文件类型：${mime || ext || '未知'}（支持 png / jpg / gif / webp / svg / bmp / mp4 / webm / mkv / ts / avi / mov / flv / wmv 等常见视频 / md / txt / pdf / docx / doc）`
+      );
+    }
+    const isVideo = VIDEO_EXTS.has(ext);
+    const needsTranscode = isVideo && !BROWSER_VIDEO_EXTS.has(ext);
+    if (needsTranscode) {
+      const buf = fs.readFileSync(tempPath);
+      cleanup();
+      return this.saveAssetPlayable(buf, { mime, filename });
+    }
+    const hash = await hashFileSha256(tempPath);
+    const fileName = `${hash}.${ext}`;
+    const full = path.join(this.assetsDir, fileName);
+    fs.mkdirSync(this.assetsDir, { recursive: true });
+    if (fs.existsSync(full)) {
+      cleanup();
+    } else {
+      try {
+        fs.renameSync(tempPath, full);
+      } catch {
+        fs.copyFileSync(tempPath, full);
+        cleanup();
+      }
+    }
+    const fileSize = size || fs.statSync(full).size;
+    const docKind = DOC_KIND_BY_EXT[ext] || '';
+    const result = {
+      url: `/assets/${fileName}`,
+      name: filename || fileName,
+      size: fileSize,
+      mime: ASSET_MIME_BY_EXT[ext],
+      fileName,
+      kind: isVideo ? 'video' : docKind ? 'document' : 'image',
+    };
+    if (isVideo) result.playable = BROWSER_VIDEO_EXTS.has(ext);
+    if (docKind) result.docKind = docKind;
+    if (!isVideo && !docKind) {
+      const buf = fs.readFileSync(full);
+      const dims = imageDimensions(buf, ext) || { width: 240, height: 160 };
       const display = fitImageSize(dims.width, dims.height) || { width: 240, height: 160 };
       result.naturalWidth = dims.width;
       result.naturalHeight = dims.height;
@@ -698,6 +799,13 @@ export class Vault {
         console.warn(`[vault] 跳过损坏的文件 ${name}: ${err.message}`);
       }
     }
+  }
+
+  /** 某张脑图在磁盘上的完整路径（用于在文件管理器中定位）；不存在返回 null */
+  mapFilePath(mapId) {
+    const rec = this.maps.get(mapId);
+    if (!rec) return null;
+    return path.join(this.dir, rec.fileName);
   }
 
   summary(rec) {
@@ -1304,7 +1412,8 @@ export class Vault {
     return results.slice(0, 100);
   }
 
-  importXmindBuffer(buffer) {
+  importXmindBuffer(buffer, opts = {}) {
+    const filename = typeof opts === 'string' ? opts : String(opts?.filename || '');
     let zipEntries = null;
     try {
       zipEntries = unzipSync(new Uint8Array(buffer));
@@ -1312,18 +1421,22 @@ export class Vault {
       zipEntries = null;
     }
     const sheets = parseXmindBuffer(buffer, (src) => (zipEntries ? this.resolveXmindImage(src, zipEntries) : null));
+    const fileBase = importFileBase(filename);
+    const total = sheets.length;
     const created = [];
-    for (const sheet of sheets) {
-      const rec = this.createRecord(sheet.title, sheet.rootNode);
+    sheets.forEach((sheet, index) => {
+      // 画布名是 XMind 默认的「画布 1」时不要拿来当标题：按导入的文件名命名
+      const title = pickXmindImportTitle(sheet.sheetTitle ?? sheet.title, sheet.rootNode?.topic, fileBase, index, total);
+      const rec = this.createRecord(title, sheet.rootNode);
       created.push(this.summary(rec));
-    }
+    });
     return created;
   }
 
   importXmindPath(filePath) {
     const full = path.resolve(String(filePath || ''));
     if (!fs.existsSync(full)) throw new Error(`文件不存在：${full}`);
-    return this.importXmindBuffer(fs.readFileSync(full));
+    return this.importXmindBuffer(fs.readFileSync(full), { filename: path.basename(full) });
   }
 
   /** 导出备份包（.mlpack = zip）：全部或单张脑图 + 所需附件，换电脑可完整恢复 */
@@ -1378,10 +1491,10 @@ export class Vault {
     try {
       zip = unzipSync(new Uint8Array(buffer));
     } catch {
-      throw new Error('不是有效的备份文件（无法解压）');
+      throw new Error('不是有效的 Neuron 文件 / 备份包（无法解压）');
     }
     const rawManifest = zip[BACKUP_MANIFEST] || zip['manifest.json'];
-    if (!rawManifest) throw new Error('备份文件里找不到 ' + BACKUP_MANIFEST + '（请确认选的是 MindLink 导出的 .mlpack 备份）');
+    if (!rawManifest) throw new Error('文件里找不到 ' + BACKUP_MANIFEST + '（请确认选的是 MindLink 导出的 .neuron 单文件或 .mlpack 备份）');
     let manifest;
     try {
       manifest = JSON.parse(strFromU8(rawManifest));

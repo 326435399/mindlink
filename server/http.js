@@ -2,6 +2,7 @@
 import http from 'node:http';
 import fs from 'node:fs';
 import path from 'node:path';
+import { spawn } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { Vault } from './vault.js';
 
@@ -41,6 +42,42 @@ const MIME = {
   '.mpeg': 'video/mpeg',
 };
 const MAX_BODY = 200 * 1024 * 1024;
+// 视频等附件：流式写入临时文件（不占内存），默认上限 20GB，可用环境变量 MINDLINK_MAX_UPLOAD_MB 调整
+const MAX_UPLOAD_MB = Math.max(1, Number(process.env.MINDLINK_MAX_UPLOAD_MB) || 20480);
+const MAX_UPLOAD_BYTES = MAX_UPLOAD_MB * 1024 * 1024;
+const MAX_UPLOAD_LABEL = MAX_UPLOAD_MB >= 1024 ? `${Math.round((MAX_UPLOAD_MB / 1024) * 10) / 10}GB` : `${MAX_UPLOAD_MB}MB`;
+
+// 下载 / 另存文件名：去掉 Windows 不允许的字符，限制长度
+function safeFileBase(name, fallback = '未命名') {
+  const clean = String(name || '')
+    .replace(/[\\/:*?"<>|\r\n\t]+/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim()
+    .slice(0, 80);
+  return clean || fallback;
+}
+
+// 用系统文件管理器显示文件夹（选中某个文件则定位到它）
+function revealInFileManager(dir, filePath, env = process.env) {
+  if (env.MINDLINK_NO_REVEAL) return false;
+  try {
+    let child;
+    if (process.platform === 'win32') {
+      child = filePath
+        ? spawn('explorer.exe', ['/select,', filePath], { detached: true, stdio: 'ignore' })
+        : spawn('explorer.exe', [dir], { detached: true, stdio: 'ignore' });
+    } else if (process.platform === 'darwin') {
+      child = spawn('open', filePath ? ['-R', filePath] : [dir], { detached: true, stdio: 'ignore' });
+    } else {
+      child = spawn('xdg-open', [dir], { detached: true, stdio: 'ignore' });
+    }
+    child.on('error', () => {});
+    child.unref();
+    return true;
+  } catch {
+    return false;
+  }
+}
 
 function sendJson(res, status, data) {
   const body = JSON.stringify(data);
@@ -54,6 +91,47 @@ function sendJson(res, status, data) {
 function sendText(res, status, text, type = 'text/plain; charset=utf-8') {
   res.writeHead(status, { 'Content-Type': type, 'Cache-Control': 'no-store' });
   res.end(text);
+}
+
+// 把请求体流式写到临时文件（用于大视频上传）；超过上限时以 413 拒绝
+function receiveToTempFile(req, destPath, limit) {
+  return new Promise((resolve, reject) => {
+    const out = fs.createWriteStream(destPath);
+    let size = 0;
+    let settled = false;
+    const cleanup = () => { try { fs.unlinkSync(destPath); } catch { /* ignore */ } };
+    const fail = (err) => {
+      if (settled) return;
+      settled = true;
+      try { out.destroy(); } catch { /* ignore */ }
+      cleanup();
+      reject(err);
+    };
+    req.on('data', (chunk) => {
+      if (settled) return;
+      size += chunk.length;
+      if (size > limit) {
+        try { req.pause(); } catch { /* ignore */ }
+        fail(Object.assign(new Error(`文件太大：单个附件上限 ${MAX_UPLOAD_LABEL}，请压缩或分段后再上传`), { status: 413 }));
+        return;
+      }
+      if (!out.write(chunk)) {
+        try { req.pause(); } catch { /* ignore */ }
+        out.once('drain', () => { try { req.resume(); } catch { /* ignore */ } });
+      }
+    });
+    req.on('end', () => {
+      if (settled) return;
+      out.end(() => {
+        if (settled) return;
+        settled = true;
+        resolve({ size });
+      });
+    });
+    req.on('error', (err) => fail(Object.assign(err || new Error('上传中断'), { status: 400 })));
+    req.on('aborted', () => fail(Object.assign(new Error('上传被中断'), { status: 400 })));
+    out.on('error', fail);
+  });
 }
 
 function readBody(req) {
@@ -290,26 +368,57 @@ export function createHttpServer(vault) {
       }
 
       if (method === 'POST' && pathname === '/api/assets') {
-        const buf = await readBody(req);
-        if (!buf.length) return sendJson(res, 400, { error: '文件内容为空' });
         const mime = String(req.headers['content-type'] || '').split(';')[0].trim();
         const rawName = String(req.headers['x-file-name'] || '');
         let filename = rawName;
         try { filename = decodeURIComponent(rawName); } catch { /* keep raw */ }
-        const saved = await vault.saveAssetPlayable(buf, { mime, filename });
+        // 大视频不再整块读进内存：先流式落到 assets 里的临时文件（最多 2GB），再按哈希入库
+        fs.mkdirSync(vault.assetsDir, { recursive: true });
+        const tmpPath = path.join(vault.assetsDir, `.upload-${process.pid}-${Date.now()}-${Math.random().toString(16).slice(2)}.tmp`);
+        const { size } = await receiveToTempFile(req, tmpPath, MAX_UPLOAD_BYTES);
+        if (!size) {
+          try { fs.unlinkSync(tmpPath); } catch { /* ignore */ }
+          return sendJson(res, 400, { error: '文件内容为空' });
+        }
+        const saved = await vault.saveAssetFromFile(tmpPath, { mime, filename, size });
         return sendJson(res, 201, saved);
       }
 
-      // ---------- 备份导出 / 恢复 ----------
+      // ---------- 数据文件夹信息 / 在文件管理器中打开 ----------
+      if (method === 'GET' && pathname === '/api/vault-info') {
+        return sendJson(res, 200, { dir: vault.dir, assetsDir: vault.assetsDir, count: vault.maps.size });
+      }
+      if (method === 'POST' && pathname === '/api/reveal') {
+        const body = await readJson(req).catch(() => ({}));
+        const mapId = body && typeof body.mapId === 'string' ? body.mapId : '';
+        let filePath = null;
+        if (mapId) {
+          filePath = vault.mapFilePath(mapId);
+          if (!filePath) return sendJson(res, 404, { error: '脑图不存在' });
+        }
+        const opened = revealInFileManager(vault.dir, filePath);
+        return sendJson(res, 200, { ok: true, opened, dir: vault.dir, file: filePath });
+      }
+
+      // ---------- 备份导出 / 单文件另存 / 打开恢复 ----------
       if (method === 'GET' && pathname === '/api/export') {
         const mapId = url.searchParams.get('mapId') || null;
         const buf = vault.exportBuffer(mapId);
         const stamp = new Date().toISOString().slice(0, 16).replace(/[-:]/g, '').replace('T', '-');
-        const fileName = mapId ? `mindlink-map-${mapId}-${stamp}.mlpack` : `mindlink-backup-${stamp}.mlpack`;
+        let fileName;
+        let disposition;
+        if (mapId) {
+          // 单个 Neuron：一个自包含的 .neuron 文件（可自由保存到任意文件夹，以后用「打开文件」直接打开）
+          fileName = `${safeFileBase(vault.maps.get(mapId)?.title, '未命名')}.neuron`;
+          disposition = `attachment; filename="neuron-${mapId}.neuron"; filename*=UTF-8''${encodeURIComponent(fileName)}`;
+        } else {
+          fileName = `mindlink-backup-${stamp}.mlpack`;
+          disposition = `attachment; filename="${fileName}"`;
+        }
         res.writeHead(200, {
           'Content-Type': 'application/zip',
           'Content-Length': buf.length,
-          'Content-Disposition': `attachment; filename="${fileName}"`,
+          'Content-Disposition': disposition,
           'Cache-Control': 'no-store',
         });
         res.end(buf);
@@ -334,7 +443,13 @@ export function createHttpServer(vault) {
         } else {
           const buf = await readBody(req);
           if (!buf.length) return sendJson(res, 400, { error: '空文件' });
-          created = vault.importXmindBuffer(buf);
+          // 上传原始 .xmind 时前端带上文件名（encodeURIComponent）：导入后的画布名优先用文件名，而不是 XMind 默认的「画布 1」
+          const rawName = req.headers['x-mindlink-filename'];
+          let filename = '';
+          if (rawName) {
+            try { filename = decodeURIComponent(String(rawName)); } catch { filename = String(rawName); }
+          }
+          created = vault.importXmindBuffer(buf, { filename });
         }
         const source = clientOf(req);
         for (const m of created) broadcast({ type: 'map-created', id: m.id, title: m.title }, source);

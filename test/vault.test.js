@@ -144,6 +144,32 @@ test('非法 xmind 给出可读错误', () => {
   assert.throws(() => parseXmindBuffer(Buffer.from('not a zip')), /无法解压/);
 });
 
+test('导入 .xmind 命名：优先用上传的文件名，而不是 XMind 默认的「画布 1」', () => {
+  const { vault } = tempVault();
+  const mk = (sheets) => Buffer.from(zipSync({ 'content.json': strToU8(JSON.stringify(sheets)) }));
+  const sheet = (title, rootTitle) => ({ id: 's-' + title, title, rootTopic: { id: 'r-' + title, title: rootTitle, children: { attached: [{ id: 'c', title: '子节点' }] } } });
+
+  // 单画布：画布名是默认「画布 1」→ 用文件名
+  let created = vault.importXmindBuffer(mk([sheet('画布 1', '冒险岛攻略')]), { filename: '冒险岛攻略.xmind' });
+  assert.deepEqual(created.map((m) => m.title), ['冒险岛攻略']);
+  assert.equal(vault.get(created[0].id).data.nodeData.children[0].topic, '子节点');
+
+  // 多画布：默认画布名用「文件名 / 文件名 2」；有意义的画布名用「文件名 - 画布名」
+  created = vault.importXmindBuffer(
+    mk([sheet('画布 1', 'a'), sheet('Canvas 2', 'b'), sheet('隐藏地图', 'c')]),
+    { filename: '冒险岛合集.xmind' }
+  );
+  assert.deepEqual(created.map((m) => m.title), ['冒险岛合集', '冒险岛合集 2', '冒险岛合集 - 隐藏地图']);
+
+  // 没有文件名：默认画布名退回根主题，有意义的画布名保留原样
+  created = vault.importXmindBuffer(mk([sheet('画布 1', '真正的主题'), sheet('路线图', 'x')]));
+  assert.deepEqual(created.map((m) => m.title), ['真正的主题', '路线图']);
+
+  // 带路径的文件名只取文件名部分，去掉扩展名
+  created = vault.importXmindBuffer(mk([sheet('Sheet 1', 'x')]), { filename: 'C:////资料////收纳////整理清单.xmind' });
+  assert.equal(created[0].title, '整理清单');
+});
+
 test('图片尺寸：PNG / GIF / JPEG，以及按最大尺寸等比缩放', () => {
   assert.deepEqual(imageDimensions(fakePng(1200, 600)), { width: 1200, height: 600 });
   assert.deepEqual(imageDimensions(fakeGif(64, 48)), { width: 64, height: 48 });
@@ -308,6 +334,32 @@ test('文档附件：md / txt / docx 预览转换，pdf 原样返回，doc 给�
   assert.equal(video.kind, 'video');
   assert.equal(video.width, undefined);
   await assert.rejects(() => vault.previewAsset('../../package.json'), /资源不存在/);
+});
+
+test('大文件流式入库 saveAssetFromFile：按哈希落盘、去重、清理临时文件', async () => {
+  const { vault } = tempVault();
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'mindlink-upload-'));
+  const bytes = Buffer.from('fake mp4 bytes for streaming upload');
+  const f1 = path.join(tmpDir, 'a.tmp');
+  fs.writeFileSync(f1, bytes);
+  const saved = await vault.saveAssetFromFile(f1, { mime: 'video/mp4', filename: '大视频.mp4', size: bytes.length });
+  assert.match(saved.url, /^\/assets\/[a-f0-9]{20}\.mp4$/);
+  assert.equal(saved.kind, 'video');
+  assert.equal(saved.playable, true);
+  assert.equal(saved.name, '大视频.mp4');
+  assert.equal(saved.size, bytes.length);
+  assert.equal(fs.existsSync(f1), false, '临时文件已搬进 assets');
+  // 同内容再传：去重（同一 url），临时文件被清理
+  const f2 = path.join(tmpDir, 'b.tmp');
+  fs.writeFileSync(f2, bytes);
+  const again = await vault.saveAssetFromFile(f2, { mime: 'video/mp4', filename: '另一个名字.mp4', size: bytes.length });
+  assert.equal(again.url, saved.url);
+  assert.equal(fs.existsSync(f2), false);
+  // 不支持的类型：报错并清理临时文件
+  const f3 = path.join(tmpDir, 'c.tmp');
+  fs.writeFileSync(f3, bytes);
+  await assert.rejects(() => vault.saveAssetFromFile(f3, { mime: 'application/zip', filename: 'x.zip' }), /不支持的文件类型/);
+  assert.equal(fs.existsSync(f3), false);
 });
 
 test('导入带图片与 GIF 的 xmind：资源落到 assets，节点 image 带尺寸', () => {

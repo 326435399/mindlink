@@ -5,6 +5,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { Vault } from '../server/vault.js';
 import { createHttpServer } from '../server/http.js';
+import { zipSync, strToU8 } from 'fflate';
 
 async function startServer() {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'mindlink-http-'));
@@ -351,5 +352,116 @@ test('HTTP API：只传 title 重命名，不丢节点与链接', async () => {
     assert.equal(list.maps.find((m) => m.id === a.id).title, '新名字');
   } finally {
     await stop();
+  }
+});
+
+test('HTTP API：导入 .xmind 用上传文件名命名（X-MindLink-Filename），不带文件名时用根主题', async () => {
+  const { base, stop } = await startServer();
+  try {
+    const sheets = [{ id: 's1', title: '画布 1', rootTopic: { id: 'r', title: '根主题', children: { attached: [{ id: 'c1', title: '子节点' }] } } }];
+    const zipBuf = Buffer.from(zipSync({ 'content.json': strToU8(JSON.stringify(sheets)) }));
+    const res = await fetch(`${base}/api/import/xmind`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/octet-stream', 'X-MindLink-Filename': encodeURIComponent('冒险岛地图.xmind') },
+      body: zipBuf,
+    });
+    assert.equal(res.status, 201);
+    const data = await res.json();
+    assert.equal(data.created[0].title, '冒险岛地图');
+    const map = await fetch(`${base}/api/maps/${data.created[0].id}`).then((r) => r.json());
+    assert.equal(map.title, '冒险岛地图');
+    assert.equal(map.data.nodeData.children[0].topic, '子节点');
+
+    // 不带文件名（旧调用 / 其它客户端）：画布名是默认「画布 1」时退回根主题
+    const res2 = await fetch(`${base}/api/import/xmind`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/octet-stream' },
+      body: zipBuf,
+    });
+    const data2 = await res2.json();
+    assert.equal(data2.created[0].title, '根主题');
+  } finally {
+    await stop();
+  }
+});
+
+test('HTTP API：单文件另存（.neuron）、重新打开、库文件夹信息与定位接口', async () => {
+  const { base, stop } = await startServer();
+  const other = await startServer();
+  const prevNoReveal = process.env.MINDLINK_NO_REVEAL;
+  process.env.MINDLINK_NO_REVEAL = '1';
+  try {
+    const created = await fetch(`${base}/api/maps`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ title: '冒险岛: 存档/测试?' }),
+    }).then((r) => r.json());
+    // 先上传一张真实小图作为附件（导出 .neuron 时一并打包）
+    const png = Buffer.alloc(33);
+    Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]).copy(png, 0);
+    png.writeUInt32BE(13, 8);
+    png.write('IHDR', 12, 'ascii');
+    png.writeUInt32BE(800, 16);
+    png.writeUInt32BE(400, 20);
+    const uploaded = await fetch(`${base}/api/assets`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'image/png', 'X-File-Name': encodeURIComponent('截图.png') },
+      body: png,
+    }).then((r) => r.json());
+    const map = await fetch(`${base}/api/maps/${created.id}`).then((r) => r.json());
+    map.data.nodeData.children = [{ id: 'n1', topic: '带图片的节点', image: { url: uploaded.url, width: 280, height: 140 } }];
+    await fetch(`${base}/api/maps/${created.id}`, {
+      method: 'PUT',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ data: map.data, links: {} }),
+    });
+
+    // 单图导出：一个自包含的 .neuron 文件（Content-Disposition 用文件名，非法字符被替换）
+    const exported = await fetch(`${base}/api/export?mapId=${created.id}`);
+    assert.equal(exported.status, 200);
+    const cd = exported.headers.get('content-disposition') || '';
+    assert.match(cd, /filename="neuron-m_[\w-]+\.neuron"/);
+    assert.match(cd, new RegExp("filename\\*=UTF-8''" + encodeURIComponent('冒险岛 存档 测试.neuron')));
+
+    // 用「打开」把 .neuron 载入另一个库：标题、节点、附件都回来
+    const fileBuf = Buffer.from(await exported.arrayBuffer());
+    const opened = await fetch(`${other.base}/api/import/backup`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/octet-stream', 'X-MindLink-Filename': encodeURIComponent('冒险岛 存档 测试.neuron') },
+      body: fileBuf,
+    });
+    assert.equal(opened.status, 201);
+    const got = await opened.json();
+    assert.equal(got.restored, 1);
+    assert.equal(got.maps[0].title, '冒险岛: 存档/测试?');
+    const back = await fetch(`${other.base}/api/maps/${created.id}`).then((r) => r.json());
+    assert.equal(back.data.nodeData.children[0].topic, '带图片的节点');
+    const asset = await fetch(`${other.base}${uploaded.url}`);
+    assert.equal(asset.status, 200);
+    assert.equal(asset.headers.get('content-type'), 'image/png');
+
+    // 库文件夹信息 + 在文件管理器中定位（测试里禁用真正弹窗，只校验返回的路径）
+    const info = await fetch(`${base}/api/vault-info`).then((r) => r.json());
+    assert.ok(info.dir && info.count === 1);
+    const reveal = await fetch(`${base}/api/reveal`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ mapId: created.id }),
+    }).then((r) => r.json());
+    assert.equal(reveal.ok, true);
+    assert.equal(reveal.opened, false);
+    assert.equal(reveal.file, path.join(info.dir, got.maps[0].fileName));
+    assert.ok(fs.existsSync(reveal.file));
+    const revealMissing = await fetch(`${base}/api/reveal`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ mapId: 'm_nope' }),
+    });
+    assert.equal(revealMissing.status, 404);
+  } finally {
+    if (prevNoReveal === undefined) delete process.env.MINDLINK_NO_REVEAL;
+    else process.env.MINDLINK_NO_REVEAL = prevNoReveal;
+    await stop();
+    await other.stop();
   }
 });
