@@ -113,7 +113,7 @@ test('HTTP：/api/graph 与 /graph 页面', async () => {
 
 test('SSE 多窗口同步：广播保存/创建/删除，并跳过发起改动的窗口', async () => {
   const vault = tempVault();
-  const { a } = seedNetwork(vault);
+  const { a, b } = seedNetwork(vault);
   const server = createHttpServer(vault);
   await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
   const base = `http://127.0.0.1:${server.address().port}`;
@@ -177,6 +177,17 @@ test('SSE 多窗口同步：广播保存/创建/删除，并跳过发起改动�
     });
     await sleep(300);
     assert.equal(events.some((e) => e.type === 'map-saved' && e.id === a.id), false);
+
+    // 网络图里建链接（发起方 winB / 客户端 winA）→ 其它窗口 winA 应收到 map-saved
+    const linkRes = await fetch(`${base}/api/links`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', 'X-MindLink-Client': 'winB' },
+      body: JSON.stringify({ from: { mapId: a.id, nodeId: 'a2' }, to: { mapId: b.id, nodeId: 'b2' } }),
+    });
+    assert.equal(linkRes.status, 201);
+    const linkEv = await waitEvent((e) => e.type === 'map-saved' && e.id === a.id);
+    assert.equal(linkEv.type, 'map-saved');
+    assert.equal(vault.get(a.id).links.a2.some((l) => l.to === `${b.id}:b2`), true);
 
     // 新建 / 删除广播
     const created = await fetch(`${base}/api/maps`, {

@@ -434,3 +434,58 @@ test('备份导出 / 恢复：脑图、富文本、行内链接、图片与文�
   assert.throws(() => dst.importBackupBuffer(Buffer.from('not a zip')), /无法解压/);
   assert.throws(() => dst.importBackupBuffer(Buffer.from(zipSync({ 'x.txt': strToU8('x') }))), /找不到/);
 });
+
+test('网络图建链接 linkNodes：跨图 / 同图 / 去重 / 防自链 / 校验节点', () => {
+  const { vault, dir } = tempVault();
+  const a = vault.create('图 A');
+  const b = vault.create('图 B');
+  const ma = vault.get(a.id);
+  ma.data.nodeData.children = [{ id: 'a1', topic: '甲一' }, { id: 'a2', topic: '甲二' }];
+  vault.save(a.id, { data: ma.data, links: {} });
+  const mb = vault.get(b.id);
+  mb.data.nodeData.children = [{ id: 'b1', topic: '乙一' }];
+  vault.save(b.id, { data: mb.data, links: {} });
+
+  // 跨图：a1 → b1
+  const r1 = vault.linkNodes(a.id, 'a1', b.id, 'b1');
+  assert.equal(r1.ok, true);
+  assert.equal(r1.created, true);
+  assert.equal(r1.mapId, a.id);
+  assert.deepEqual(r1.from, { mapId: a.id, nodeId: 'a1' });
+  assert.deepEqual(r1.to, { mapId: b.id, nodeId: 'b1' });
+  assert.deepEqual(vault.get(a.id).links.a1, [{ to: `${b.id}:b1` }]);
+  assert.equal(vault.backlinks(b.id, 'b1').length, 1);
+  assert.equal(vault.backlinks(b.id, 'b1')[0].nodeId, 'a1');
+  assert.ok(vault.graph().links.some((e) => e.kind === 'link' && e.source === `${a.id}:a1` && e.target === `${b.id}:b1`));
+
+  // 重复建立：不重复写入、不改动 updatedAt
+  const r2 = vault.linkNodes(a.id, 'a1', b.id, 'b1');
+  assert.equal(r2.ok, true);
+  assert.equal(r2.created, false);
+  assert.equal(vault.get(a.id).links.a1.length, 1);
+  assert.ok(vault.get(a.id).resolvedLinks.a1[0].exists);
+
+  // 同图：a1 → a2（节点 ID 跨图可能重名，必须带图 ID 区分）
+  const r3 = vault.linkNodes(a.id, 'a1', a.id, 'a2');
+  assert.equal(r3.created, true);
+  assert.deepEqual(vault.get(a.id).links.a1.map((l) => l.to), [`${b.id}:b1`, `${a.id}:a2`]);
+
+  // 防自链
+  const self = vault.linkNodes(a.id, 'a1', a.id, 'a1');
+  assert.equal(self.ok, false);
+  assert.equal(self.status, 400);
+  assert.match(self.error, /自己/);
+
+  // 缺参数 / 图不存在 / 节点不存在
+  assert.equal(vault.linkNodes('', 'a1', b.id, 'b1').status, 400);
+  assert.equal(vault.linkNodes('nope', 'a1', b.id, 'b1').status, 404);
+  assert.equal(vault.linkNodes(a.id, 'nope', b.id, 'b1').status, 404);
+  assert.equal(vault.linkNodes(a.id, 'a1', 'nope', 'b1').status, 404);
+  assert.equal(vault.linkNodes(a.id, 'a1', b.id, 'nope').status, 404);
+
+  // 重新加载：链接已落盘，指向目标图被删后自动清理
+  const reloaded = new Vault(dir);
+  assert.deepEqual(reloaded.get(a.id).links.a1, [{ to: `${b.id}:b1` }, { to: `${a.id}:a2` }]);
+  reloaded.delete(b.id);
+  assert.deepEqual(reloaded.get(a.id).links.a1, [{ to: `${a.id}:a2` }]);
+});

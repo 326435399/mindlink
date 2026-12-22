@@ -241,6 +241,17 @@ export function createHttpServer(vault) {
         return sendJson(res, 200, { backlinks: vault.backlinks(mapId, nodeId) });
       }
 
+      // 网络图里选中两个节点直接建知识链接：源节点 → 目标节点
+      if (method === 'POST' && pathname === '/api/links') {
+        const body = await readJson(req);
+        const result = vault.linkNodes(body?.from?.mapId, body?.from?.nodeId, body?.to?.mapId, body?.to?.nodeId);
+        if (!result.ok) return sendJson(res, result.status || 400, { error: result.error });
+        if (result.created) {
+          broadcast({ type: 'map-saved', id: result.mapId, updatedAt: result.updatedAt, nodeCount: result.nodeCount }, clientOf(req));
+        }
+        return sendJson(res, result.created ? 201 : 200, result);
+      }
+
       if (method === 'POST' && pathname === '/api/assets') {
         const buf = await readBody(req);
         if (!buf.length) return sendJson(res, 400, { error: '文件内容为空' });

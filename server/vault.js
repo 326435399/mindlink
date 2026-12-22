@@ -593,6 +593,43 @@ export class Vault {
     return this.get(id);
   }
 
+  /** 在网络图里直接建立一条知识链接：源节点 → 目标节点（只改唯一数据源里的 links） */
+  linkNodes(fromMapId, fromNodeId, toMapId, toNodeId) {
+    const fail = (status, error) => ({ ok: false, status, error });
+    const src = String(fromMapId || '');
+    const sNode = String(fromNodeId || '');
+    const dst = String(toMapId || '');
+    const dNode = String(toNodeId || '');
+    if (!src || !sNode || !dst || !dNode) return fail(400, '缺少源节点或目标节点');
+    const from = this.maps.get(src);
+    const to = this.maps.get(dst);
+    if (!from) return fail(404, '源 Neuron 不存在');
+    if (!to) return fail(404, '目标 Neuron 不存在');
+    if (!findNode(from.data?.nodeData, sNode)) return fail(404, '源节点不存在');
+    if (!findNode(to.data?.nodeData, dNode)) return fail(404, '目标节点不存在');
+    if (src === dst && sNode === dNode) return fail(400, '不能把节点链接到它自己');
+    const clean = this.pruneLinks(from.id, from.data, from.links || {});
+    const targetKey = `${dst}:${dNode}`;
+    const arr = Array.isArray(clean[sNode]) ? clean[sNode] : [];
+    const created = !arr.some((l) => l && l.to === targetKey);
+    if (created) {
+      arr.push({ to: targetKey });
+      clean[sNode] = arr;
+      from.links = clean;
+      from.updatedAt = new Date().toISOString();
+      this.write(from);
+    }
+    return {
+      ok: true,
+      created,
+      mapId: from.id,
+      from: { mapId: from.id, nodeId: sNode },
+      to: { mapId: to.id, nodeId: dNode },
+      updatedAt: from.updatedAt,
+      nodeCount: countNodes(from.data?.nodeData),
+    };
+  }
+
   /** 清掉 rich 行内链接里指向已不存在的图/节点的链接标记（保留文字） */
   pruneRichLinks(mapId, data) {
     walkNodes(data.nodeData, (node) => {

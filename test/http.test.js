@@ -201,3 +201,116 @@ test('HTTP API：整库备份导出与恢复接口', async () => {
     await other.stop();
   }
 });
+
+test('HTTP API：POST /api/links 在两个节点间建立知识链接', async () => {
+  const { base, stop } = await startServer();
+  try {
+    const a = await fetch(`${base}/api/maps`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ title: '源图' }),
+    }).then((r) => r.json());
+    const b = await fetch(`${base}/api/maps`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ title: '目标图' }),
+    }).then((r) => r.json());
+    const ma = await fetch(`${base}/api/maps/${a.id}`).then((r) => r.json());
+    ma.data.nodeData.children = [{ id: 's1', topic: '起点' }];
+    await fetch(`${base}/api/maps/${a.id}`, {
+      method: 'PUT',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ data: ma.data, links: {} }),
+    });
+    const mb = await fetch(`${base}/api/maps/${b.id}`).then((r) => r.json());
+    mb.data.nodeData.children = [{ id: 't1', topic: '目标' }];
+    await fetch(`${base}/api/maps/${b.id}`, {
+      method: 'PUT',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ data: mb.data, links: {} }),
+    });
+
+    const post = (body) => fetch(`${base}/api/links`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(body),
+    });
+    const createdRes = await post({ from: { mapId: a.id, nodeId: 's1' }, to: { mapId: b.id, nodeId: 't1' } });
+    assert.equal(createdRes.status, 201);
+    const created = await createdRes.json();
+    assert.equal(created.created, true);
+    assert.deepEqual(created.from, { mapId: a.id, nodeId: 's1' });
+
+    const got = await fetch(`${base}/api/maps/${a.id}`).then((r) => r.json());
+    assert.deepEqual(got.links.s1, [{ to: `${b.id}:t1` }]);
+    assert.equal(got.resolvedLinks.s1[0].label, '目标');
+    const backs = await fetch(`${base}/api/backlinks?mapId=${b.id}&nodeId=t1`).then((r) => r.json());
+    assert.equal(backs.backlinks[0].nodeId, 's1');
+    const graph = await fetch(`${base}/api/graph`).then((r) => r.json());
+    assert.equal(graph.links.some((e) => e.kind === 'link' && e.source === `${a.id}:s1` && e.target === `${b.id}:t1`), true);
+
+    // 再建同一条：200 且不重复
+    const dupRes = await post({ from: { mapId: a.id, nodeId: 's1' }, to: { mapId: b.id, nodeId: 't1' } });
+    assert.equal(dupRes.status, 200);
+    assert.equal((await dupRes.json()).created, false);
+    assert.equal((await fetch(`${base}/api/maps/${a.id}`).then((r) => r.json())).links.s1.length, 1);
+
+    // 自链 400；缺节点 404；缺参数 400
+    assert.equal((await post({ from: { mapId: a.id, nodeId: 's1' }, to: { mapId: a.id, nodeId: 's1' } })).status, 400);
+    assert.equal((await post({ from: { mapId: a.id, nodeId: 's1' }, to: { mapId: b.id, nodeId: 'nope' } })).status, 404);
+    assert.equal((await post({ from: { mapId: a.id }, to: { mapId: b.id, nodeId: 't1' } })).status, 400);
+  } finally {
+    await stop();
+  }
+});
+
+test('HTTP API：只传 title 重命名，不丢节点与链接', async () => {
+  const { base, stop } = await startServer();
+  try {
+    const a = await fetch(`${base}/api/maps`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ title: '旧名字' }),
+    }).then((r) => r.json());
+    const b = await fetch(`${base}/api/maps`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ title: '目标图' }),
+    }).then((r) => r.json());
+    const ma = await fetch(`${base}/api/maps/${a.id}`).then((r) => r.json());
+    const mb = await fetch(`${base}/api/maps/${b.id}`).then((r) => r.json());
+    const bRootId = mb.data.nodeData.id;
+    ma.data.nodeData.children = [{ id: 's1', topic: '起点' }, { id: 's2', topic: '第二点' }];
+    ma.links.s1 = [{ to: `${b.id}:${bRootId}` }];
+    await fetch(`${base}/api/maps/${a.id}`, {
+      method: 'PUT',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ data: ma.data, links: ma.links }),
+    });
+
+    const renamed = await fetch(`${base}/api/maps/${a.id}`, {
+      method: 'PUT',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ title: '  新名字  ' }),
+    }).then((r) => r.json());
+    assert.equal(renamed.title, '新名字');
+    assert.equal(renamed.nodeCount, 3);
+    assert.deepEqual(renamed.links.s1, [{ to: `${b.id}:${bRootId}` }]);
+    assert.equal(renamed.resolvedLinks.s1[0].label, '目标图');
+    assert.equal(renamed.data.nodeData.children[1].topic, '第二点');
+
+    // 只改标题的空/首尾空格；空字符串不覆盖原标题
+    const keep = await fetch(`${base}/api/maps/${a.id}`, {
+      method: 'PUT',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ title: '   ' }),
+    }).then((r) => r.json());
+    assert.equal(keep.title, '新名字');
+
+    // 列表接口拿到新名字
+    const list = await fetch(`${base}/api/maps`).then((r) => r.json());
+    assert.equal(list.maps.find((m) => m.id === a.id).title, '新名字');
+  } finally {
+    await stop();
+  }
+});
