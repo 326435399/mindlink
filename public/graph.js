@@ -19,6 +19,7 @@ const els = {
   detail: $('gDetail'),
   preview: $('gPreview'),
   nodeMenu: $('gNodeMenu'),
+  assetMenu: $('gAssetMenu'),
   sideToggle: $('gSideToggle'),
   search: $('gSearch'),
   tree: $('gTree'),
@@ -125,6 +126,112 @@ function closeGraphLightbox() {
   els.lightbox.classList.add('hidden');
   els.lbImg.removeAttribute('src');
   state.lightboxSrc = '';
+}
+
+// ---------------- 资源文件右键菜单（内置查看 / 默认程序打开 / 打开所在位置 / 复制路径） ----------------
+async function copyTextValue(text) {
+  const value = String(text ?? '');
+  if (!value) return false;
+  try {
+    if (navigator.clipboard?.writeText) { await navigator.clipboard.writeText(value); return true; }
+  } catch { /* 回退 */ }
+  try {
+    const ta = document.createElement('textarea');
+    ta.value = value;
+    ta.style.cssText = 'position:fixed;left:-9999px;top:0;opacity:0';
+    document.body.appendChild(ta);
+    ta.select();
+    document.execCommand('copy');
+    ta.remove();
+    return true;
+  } catch { return false; }
+}
+
+function isLocalAsset(item) {
+  return item && item.kind !== 'url' && /^\/assets\//i.test(String(item.url || ''));
+}
+
+async function copyGraphAssetPath(item) {
+  try {
+    const res = await fetch('/api/asset-path?url=' + encodeURIComponent(String(item.url || '')));
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok) throw new Error(data.error || `HTTP ${res.status}`);
+    const ok = await copyTextValue(data.path);
+    toast(ok ? `已复制文件路径：${data.path}` : `文件路径：${data.path}`, ok ? 3600 : 6000);
+  } catch (err) {
+    toast('获取文件路径失败：' + (err?.message || err));
+  }
+}
+
+async function revealGraphAsset(item) {
+  try {
+    const res = await fetch('/api/reveal', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ url: String(item.url || '') }),
+    });
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok) throw new Error(data.error || `HTTP ${res.status}`);
+    if (data.opened) {
+      toast('已在文件管理器中定位这个文件：' + (data.file || ''), 3400);
+      return;
+    }
+    const path = data.file || data.dir || '';
+    const ok = await copyTextValue(path);
+    toast(ok ? `系统没有打开文件管理器，已复制完整路径：${path}` : `文件位置：${path}`, ok ? 5600 : 7000);
+  } catch (err) {
+    toast('打开文件所在位置失败：' + (err?.message || err));
+  }
+}
+
+function closeGraphAssetMenu() {
+  els.assetMenu?.classList.add('hidden');
+  if (els.assetMenu) els.assetMenu.innerHTML = '';
+}
+
+function openGraphAssetMenu(item, x, y) {
+  if (!els.assetMenu || !item) return;
+  hideNodeMenu();
+  els.assetMenu.innerHTML = '';
+  const isUrl = item.kind === 'url';
+  const local = isLocalAsset(item);
+  const add = (label, onClick, title = '') => {
+    const btn = make('button', 'gn-item', label);
+    btn.type = 'button';
+    if (title) btn.title = title;
+    btn.addEventListener('click', (e) => {
+      e.preventDefault();
+      e.stopPropagation();
+      closeGraphAssetMenu();
+      onClick();
+    });
+    els.assetMenu.appendChild(btn);
+  };
+  const openInner = () => {
+    if (item.kind === 'image') openGraphLightbox(item.url, item.name || '');
+    else if (item.kind === 'video' || item.kind === 'url') openGraphMedia(item);
+    else openGraphDoc(item);
+  };
+  add(item.kind === 'image' ? '🔍 内置查看大图' : item.kind === 'video' ? '👁 内置播放视频' : isUrl ? '▶ 用内置播放器播放' : '👁 内置阅读文档',
+      openInner, '单击预览卡片里的同类元素也是内置打开');
+  add(isUrl ? '🌐 用浏览器打开网页' : '↗ 用系统默认程序打开',
+      () => (isUrl ? window.open(item.url, '_blank', 'noopener') : openExternally(item.url, item.name || item.title || '附件')),
+      'Shift+单击也是用外部程序打开');
+  if (local) {
+    els.assetMenu.appendChild(make('div', 'gn-sep'));
+    add('📂 打开文件所在位置', () => revealGraphAsset(item), '在文件管理器中选中这个文件；系统打不开文件管理器时自动复制完整路径');
+    add('📋 复制文件路径', () => copyGraphAssetPath(item), '复制这个文件在本机的完整路径');
+  } else if (isUrl) {
+    els.assetMenu.appendChild(make('div', 'gn-sep'));
+    add('📋 复制链接', async () => {
+      const ok = await copyTextValue(item.url);
+      toast(ok ? '已复制链接' : '复制链接失败', 2200);
+    });
+  }
+  els.assetMenu.classList.remove('hidden');
+  const rect = els.assetMenu.getBoundingClientRect();
+  els.assetMenu.style.left = Math.max(8, Math.min(x, window.innerWidth - rect.width - 8)) + 'px';
+  els.assetMenu.style.top = Math.max(8, Math.min(y, window.innerHeight - rect.height - 8)) + 'px';
 }
 
 function embedForUrl(item) {
@@ -830,6 +937,10 @@ function richRunsForNode(node) {
 function buildNodeCard(full, { interactive = false } = {}) {
   const card = make('div', 'np-node');
   const image = full.image;
+  const mediaList = Array.isArray(full.media) ? full.media : [];
+  if (image?.url) card.classList.add('has-image');
+  if (mediaList.length) card.classList.add('has-media');
+  if (String(full.topic ?? '').trim()) card.classList.add('has-text');
   if (image?.url) {
     const img = document.createElement('img');
     img.className = 'np-img';
@@ -839,12 +950,17 @@ function buildNodeCard(full, { interactive = false } = {}) {
     const w = Number(image.width);
     if (w > 0) img.style.width = w + 'px';
     if (interactive) {
-      img.title = '单击：内置放大查看 · Shift+单击：用系统默认程序打开';
+      img.title = '单击：内置放大查看 · Shift+单击：用系统默认程序打开 · 右键：所在位置 / 复制路径';
       img.addEventListener('click', (e) => {
         e.preventDefault();
         e.stopPropagation();
         if (e.shiftKey) openExternally(image.url, full.topic || '图片');
         else openGraphLightbox(image.url, full.topic || '');
+      });
+      img.addEventListener('contextmenu', (e) => {
+        e.preventDefault();
+        e.stopPropagation();
+        openGraphAssetMenu({ kind: 'image', url: image.url, name: full.topic || '图片' }, e.clientX, e.clientY);
       });
     }
     card.appendChild(img);
@@ -868,7 +984,7 @@ function buildNodeCard(full, { interactive = false } = {}) {
   }
   card.appendChild(text);
 
-  const media = Array.isArray(full.media) ? full.media : [];
+  const media = mediaList;
   if (media.length) {
     const box = make('div', 'np-media');
     for (const item of media) {
@@ -901,6 +1017,11 @@ function buildNodeCard(full, { interactive = false } = {}) {
             e.stopPropagation();
             openExternally(item.url, item.name || '视频');
           }, true);
+          wrap.addEventListener('contextmenu', (e) => {
+            e.preventDefault();
+            e.stopPropagation();
+            openGraphAssetMenu(item, e.clientX, e.clientY);
+          });
         }
         wrap.appendChild(video);
         wrap.appendChild(fb);
@@ -917,6 +1038,11 @@ function buildNodeCard(full, { interactive = false } = {}) {
             if (e.shiftKey) window.open(item.url, '_blank', 'noopener');
             else openGraphMedia(item);
           });
+          a.addEventListener('contextmenu', (e) => {
+            e.preventDefault();
+            e.stopPropagation();
+            openGraphAssetMenu(item, e.clientX, e.clientY);
+          });
         } else {
           a.target = '_blank';
           a.title = '在新标签页打开链接';
@@ -929,12 +1055,17 @@ function buildNodeCard(full, { interactive = false } = {}) {
         img.alt = item.name || '';
         img.loading = 'lazy';
         if (interactive) {
-          img.title = '单击：内置放大查看 · Shift+单击：用系统默认程序打开';
+          img.title = '单击：内置放大查看 · Shift+单击：用系统默认程序打开 · 右键：所在位置 / 复制路径';
           img.addEventListener('click', (e) => {
             e.preventDefault();
             e.stopPropagation();
             if (e.shiftKey) openExternally(item.url, item.name || '图片');
             else openGraphLightbox(item.url, item.name || full.topic || '');
+          });
+          img.addEventListener('contextmenu', (e) => {
+            e.preventDefault();
+            e.stopPropagation();
+            openGraphAssetMenu({ ...item, kind: 'image', name: item.name || '图片' }, e.clientX, e.clientY);
           });
         }
         box.appendChild(img);
@@ -952,6 +1083,11 @@ function buildNodeCard(full, { interactive = false } = {}) {
             e.stopPropagation();
             if (e.shiftKey) openExternally(item.url, item.name || name);
             else openGraphDoc(item);
+          });
+          a.addEventListener('contextmenu', (e) => {
+            e.preventDefault();
+            e.stopPropagation();
+            openGraphAssetMenu(item, e.clientX, e.clientY);
           });
         } else {
           a.target = '_blank';
@@ -1765,6 +1901,7 @@ function hideNodeMenu() {
 
 function openNodeMenu(node, x, y) {
   if (!els.nodeMenu) return;
+  closeGraphAssetMenu();
   els.nodeMenu.innerHTML = '';
   state.menuKey = node.id;
   const menu = els.nodeMenu;
@@ -1913,6 +2050,12 @@ function focusFirstMatch() {
 }
 
 function bindEvents() {
+  // Shift 按下状态：视频原生控件让出点击，保证 Shift+单击视频 = 用系统默认播放器打开
+  const setShiftHeld = (on) => document.body.classList.toggle('shift-held', Boolean(on));
+  window.addEventListener('keydown', (e) => { if (e.key === 'Shift') setShiftHeld(true); }, true);
+  window.addEventListener('keyup', (e) => { if (e.key === 'Shift') setShiftHeld(false); }, true);
+  window.addEventListener('blur', () => setShiftHeld(false));
+
   els.canvas.addEventListener('pointerdown', onPointerDown);
   els.canvas.addEventListener('pointermove', onPointerMove);
   els.canvas.addEventListener('pointerup', onPointerUp);
@@ -1923,7 +2066,11 @@ function bindEvents() {
   els.canvas.addEventListener('auxclick', (e) => { if (e.button === 1) e.preventDefault(); });
   els.canvas.addEventListener('mousedown', (e) => { if (e.button === 1) e.preventDefault(); });
   els.canvas.addEventListener('wheel', onWheel, { passive: false });
-  document.addEventListener('mousedown', (e) => { if (!e.target.closest?.('#gNodeMenu')) hideNodeMenu(); });
+  document.addEventListener('mousedown', (e) => {
+    if (!e.target.closest?.('#gNodeMenu')) hideNodeMenu();
+    if (!e.target.closest?.('#gAssetMenu')) closeGraphAssetMenu();
+  });
+  els.assetMenu?.addEventListener('mousedown', (e) => { e.preventDefault(); e.stopPropagation(); });
 
   els.search.addEventListener('input', () => {
     state.search = els.search.value || '';
@@ -2014,6 +2161,7 @@ function bindEvents() {
         hideNodeMenu();
         return;
       }
+      if (els.assetMenu && !els.assetMenu.classList.contains('hidden')) { closeGraphAssetMenu(); return; }
       if (els.lightbox && !els.lightbox.classList.contains('hidden')) { closeGraphLightbox(); return; }
       if (els.mediaModal && !els.mediaModal.classList.contains('hidden')) { closeGraphModal(); return; }
       if (state.linkFrom) {
