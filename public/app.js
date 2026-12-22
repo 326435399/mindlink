@@ -41,6 +41,9 @@ const els = {
   fileImport: $('fileImport'),
   btnExport: $('btnExport'),
   backupImport: $('backupImport'),
+  btnSaveFile: $('btnSaveFile'),
+  vaultPath: $('vaultPath'),
+  btnOpenVault: $('btnOpenVault'),
   btnRefresh: $('btnRefresh'),
   mapList: $('mapList'),
   map: $('map'),
@@ -183,7 +186,7 @@ function renderMapList() {
   }
   for (const meta of state.maps) {
     const item = make('div', 'map-item' + (meta.id === state.currentMapId ? ' active' : ''));
-    item.title = '打开这张脑图';
+    item.title = '打开这张脑图' + (meta.fileName ? '（库内文件：' + meta.fileName + '）' : '');
     item.appendChild(make('div', 'mi-title', meta.title));
     item.appendChild(make('div', 'mi-meta', `${meta.nodeCount} 个神经元`));
     const ren = make('button', 'mi-ren', '✎');
@@ -195,11 +198,11 @@ function renderMapList() {
     });
     item.appendChild(ren);
     const exp = make('button', 'mi-exp', '⬇');
-    exp.title = '导出这张脑图（含图片 / 视频 / 文档附件）';
+    exp.title = '另存为 .neuron 单文件（自己选保存位置，含图片 / 视频 / 文档附件；以后用顶栏「打开」即可载入）';
     exp.type = 'button';
     exp.addEventListener('click', (e) => {
       e.stopPropagation();
-      exportBackup(meta.id);
+      saveMapAsFile(meta.id);
     });
     item.appendChild(exp);
     const del = make('button', 'mi-del', '×');
@@ -1078,7 +1081,8 @@ function formatBytes(n) {
   if (!n) return '';
   if (n < 1024) return n + ' B';
   if (n < 1024 * 1024) return (n / 1024).toFixed(1) + ' KB';
-  return (n / 1024 / 1024).toFixed(1) + ' MB';
+  if (n < 1024 * 1024 * 1024) return (n / 1024 / 1024).toFixed(1) + ' MB';
+  return (n / 1024 / 1024 / 1024).toFixed(2) + ' GB';
 }
 
 function renderMediaSection(node) {
@@ -1090,7 +1094,6 @@ function renderMediaSection(node) {
   }
   for (const item of media) {
     const row = make('div', 'media-row');
-    row.title = '点击查看';
     row.appendChild(make('span', 'mr-ico', mediaIcon(item)));
     const label = make('div', 'mr-label');
     label.appendChild(make('div', 'mr-name', item.name || item.title || item.url));
@@ -1105,7 +1108,16 @@ function renderMediaSection(node) {
       removeMediaFromNode(node.id, item);
     });
     row.appendChild(remove);
-    row.addEventListener('click', () => openMediaItem(item));
+    if (item.kind === 'url') {
+      row.title = '点击在浏览器打开视频网页 · 按住 Shift 点击：用本站内置播放器打开';
+      row.addEventListener('click', (e) => {
+        if (e.shiftKey) openMediaItem(item);
+        else window.open(item.url, '_blank', 'noopener');
+      });
+    } else {
+      row.title = '点击查看';
+      row.addEventListener('click', () => openMediaItem(item));
+    }
     els.mediaList.appendChild(row);
   }
 }
@@ -1175,6 +1187,7 @@ async function attachVideoToNode(nodeId, file) {
   const ext = (file.name || '').toLowerCase().match(/\.([a-z0-9]+)$/)?.[1] || '';
   const nativeExt = /^(mp4|webm|m4v|ogv|ogg|3gp)$/.test(ext) || /^video\/(mp4|webm|ogg|3gpp)$/i.test(file.type || '');
   if (!nativeExt) toast(`正在上传 ${ext ? ext.toUpperCase() + ' ' : ''}视频${ext ? '并转码' : ''}，大文件需要等一会儿…`, 8000);
+  else if (file.size > 30 * 1024 * 1024) toast(`正在上传视频「${file.name || ''}」（${formatBytes(file.size)}），大文件需要等一会儿…`, 8000);
   try {
     const saved = await uploadAssetFile(file);
     const item = { kind: 'video', url: saved.url, name: saved.name || file.name || 'video.mp4', size: saved.size || file.size || 0 };
@@ -1274,7 +1287,7 @@ function confirmAddExternalVideo() {
   }
   const url = els.urlInput.value.trim();
   closeUrlModal();
-  addMediaAndSave(nodeId, { kind: 'url', provider: parsed.provider, url, title: parsed.title }, '已添加视频链接，点击节点卡片播放');
+  addMediaAndSave(nodeId, { kind: 'url', provider: parsed.provider, url, title: parsed.title }, '已添加视频链接：点击卡片在浏览器打开网页，按住 Shift 点击用内置播放器打开');
 }
 
 // ---------------- 查看器 / 播放器弹窗 ----------------
@@ -1681,13 +1694,15 @@ function renderNodeMedia(el, node) {
       box.appendChild(wrap);
     } else if (item.kind === 'url') {
       const card = make('div', 'ml-link-card');
-      card.title = '点击播放：' + (item.title || item.url);
+      card.title = '点击在浏览器打开视频网页：' + (item.title || item.url) + '（按住 Shift 点击：用本站内置播放器打开）';
       card.appendChild(make('span', 'ml-ico', '▶'));
       card.appendChild(make('span', 'ml-name', item.title || mediaLabel(item)));
       card.addEventListener('click', (e) => {
         e.preventDefault();
         e.stopPropagation();
-        openMediaItem(item);
+        // 普通点击：系统浏览器打开视频网页；Shift+点击：用本站内置播放器（弹窗 iframe）打开
+        if (e.shiftKey) openMediaItem(item);
+        else window.open(item.url, '_blank', 'noopener');
       });
       box.appendChild(card);
     } else {
@@ -1998,15 +2013,26 @@ async function addInlineLink(ctx, target) {
   }
 }
 
+const MAX_UPLOAD_BYTES = 20 * 1024 * 1024 * 1024; // 单个附件上限 20GB（服务端流式落盘，不占内存）
+
 async function uploadAssetFile(file) {
-  const res = await fetch('/api/assets', {
-    method: 'POST',
-    headers: {
-      'Content-Type': file.type || 'application/octet-stream',
-      'X-File-Name': encodeURIComponent(file.name || 'image.png'),
-    },
-    body: file,
-  });
+  if (file.size > MAX_UPLOAD_BYTES) {
+    throw new Error(`文件太大（${formatBytes(file.size)}）：单个附件上限 20GB，请压缩或分段后再添加`);
+  }
+  let res;
+  try {
+    res = await fetch('/api/assets', {
+      method: 'POST',
+      headers: {
+        'Content-Type': file.type || 'application/octet-stream',
+        'X-File-Name': encodeURIComponent(file.name || 'image.png'),
+      },
+      body: file,
+    });
+  } catch {
+    // 网络层失败（连接被重置 / 服务未启动）时 fetch 只会抛 "Failed to fetch"，这里换成能看懂的提示
+    throw new Error('上传中断：和本地服务的连接断开了。请确认本地服务仍在运行、磁盘空间足够，然后重试');
+  }
   let data = null;
   try { data = await res.json(); } catch { /* ignore */ }
   if (!res.ok) throw new Error(data?.error || `上传失败 (${res.status})`);
@@ -2402,14 +2428,20 @@ async function importXmindFile(file) {
     const buffer = await file.arrayBuffer();
     const res = await fetch('/api/import/xmind', {
       method: 'POST',
-      headers: { 'Content-Type': 'application/octet-stream', 'X-MindLink-Client': CLIENT_ID },
+      headers: {
+        'Content-Type': 'application/octet-stream',
+        'X-MindLink-Client': CLIENT_ID,
+        // 文件名参与导入命名：单画布直接叫文件名，多画布叫「文件名 - 画布名」（默认「画布 1」用「文件名 2」）
+        'X-MindLink-Filename': encodeURIComponent(file.name || ''),
+      },
       body: buffer,
     });
     const data = await res.json();
     if (!res.ok) throw new Error(data.error || '导入失败');
     await loadMaps();
     if (data.created?.length) {
-      toast(`已导入 ${data.created.length} 张脑图`);
+      const names = data.created.map((m) => m.title).filter(Boolean);
+      toast(`已导入 ${data.created.length} 张脑图：${names.slice(0, 3).join('、')}${names.length > 3 ? ' 等' : ''}`);
       await openMap(data.created[0].id, { pushHistory: true });
     }
   } catch (err) {
@@ -2436,6 +2468,74 @@ async function exportBackup(mapId = null) {
   toast(mapId ? '正在下载这张脑图的独立备份（含附件）' : '正在下载全部数据的备份（含图片 / 视频 / 文档）');
 }
 
+// ---------------- 单文件另存 / 打开 / 库文件夹 ----------------
+function fileSafeBase(name) {
+  return String(name || '未命名').replace(/[\\/:*?"<>|\r\n\t]+/g, ' ').replace(/\s+/g, ' ').trim().slice(0, 60) || '未命名';
+}
+
+// 把一张脑图另存为一个自包含的 .neuron 文件（zip：manifest + 全部附件），以后用「打开」选它即可载入
+async function saveMapAsFile(mapId = state.currentMapId) {
+  const meta = state.maps.find((m) => m.id === mapId);
+  if (!meta) { toast('先打开一张脑图，再另存为文件'); return; }
+  const suggestedName = fileSafeBase(meta.title) + '.neuron';
+  const url = '/api/export?mapId=' + encodeURIComponent(mapId);
+  if (typeof window.showSaveFilePicker === 'function') {
+    let handle = null;
+    try {
+      handle = await window.showSaveFilePicker({
+        suggestedName,
+        types: [{ description: 'Neuron 单文件 (.neuron)', accept: { 'application/octet-stream': ['.neuron'] } }],
+      });
+    } catch (err) {
+      if (err?.name === 'AbortError') return; // 用户在系统对话框里取消
+      handle = null; // 当前环境不支持 / 被拦截：回退为浏览器下载
+    }
+    if (handle) {
+      try {
+        try { await flushSave(); } catch { /* flushSave 内部已提示 */ }
+        const res = await fetch(url);
+        if (!res.ok) throw new Error('导出失败 (HTTP ' + res.status + ')');
+        const buf = await res.arrayBuffer();
+        const writable = await handle.createWritable();
+        await writable.write(buf);
+        await writable.close();
+        toast(`已另存为「${handle.name}」：含全部图片 / 视频 / 文档附件；以后点顶栏「打开」选它即可载入`, 3800);
+      } catch (err) {
+        toast('另存失败：' + (err?.message || err));
+      }
+      return;
+    }
+  }
+  try { await flushSave(); } catch { /* flushSave 内部已提示 */ }
+  downloadFromUrl(url);
+  toast(`已开始下载「${suggestedName}」（在浏览器下载文件夹）；以后点顶栏「打开」选它即可载入`, 3800);
+}
+
+async function openVaultFolder(mapId = null) {
+  try {
+    const res = await fetch('/api/reveal', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(mapId ? { mapId } : {}),
+    });
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok) throw new Error(data.error || 'HTTP ' + res.status);
+    toast(mapId ? '已在文件管理器中定位这张脑图的文件' : '已在文件管理器中打开库文件夹');
+  } catch (err) {
+    toast('打开文件夹失败：' + (err?.message || err));
+  }
+}
+
+async function loadVaultInfo() {
+  try {
+    const info = await api('/api/vault-info');
+    if (els.vaultPath) {
+      els.vaultPath.textContent = info.dir || '';
+      els.vaultPath.title = `每个 Neuron 都是这个文件夹里的一个单独文件（.mind.json）；图片 / 视频 / 文档在旁边的 assets 子文件夹：\n${info.dir}`;
+    }
+  } catch { /* ignore */ }
+}
+
 async function importBackupFile(file) {
   if (!file) return;
   try {
@@ -2450,7 +2550,11 @@ async function importBackupFile(file) {
     try { data = await res.json(); } catch { /* ignore */ }
     if (!res.ok) throw new Error(data?.error || `恢复失败 (${res.status})`);
     await loadMaps();
-    toast(`已恢复 ${data.restored} 张脑图与全部附件`);
+    if (/\.neuron$/i.test(file?.name || '') && data.maps?.length === 1) {
+      toast(`已打开「${data.maps[0].title}」：来自 .neuron 单文件（库中同名脑图已按文件内容更新）`, 3600);
+    } else {
+      toast(`已从文件载入 ${data.restored} 张脑图与全部附件`);
+    }
     if (data.maps?.length) {
       const want = state.currentMapId && state.maps.some((m) => m.id === state.currentMapId)
         ? state.currentMapId
@@ -2782,6 +2886,21 @@ function bindEvents() {
     if (file) importXmindFile(file);
   });
   els.btnExport.addEventListener('click', () => exportBackup(null));
+  els.btnSaveFile?.addEventListener('click', () => saveMapAsFile());
+  els.btnOpenVault?.addEventListener('click', () => openVaultFolder());
+  // 把 .neuron / .mlpack / .xmind 文件直接拖进窗口即可打开
+  document.addEventListener('dragover', (e) => {
+    if (e.dataTransfer?.types?.includes('Files')) e.preventDefault();
+  });
+  document.addEventListener('drop', (e) => {
+    const files = e.dataTransfer?.files ? [...e.dataTransfer.files] : [];
+    if (!files.length) return;
+    e.preventDefault();
+    const f = files[0];
+    if (/\.(neuron|mlpack|zip)$/i.test(f.name)) importBackupFile(f);
+    else if (/\.xmind$/i.test(f.name)) importXmindFile(f);
+    else toast('只支持拖入 .neuron / .mlpack 文件或 .xmind 脑图');
+  });
   els.backupImport.addEventListener('change', (e) => {
     const file = e.target.files?.[0];
     e.target.value = '';
@@ -3216,8 +3335,15 @@ function bindEvents() {
       else if (!els.linkPicker.classList.contains('hidden')) closeLinkPicker();
       hideSearchResults();
     }
-    if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 's') {
+    if ((e.ctrlKey || e.metaKey) && !e.altKey && e.key.toLowerCase() === 'o') {
       e.preventDefault();
+      els.backupImport.value = '';
+      els.backupImport.click();
+      return;
+    }
+    if ((e.ctrlKey || e.metaKey) && !e.altKey && e.key.toLowerCase() === 's') {
+      e.preventDefault();
+      if (e.shiftKey) { saveMapAsFile(); return; }
       flushSave().then(() => toast('已保存')).catch(() => {});
     }
   });
@@ -3389,6 +3515,7 @@ async function boot() {
   setupHistoryShortcuts();
   setupRefWindowEvents();
   setupSidebarUI();
+  loadVaultInfo();
   try {
     await loadMaps();
     const paramMapId = PAGE_PARAMS.get('mapId');
