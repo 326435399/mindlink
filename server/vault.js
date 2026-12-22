@@ -747,6 +747,107 @@ export class Vault {
     return out;
   }
 
+  /** 全库知识网络：所有 Neuron 的节点（按 `图ID:节点ID` 唯一键）+ 层级边 + 显式知识链接边 */
+  graph() {
+    const maps = [];
+    const nodes = [];
+    const edges = [];
+    const nodeByKey = new Map();
+    const edgeSeen = new Set();
+    const addEdge = (source, target, kind) => {
+      if (!source || !target || source === target) return;
+      if (!nodeByKey.has(source) || !nodeByKey.has(target)) return;
+      const key = `${kind}|${source}|${target}`;
+      if (edgeSeen.has(key)) return;
+      edgeSeen.add(key);
+      edges.push({ source, target, kind });
+    };
+    // 稳定顺序（创建时间），前端按这个顺序给不同 Neuron 分配颜色
+    const records = [...this.maps.values()]
+      .sort((a, b) => String(a.createdAt || '').localeCompare(String(b.createdAt || '')) || String(a.id).localeCompare(String(b.id)));
+    for (const m of records) {
+      maps.push({
+        id: m.id,
+        title: m.title,
+        nodeCount: countNodes(m.data?.nodeData),
+        updatedAt: m.updatedAt,
+      });
+      const walk = (n, parentKey) => {
+        if (!n || typeof n !== 'object') return;
+        const key = `${m.id}:${n.id}`;
+        if (nodeByKey.has(key)) return;
+        const tags = Array.isArray(n.tags)
+          ? n.tags.map((t) => (typeof t === 'string' ? t : t?.text || '')).filter(Boolean).slice(0, 12)
+          : [];
+        const item = {
+          id: key,
+          mapId: m.id,
+          nodeId: n.id,
+          mapTitle: m.title,
+          topic: String(n.topic || '（空主题）'),
+          degree: 0,
+        };
+        if (n.note) item.note = String(n.note).slice(0, 600);
+        if (tags.length) item.tags = tags;
+        if (n.image?.url) item.image = n.image.url;
+        if (Array.isArray(n.media) && n.media.length) item.mediaCount = n.media.length;
+        nodes.push(item);
+        nodeByKey.set(key, item);
+        if (parentKey) addEdge(parentKey, key, 'tree');
+        if (Array.isArray(n.children)) for (const c of n.children) walk(c, key);
+      };
+      if (m.data?.nodeData) walk(m.data.nodeData, null);
+    }
+    // 显式链接（节点链接面板 + 行内链接都记在 links 里）；行内链接若没登记到 links 也兜底扫描
+    const addTargetLink = (mapId, sourceId, to) => {
+      if (typeof to !== 'string') return;
+      const sep = to.indexOf(':');
+      if (sep <= 0) return;
+      const sourceKey = `${mapId}:${sourceId}`;
+      const targetKey = to;
+      if (!nodeByKey.has(sourceKey) || !nodeByKey.has(targetKey)) return;
+      if (sourceKey === targetKey) return;
+      addEdge(sourceKey, targetKey, 'link');
+    };
+    let externalUrls = 0;
+    for (const m of records) {
+      for (const [sourceId, arr] of Object.entries(m.links || {})) {
+        if (!Array.isArray(arr)) continue;
+        for (const l of arr) {
+          if (!l || typeof l !== 'object') continue;
+          if (typeof l.url === 'string' && l.url) externalUrls++;
+          if (typeof l.to === 'string') addTargetLink(m.id, sourceId, l.to);
+        }
+      }
+      walkNodes(m.data?.nodeData, (n) => {
+        if (!Array.isArray(n.rich)) return;
+        for (const r of n.rich) {
+          if (typeof r?.l === 'string' && r.l.startsWith('mindlink://')) {
+            addTargetLink(m.id, n.id, r.l.slice('mindlink://'.length));
+          }
+        }
+      });
+    }
+    for (const e of edges) {
+      const s = nodeByKey.get(e.source);
+      const t = nodeByKey.get(e.target);
+      if (s) s.degree++;
+      if (t) t.degree++;
+    }
+    return {
+      maps,
+      nodes,
+      links: edges,
+      externalUrls,
+      counts: {
+        neurons: nodes.length,
+        knowledgeLinks: edges.filter((e) => e.kind === 'link').length,
+        treeLinks: edges.filter((e) => e.kind === 'tree').length,
+      },
+      generatedAt: new Date().toISOString(),
+    };
+  }
+
   backlinks(mapId, nodeId) {
     const target = `${mapId}:${nodeId}`;
     const out = [];

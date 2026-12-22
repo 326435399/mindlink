@@ -108,11 +108,45 @@ function serveFile(res, filePath, options = {}) {
 export function createHttpServer(vault) {
   if (!(vault instanceof Vault)) vault = new Vault(vault);
 
-  return http.createServer(async (req, res) => {
+  // ---- 多窗口实时同步：SSE 事件流 ----
+  // 每个窗口带自己的 X-MindLink-Client / ?client= 标识；保存后向其它窗口广播，源窗口自己跳过
+  const sseClients = new Set();
+  const clientOf = (req) => String(req.headers['x-mindlink-client'] || '');
+  const broadcast = (event, sourceClient = '') => {
+    const payload = `data: ${JSON.stringify(event)}\n\n`;
+    for (const c of sseClients) {
+      if (sourceClient && c.clientId === sourceClient) continue;
+      try { c.res.write(payload); } catch { /* 连接已断开 */ }
+    }
+  };
+
+  const server = http.createServer(async (req, res) => {
     try {
       const url = new URL(req.url, 'http://127.0.0.1');
       const pathname = decodeURIComponent(url.pathname);
       const method = req.method || 'GET';
+
+      // ---------- 多窗口同步事件流（SSE） ----------
+      if (method === 'GET' && pathname === '/api/events') {
+        const clientId = url.searchParams.get('client') || clientOf(req);
+        res.writeHead(200, {
+          'Content-Type': 'text/event-stream; charset=utf-8',
+          'Cache-Control': 'no-cache, no-transform',
+          Connection: 'keep-alive',
+          'X-Accel-Buffering': 'no',
+        });
+        res.write('retry: 1500\n\n');
+        const client = { res, clientId };
+        sseClients.add(client);
+        const ping = setInterval(() => {
+          try { res.write(': ping\n\n'); } catch { /* ignore */ }
+        }, 20000);
+        req.on('close', () => {
+          clearInterval(ping);
+          sseClients.delete(client);
+        });
+        return;
+      }
 
       // ---------- 静态页面 ----------
       if (method === 'GET' && (pathname === '/' || pathname === '/index.html')) {
@@ -128,6 +162,9 @@ export function createHttpServer(vault) {
         const name = pathname.slice('/vendor/mind-elixir/'.length);
         if (!VENDOR_FILES.has(name)) return sendText(res, 404, 'Not Found');
         return serveFile(res, path.join(VENDOR_DIR, name));
+      }
+      if (method === 'GET' && (pathname === '/graph' || pathname === '/graph.html')) {
+        return serveFile(res, path.join(PUBLIC_DIR, 'graph.html'));
       }
       if (method === 'GET' && pathname === '/favicon.ico') {
         res.writeHead(204);
@@ -160,7 +197,9 @@ export function createHttpServer(vault) {
         if (method === 'GET') return sendJson(res, 200, { maps: vault.list() });
         if (method === 'POST') {
           const body = await readJson(req);
-          return sendJson(res, 201, vault.create(body.title));
+          const created = vault.create(body.title);
+          broadcast({ type: 'map-created', id: created.id }, clientOf(req));
+          return sendJson(res, 201, created);
         }
         return sendJson(res, 405, { error: 'Method Not Allowed' });
       }
@@ -175,12 +214,19 @@ export function createHttpServer(vault) {
         if (method === 'PUT') {
           const body = await readJson(req);
           const saved = vault.save(id, body);
+          if (saved) broadcast({ type: 'map-saved', id, updatedAt: saved.updatedAt, nodeCount: saved.nodeCount }, clientOf(req));
           return saved ? sendJson(res, 200, saved) : sendJson(res, 404, { error: '脑图不存在' });
         }
         if (method === 'DELETE') {
-          return vault.delete(id) ? (res.writeHead(204), res.end()) : sendJson(res, 404, { error: '脑图不存在' });
+          const deleted = vault.delete(id);
+          if (deleted) broadcast({ type: 'map-deleted', id }, clientOf(req));
+          return deleted ? (res.writeHead(204), res.end()) : sendJson(res, 404, { error: '脑图不存在' });
         }
         return sendJson(res, 405, { error: 'Method Not Allowed' });
+      }
+
+      if (method === 'GET' && pathname === '/api/graph') {
+        return sendJson(res, 200, vault.graph());
       }
 
       if (method === 'GET' && pathname === '/api/search') {
@@ -226,6 +272,7 @@ export function createHttpServer(vault) {
         const buf = await readBody(req);
         if (!buf.length) return sendJson(res, 400, { error: '空文件' });
         const maps = vault.importBackupBuffer(buf);
+        broadcast({ type: 'maps-reloaded', reason: 'backup', count: maps.length }, clientOf(req));
         return sendJson(res, 201, { restored: maps.length, maps });
       }
 
@@ -241,6 +288,8 @@ export function createHttpServer(vault) {
           if (!buf.length) return sendJson(res, 400, { error: '空文件' });
           created = vault.importXmindBuffer(buf);
         }
+        const source = clientOf(req);
+        for (const m of created) broadcast({ type: 'map-created', id: m.id, title: m.title }, source);
         return sendJson(res, 201, { created });
       }
 
@@ -250,6 +299,13 @@ export function createHttpServer(vault) {
       return sendJson(res, status, { error: err?.message || '服务器错误' });
     }
   });
+  server.on('close', () => {
+    for (const c of sseClients) {
+      try { c.res.end(); } catch { /* ignore */ }
+    }
+    sseClients.clear();
+  });
+  return server;
 }
 
 export { PUBLIC_DIR, VENDOR_DIR };
