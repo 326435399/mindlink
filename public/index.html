@@ -54,6 +54,16 @@
             <div id="nodeTopic" class="topic-text"></div>
           </div>
           <div class="field">
+            <div class="label">图片 / GIF</div>
+            <div id="nodeImageBox" class="image-box"></div>
+            <div class="img-actions">
+              <button id="btnPickImage" class="btn small" type="button">＋ 添加图片 / GIF</button>
+              <button id="btnRemoveImage" class="btn small hidden" type="button">移除图片</button>
+            </div>
+            <input id="imageFileInput" type="file" accept="image/png,image/jpeg,image/gif,image/webp,image/svg+xml,image/bmp" hidden>
+            <div class="hint-inline">支持 PNG / JPG / GIF 动图；可直接 Ctrl+V 粘贴或把图片拖到节点上</div>
+          </div>
+          <div class="field">
             <div class="label">备注 <span class="label-tip">（可被全局搜索）</span></div>
             <textarea id="nodeNote" rows="4" placeholder="给这个节点写点补充说明…"></textarea>
           </div>

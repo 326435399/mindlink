@@ -19,6 +19,10 @@ const els = {
   inspectorBody: $('inspectorBody'),
   nodeTopic: $('nodeTopic'),
   nodeNote: $('nodeNote'),
+  nodeImageBox: $('nodeImageBox'),
+  btnPickImage: $('btnPickImage'),
+  btnRemoveImage: $('btnRemoveImage'),
+  imageFileInput: $('imageFileInput'),
   outLinks: $('outLinks'),
   btnAddLink: $('btnAddLink'),
   backLinks: $('backLinks'),
@@ -151,6 +155,38 @@ async function deleteMap(meta) {
 }
 
 // ---------------- 脑图挂载 ----------------
+// 固定为 XMind 逻辑图（右向）风格：白底卡片 + 灰色细边 + 暖色分支线
+const ML_THEME = {
+  ...MindElixir.THEME,
+  name: 'MindLink Light',
+  palette: ['#e8813a', '#e25b45', '#d7a13c', '#3f9e6e', '#3d8bd9', '#8a6bd6', '#cf5c94', '#6b7280'],
+  cssVar: {
+    ...MindElixir.THEME.cssVar,
+    '--node-gap-x': '26px',
+    '--node-gap-y': '10px',
+    '--main-gap-x': '52px',
+    '--main-gap-y': '32px',
+    '--root-radius': '10px',
+    '--main-radius': '8px',
+    '--root-color': '#1f2328',
+    '--root-bgcolor': '#ffffff',
+    '--root-border-color': '#8d949e',
+    '--main-border': '1px solid #c9ced6',
+    '--main-color': '#1f2328',
+    '--main-bgcolor': '#ffffff',
+    '--main-bgcolor-transparent': '#ffffff',
+    '--topic-padding': '4px 8px',
+    '--color': '#4b5563',
+    '--bgcolor': '#f6f7f9',
+    '--selected': '#2f6fed',
+    '--accent-color': '#e8813a',
+    '--panel-color': '#333333',
+    '--panel-bgcolor': '#ffffff',
+    '--panel-border-color': '#e5e7eb',
+    '--map-padding': '40px 60px',
+  },
+};
+
 function destroyMind() {
   if (!mind) return;
   try { mind.destroy(); } catch { /* ignore */ }
@@ -162,12 +198,13 @@ async function mountMind(data) {
   els.map.innerHTML = '';
   mind = new MindElixir({
     el: els.map,
-    direction: data.direction ?? MindElixir.RIGHT,
+    // 固定布局：只要右向逻辑图（不提供左向/双侧/向下切换）
+    direction: MindElixir.RIGHT,
     editable: true,
     toolBar: true,
     keypress: true,
     contextMenu: { locale: zh_CN },
-    theme: MindElixir.THEME,
+    theme: ML_THEME,
     scaleMin: 0.3,
     scaleMax: 2.4,
     overflowHidden: false,
@@ -187,7 +224,9 @@ async function mountMind(data) {
       renderInspector();
     }
   });
-  const err = await mind.init(structuredClone(data));
+  const initData = structuredClone(data);
+  initData.direction = 1;
+  const err = await mind.init(initData);
   if (err) throw err;
   try { mind.scaleFit(); } catch { /* ignore */ }
   await nextFrame();
@@ -207,8 +246,7 @@ function serializeCurrentData() {
     }
     return out;
   };
-  const data = { nodeData: cleanNode(raw.nodeData) };
-  if (raw.direction !== undefined) data.direction = raw.direction;
+  const data = { nodeData: cleanNode(raw.nodeData), direction: 1 };
   if (Array.isArray(raw.arrows) && raw.arrows.length) data.arrows = raw.arrows;
   if (Array.isArray(raw.summaries) && raw.summaries.length) data.summaries = raw.summaries;
   return data;
@@ -398,8 +436,94 @@ function renderInspector() {
   els.inspectorBody.classList.remove('hidden');
   els.nodeTopic.textContent = node.topic || '（空主题）';
   els.nodeNote.value = node.note || '';
+  renderImageSection(node);
   renderOutLinks(nodeId);
   loadBacklinks(nodeId);
+}
+
+function renderImageSection(node) {
+  els.nodeImageBox.innerHTML = '';
+  const img = node?.image;
+  if (img?.url) {
+    const preview = document.createElement('img');
+    preview.src = img.url;
+    preview.alt = '节点图片';
+    els.nodeImageBox.appendChild(preview);
+    const isGif = /\.gif(\?|$)/i.test(img.url);
+    els.nodeImageBox.appendChild(
+      make('div', 'img-meta', `已嵌入 ${img.width}×${img.height}${isGif ? ' · GIF 动图' : ''}`)
+    );
+    els.btnRemoveImage.classList.remove('hidden');
+  } else {
+    els.nodeImageBox.appendChild(make('div', 'img-empty', '还没有图片'));
+    els.btnRemoveImage.classList.add('hidden');
+  }
+}
+
+async function uploadAssetFile(file) {
+  const res = await fetch('/api/assets', {
+    method: 'POST',
+    headers: {
+      'Content-Type': file.type || 'application/octet-stream',
+      'X-File-Name': encodeURIComponent(file.name || 'image.png'),
+    },
+    body: file,
+  });
+  let data = null;
+  try { data = await res.json(); } catch { /* ignore */ }
+  if (!res.ok) throw new Error(data?.error || `上传失败 (${res.status})`);
+  return data;
+}
+
+function setNodeImage(nodeId, image) {
+  const el = findNodeElement(nodeId);
+  if (!el || !mind) return false;
+  state.silent = true;
+  try {
+    mind.reshapeNode(el, { image });
+    if (typeof mind.layout === 'function') mind.layout();
+    if (typeof mind.linkDiv === 'function') mind.linkDiv();
+    // layout() 会重建节点 DOM，重新选中以保持高亮与键盘操作
+    const again = findNodeElement(nodeId);
+    if (again) {
+      try { mind.selectNode(again); } catch { /* ignore */ }
+    }
+  } finally {
+    state.silent = false;
+  }
+  return true;
+}
+
+function isImageFile(file) {
+  return /^image\//.test(file?.type || '') || /\.(png|jpe?g|gif|webp|svg|bmp)$/i.test(file?.name || '');
+}
+
+async function attachImageToNode(nodeId, file) {
+  if (!file) return;
+  if (!isImageFile(file)) {
+    toast('目前只支持图片 / GIF（视频嵌入留待下一步）');
+    return;
+  }
+  try {
+    const asset = await uploadAssetFile(file);
+    const ok = setNodeImage(nodeId, { url: asset.url, width: asset.width || 240, height: asset.height || 160 });
+    if (!ok) { toast('节点已不存在'); return; }
+    scheduleSave();
+    await flushSave();
+    renderInspector();
+    const isGif = /gif/i.test(file.type || '') || /\.gif$/i.test(file.name || '');
+    toast(isGif ? '已嵌入 GIF 动图' : '已嵌入图片');
+  } catch (err) {
+    toast('图片添加失败：' + err.message);
+  }
+}
+
+async function removeImageFromNode(nodeId) {
+  if (!setNodeImage(nodeId, undefined)) return;
+  scheduleSave();
+  await flushSave();
+  renderInspector();
+  toast('已移除图片');
 }
 
 function renderLinkEmpty(container, text) {
@@ -664,6 +788,69 @@ function bindEvents() {
     if (!el || !el.nodeObj) return;
     el.nodeObj.note = els.nodeNote.value;
     scheduleSave();
+  });
+
+  // ---------- 图片 / GIF 嵌入 ----------
+  let imageTargetId = null;
+  els.btnPickImage.addEventListener('click', () => {
+    if (!state.selectedNodeId) return;
+    imageTargetId = state.selectedNodeId;
+    els.imageFileInput.value = '';
+    els.imageFileInput.click();
+  });
+  els.imageFileInput.addEventListener('change', () => {
+    const file = els.imageFileInput.files?.[0];
+    const target = imageTargetId;
+    imageTargetId = null;
+    els.imageFileInput.value = '';
+    if (file && target) attachImageToNode(target, file);
+  });
+  els.btnRemoveImage.addEventListener('click', () => {
+    if (state.selectedNodeId) removeImageFromNode(state.selectedNodeId);
+  });
+
+  // Ctrl+V 粘贴图片到当前选中节点
+  document.addEventListener('paste', (e) => {
+    const active = document.activeElement;
+    if (active && (active.tagName === 'INPUT' || active.tagName === 'TEXTAREA' || active.isContentEditable)) return;
+    if (document.querySelector('#input-box')) return; // 正在编辑节点文字
+    const items = e.clipboardData?.items || [];
+    let file = null;
+    for (const item of items) {
+      if (item.kind === 'file' && /^image\//.test(item.type)) {
+        file = item.getAsFile();
+        break;
+      }
+    }
+    if (!file) return;
+    if (!state.selectedNodeId) {
+      toast('请先选中一个节点，再粘贴图片');
+      return;
+    }
+    e.preventDefault();
+    attachImageToNode(state.selectedNodeId, file);
+  });
+
+  // 拖图片到画布里的节点上
+  const workspace = document.getElementById('workspace');
+  workspace.addEventListener('dragover', (e) => {
+    if ([...(e.dataTransfer?.types || [])].includes('Files')) {
+      e.preventDefault();
+      e.dataTransfer.dropEffect = 'copy';
+    }
+  });
+  workspace.addEventListener('drop', (e) => {
+    const files = [...(e.dataTransfer?.files || [])].filter(isImageFile);
+    if (!files.length) return;
+    e.preventDefault();
+    const tpc = document.elementFromPoint(e.clientX, e.clientY)?.closest?.('.me-tpc');
+    let nodeId = tpc?.dataset?.nodeid ? tpc.dataset.nodeid.replace(/^me/, '') : null;
+    if (!nodeId) nodeId = state.selectedNodeId;
+    if (!nodeId) {
+      toast('请把图片拖到某个节点上，或先选中一个节点');
+      return;
+    }
+    attachImageToNode(nodeId, files[0]);
   });
 
   els.btnAddLink.addEventListener('click', openLinkPicker);

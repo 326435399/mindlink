@@ -189,8 +189,21 @@ button, input, textarea { font: inherit; color: inherit; }
   z-index: 200; box-shadow: 0 10px 30px rgba(0, 0, 0, .25); max-width: 80vw;
 }
 
+.image-box { min-height: 26px; }
+.image-box img { display: block; max-width: 100%; max-height: 150px; border-radius: 6px; border: 1px solid var(--border); background: #fff; }
+.image-box .img-meta { font-size: 11px; color: var(--muted); margin-top: 5px; }
+.image-box .img-empty { font-size: 12px; color: var(--muted); padding: 2px 0 4px; }
+.img-actions { display: flex; gap: 6px; margin-top: 6px; }
+.img-actions .btn.small { flex: 1; width: auto; margin-top: 0; }
+.hint-inline { font-size: 11px; color: var(--muted); margin-top: 6px; line-height: 1.5; }
+
 /* ---------- Mind Elixir 微调 ---------- */
-.map-container { font-family: "Microsoft YaHei", "PingFang SC", "Noto Sans SC", system-ui, sans-serif; }
+.map-container { font-family: "Microsoft YaHei", "PingFang SC", "Noto Sans SC", system-ui, sans-serif; font-size: 14px; }
+/* 布局固定为右向逻辑图：隐藏库自带的「左向 / 右向 / 双侧」布局切换三按钮 */
+.mind-elixir-toolbar.lt { display: none !important; }
+.map-container .me-root .me-tpc { font-size: 20px; padding: 9px 20px; border-width: 1.5px; }
+.map-container .me-main > .me-wrapper > .me-parent > .me-tpc { padding: 7px 14px; }
+.map-container .me-tpc > img { border-radius: 4px; }
 .me-tpc.pulse { outline: 2px solid var(--accent); outline-offset: 2px; border-radius: 8px; animation: pulse-ring 1.6s ease; }
 @keyframes pulse-ring {
   0% { box-shadow: 0 0 0 0 rgba(47, 111, 237, .55); }
