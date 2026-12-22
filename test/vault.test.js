@@ -712,3 +712,25 @@ test('导入 xmind 可指定分类文件夹；导出备份保留 folder', () => 
   assert.ok('导入/示范' in Object.fromEntries(v2.listFolders().map((p) => [p, 1])));
   assert.ok(v2.listFolders().includes('导入'));
 });
+
+test('搜索：地图标题/文件夹上下文、备注别名与自然语言查询兜底', () => {
+  const { vault } = tempVault();
+  const map = vault.create('Maya · 建模', '知识库/Maya');
+  const rec = vault.get(map.id);
+  rec.data.nodeData.children = [
+    { id: 'snap1', topic: '捕捉工具', note: '检索别名：吸附 / 捕捉 / Snap\n来源（1 处）' },
+    { id: 'other1', topic: '渲染设置' },
+  ];
+  vault.save(map.id, { title: rec.title, data: rec.data, links: {} });
+  // 地图标题作为上下文：「Maya 吸附」命中该地图里带吸附别名/备注的节点
+  const hits = vault.search('Maya 吸附');
+  assert.equal(hits.length, 1);
+  assert.equal(hits[0].nodeId, 'snap1');
+  assert.equal(hits[0].field, 'note');
+  // 自然语言问句：去掉「的/全部/方式」等虚词后仍能命中
+  const natural = vault.search('Maya的全部吸附的方式');
+  assert.ok(natural.some((h) => h.nodeId === 'snap1'), JSON.stringify(natural));
+  // 精确词仍然正常
+  assert.ok(vault.search('捕捉').some((h) => h.nodeId === 'snap1'));
+  assert.equal(vault.search('不存在关键词xyz').length, 0);
+});

@@ -1508,15 +1508,14 @@ export class Vault {
     return out;
   }
 
-  search(query) {
-    const raw = String(query ?? '').trim().toLowerCase();
-    if (!raw) return [];
-    const terms = raw.split(/\s+/).filter(Boolean);
+  _searchByTerms(terms) {
     const results = [];
     for (const m of this.maps.values()) {
+      // 地图标题 / 文件夹也作为检索上下文：搜「Maya 吸附」时能命中 Maya 专题里的相关节点
+      const mapContext = `${m.title || ''}\n${m.folder || ''}`.toLowerCase();
       walkNodes(m.data?.nodeData, (n) => {
         const tags = Array.isArray(n.tags) ? n.tags.map((t) => (typeof t === 'string' ? t : t?.text || '')) : [];
-        const haystack = [n.topic || '', n.note || '', tags.join(' ')].join('\n').toLowerCase();
+        const haystack = [n.topic || '', n.note || '', tags.join(' '), mapContext].join('\n').toLowerCase();
         if (!terms.every((t) => haystack.includes(t))) return;
         const topicLower = String(n.topic || '').toLowerCase();
         const topicHit = terms.some((t) => topicLower.includes(t));
@@ -1530,6 +1529,25 @@ export class Vault {
           snippet,
         });
       });
+    }
+    return results;
+  }
+
+  search(query) {
+    const raw = String(query ?? '').trim().toLowerCase();
+    if (!raw) return [];
+    const terms = [...new Set(raw.split(/\s+/).filter(Boolean))];
+    let results = this._searchByTerms(terms);
+    // 自然语言式查询兜底：「Maya的全部吸附的方式」→ 去虚词后按「maya / 吸附」再搜一次
+    if (!results.length) {
+      const stripped = raw.replace(/[，,。.?？!！:：;；、]/g, ' ').replace(/(?:全部|所有|有哪些|有什么|怎么|如何|怎样|是什么|哪里|哪个|相关|一下|请问|的|吗|呢|方式|方法)/g, ' ').trim();
+      if (stripped) {
+        const spaced = stripped
+          .replace(/([a-z0-9+#._-]+)(?=[\u4e00-\u9fff])/g, '$1 ')
+          .replace(/([\u4e00-\u9fff])(?=[a-z0-9+#._-]+)/g, '$1 ');
+        const simple = [...new Set(spaced.split(/\s+/).filter(Boolean))];
+        if (simple.length && simple.join(' ') !== terms.join(' ')) results = this._searchByTerms(simple);
+      }
     }
     results.sort((a, b) => {
       if (a.field !== b.field) return a.field === 'topic' ? -1 : 1;
