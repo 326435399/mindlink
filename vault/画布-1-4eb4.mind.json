@@ -3,7 +3,7 @@
   "id": "m_d62b4eb4",
   "title": "画布 1",
   "createdAt": "2026-12-22T00:50:16.658Z",
-  "updatedAt": "2026-12-22T00:51:41.732Z",
+  "updatedAt": "2026-12-22T02:03:44.294Z",
   "data": {
     "nodeData": {
       "id": "b9aa22deba98b3b20c7ac8aca2",
@@ -16,6 +16,7 @@
             {
               "id": "6d956fbb-26c3-4fd6-bbe2-5a94accf2da2",
               "topic": "帧播放器功能无效的,\n我们录制的文件是无法播发的(我们按F10录制的)",
+              "hyperLink": "mindlink://m_d62b4eb4:6db9f619-3cb7-477c-bbb8-675f252d197c",
               "image": {
                 "url": "/assets/93e30231f9d8c1c98592.png",
                 "width": 280,
@@ -77,5 +78,11 @@
     },
     "direction": 1
   },
-  "links": {}
+  "links": {
+    "6d956fbb-26c3-4fd6-bbe2-5a94accf2da2": [
+      {
+        "to": "m_d62b4eb4:6db9f619-3cb7-477c-bbb8-675f252d197c"
+      }
+    ]
+  }
 }

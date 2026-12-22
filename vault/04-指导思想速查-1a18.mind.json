@@ -3,7 +3,7 @@
   "id": "m_fa581a18",
   "title": "04 指导思想速查",
   "createdAt": "2026-12-22T00:41:57.206Z",
-  "updatedAt": "2026-12-22T00:41:57.206Z",
+  "updatedAt": "2026-12-22T02:07:30.900Z",
   "data": {
     "nodeData": {
       "id": "c47fc8156eb946459fbee42769ab98ac",
@@ -34,6 +34,7 @@
         {
           "id": "e503509e275a48b78e0365a9321b0b46",
           "topic": "五步回路（顺序不可反）",
+          "expanded": false,
           "children": [
             {
               "id": "c5afb371c69048098f7d0936e597d325",
