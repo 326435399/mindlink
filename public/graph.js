@@ -145,9 +145,9 @@ function renderLinkBar() {
   }
   bar.classList.remove('hidden');
   const label = make('span');
-  label.appendChild(document.createTextNode('🔗 建立链接：从 '));
+  label.appendChild(document.createTextNode('🔗 建立双向链接：从 '));
   label.appendChild(make('b', '', shortTopic(src.topic, 20)));
-  label.appendChild(document.createTextNode(' → 点击画布上的目标节点'));
+  label.appendChild(document.createTextNode(' ↔ 点击画布上的目标节点（两边出链同时建立）'));
   bar.appendChild(label);
   const cancel = make('button', 'btn lb-cancel', '取消 (Esc)');
   cancel.type = 'button';
@@ -177,7 +177,7 @@ function startLinkMode(key) {
   setSelected(key, { keepLink: true });
   renderLinkBar();
   kick(0);
-  toast('已进入链接模式：点击另一个节点作为目标（Esc 取消）');
+  toast('已进入链接模式：点击另一个节点建立双向链接（Esc 取消）');
 }
 
 async function createLinkBetween(fromKey, toKey) {
@@ -210,7 +210,7 @@ async function createLinkBetween(fromKey, toKey) {
     renderLinkBar();
     renderDetail();
     const pair = `${shortTopic(from.topic)} → ${shortTopic(to.topic)}`;
-    toast(existed ? `这两个节点之间已经有链接了：${pair}` : `已建立链接：${pair}`);
+    toast(existed ? `这两个节点之间已经有双向链接了：${pair}` : `已建立双向链接（两边都能跳转）：${pair}`);
     await loadGraph({ preserve: true, silent: true });
   } catch (err) {
     toast('建立链接失败：' + (err.message || err));
@@ -271,12 +271,21 @@ function buildModel(data, { preserve = false } = {}) {
   state.byKey = byKey;
   state.edges = (data.links || []).filter((e) => byKey.has(e.source) && byKey.has(e.target));
   state.linkAdj = new Map();
+  const adjOf = (key) => {
+    if (!state.linkAdj.has(key)) state.linkAdj.set(key, { out: new Set(), in: new Set() });
+    return state.linkAdj.get(key);
+  };
   for (const e of state.edges) {
     if (e.kind !== 'link') continue;
-    if (!state.linkAdj.has(e.source)) state.linkAdj.set(e.source, { out: new Set(), in: new Set() });
-    if (!state.linkAdj.has(e.target)) state.linkAdj.set(e.target, { out: new Set(), in: new Set() });
-    state.linkAdj.get(e.source).out.add(e.target);
-    state.linkAdj.get(e.target).in.add(e.source);
+    const a = adjOf(e.source);
+    const b = adjOf(e.target);
+    a.out.add(e.target);
+    b.in.add(e.source);
+    if (e.bidirectional) {
+      // 双向链接：两边的出链 / 入链里都记上对方
+      a.in.add(e.target);
+      b.out.add(e.source);
+    }
   }
   if (state.selectedKey && !byKey.has(state.selectedKey)) state.selectedKey = null;
   if (state.linkFrom && !byKey.has(state.linkFrom)) state.linkFrom = null;
@@ -351,11 +360,17 @@ function renderStats() {
 function relatedNodes(key) {
   const adj = state.linkAdj.get(key);
   const out = [];
+  const seen = new Set();
   for (const k of adj?.out || []) {
     const n = state.byKey.get(k);
-    if (n) out.push({ dir: '→', node: n });
+    if (!n || seen.has(k)) continue;
+    seen.add(k);
+    const both = adj?.in?.has(k);
+    out.push({ dir: both ? '⇄' : '→', node: n });
   }
   for (const k of adj?.in || []) {
+    if (seen.has(k)) continue;
+    seen.add(k);
     const n = state.byKey.get(k);
     if (n) out.push({ dir: '←', node: n });
   }
@@ -407,7 +422,7 @@ function renderDetail() {
       '拖动圆点：手动摆位置',
       '拖空白 / 滚轮：平移与缩放',
       '单击圆点：在这里看详情与连接',
-      '选中节点后点「链接到另一个节点」，再点目标圆点：直接建立知识链接',
+      '选中节点后点「链接到另一个节点」，再点目标圆点：直接建立双向知识链接（两边出链都有对方）',
       '按 F：聚焦选中的神经元（再按一次适配全部）',
       '双击圆点：在新参考窗打开这条资料',
       '点左下角图例：显示 / 隐藏某张 Neuron',
@@ -475,9 +490,9 @@ function renderDetail() {
   actions.appendChild(openMain);
 
   // 建链接：当前节点作为源（→），再点画布上另一个节点作为目标
-  const buildLink = make('button', 'btn' + (inLinkMode ? ' active' : ''), inLinkMode ? '✕ 取消建立链接' : '🔗 链接到另一个节点…');
+  const buildLink = make('button', 'btn' + (inLinkMode ? ' active' : ''), inLinkMode ? '✕ 取消建立链接' : '🔗 链接到另一个节点（双向）…');
   buildLink.type = 'button';
-  buildLink.title = '以当前节点为源，再点画布上的另一个节点作为目标，直接建立知识链接';
+  buildLink.title = '先选当前节点，再点画布上的另一个节点作为目标，建立双向知识链接（两边出链都会出现对方，可互相跳转）';
   buildLink.addEventListener('click', () => {
     if (state.linkFrom === node.id) cancelLinkMode(true);
     else startLinkMode(node.id);
@@ -491,7 +506,7 @@ function renderDetail() {
       try {
         const res = await host.addLink({ mapId: node.mapId, nodeId: node.nodeId, topic: node.topic });
         if (res?.ok) {
-          toast('已链到宿主窗口选中的节点');
+          toast(res.created === false ? '宿主窗口选中的节点已经和它双向链接了' : '已建立双向链接：宿主窗口选中的节点 ↔ 当前节点');
           loadGraph({ preserve: true, silent: true }).catch(() => {});
         } else toast(res?.error || '链接失败');
       } catch (err) {
@@ -506,7 +521,7 @@ function renderDetail() {
   actions.appendChild(openRef);
   els.detail.appendChild(actions);
   if (inLinkMode) {
-    els.detail.appendChild(make('div', 'gd-hint', `链接模式：点击画布上另一个节点，建立「${shortTopic(node.topic, 16)} → 目标」的链接；按 Esc 取消。`));
+    els.detail.appendChild(make('div', 'gd-hint', `链接模式：点击画布上另一个节点，建立「${shortTopic(node.topic, 16)} ↔ 目标」的双向链接（两边出链都有对方）；按 Esc 取消。`));
   } else if (!host) {
     els.detail.appendChild(make('div', 'gd-hint', '当前网络图是独立打开的：点「在主视图显示」会新开一个主视图窗口并聚焦这个节点。'));
   }
@@ -518,8 +533,10 @@ function renderDetail() {
     const list = make('div', 'gd-rel');
     for (const r of rel) {
       const row = make('div', 'gd-rel-row');
-      row.title = r.dir === '→' ? '这个节点指向它' : '它指向这个节点';
       row.appendChild(make('span', 'dir', r.dir));
+      row.title = r.dir === '⇄'
+        ? '双向链接（互相指向，可双向跳转）'
+        : r.dir === '→' ? '这个节点指向它' : '它指向这个节点';
       row.appendChild(make('span', 'txt', r.node.topic || '（空主题）'));
       row.appendChild(make('span', 'mp', r.node.mapTitle || ''));
       row.addEventListener('click', () => {
@@ -776,22 +793,26 @@ function draw() {
     ctx.stroke();
     ctx.restore();
     if (e.kind === 'link' && connected && k > 0.45) {
-      // 知识链接画一个小箭头，区分方向
-      const dx = b.x - a.x;
-      const dy = b.y - a.y;
-      const len = Math.sqrt(dx * dx + dy * dy) || 1;
-      const ux = dx / len;
-      const uy = dy / len;
-      const tipX = b.x - ux * (t.r * k + 3);
-      const tipY = b.y - uy * (t.r * k + 3);
-      const size = 6;
+      // 知识链接画小箭头：单向画目标端；双向（⇄）两端都画
+      const drawArrow = (from, to, radius) => {
+        const dx = to.x - from.x;
+        const dy = to.y - from.y;
+        const len = Math.sqrt(dx * dx + dy * dy) || 1;
+        const ux = dx / len;
+        const uy = dy / len;
+        const tipX = to.x - ux * (radius * k + 3);
+        const tipY = to.y - uy * (radius * k + 3);
+        const size = 6;
+        ctx.beginPath();
+        ctx.moveTo(tipX, tipY);
+        ctx.lineTo(tipX - ux * size - uy * size * 0.55, tipY - uy * size + ux * size * 0.55);
+        ctx.lineTo(tipX - ux * size + uy * size * 0.55, tipY - uy * size - ux * size * 0.55);
+        ctx.closePath();
+        ctx.fill();
+      };
       ctx.fillStyle = `rgba(47, 111, 237, ${0.95 * alpha})`;
-      ctx.beginPath();
-      ctx.moveTo(tipX, tipY);
-      ctx.lineTo(tipX - ux * size - uy * size * 0.55, tipY - uy * size + ux * size * 0.55);
-      ctx.lineTo(tipX - ux * size + uy * size * 0.55, tipY - uy * size - ux * size * 0.55);
-      ctx.closePath();
-      ctx.fill();
+      drawArrow(a, b, t.r);
+      if (e.bidirectional) drawArrow(b, a, s.r);
     }
   }
 

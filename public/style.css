@@ -194,10 +194,16 @@ body.side-collapsed .sidebar-resizer { display: none; }
 }
 #pickerInput:focus { border-color: var(--accent); background: #fff; box-shadow: 0 0 0 3px var(--accent-soft); }
 .picker-results { max-height: 46vh; overflow-y: auto; display: flex; flex-direction: column; gap: 2px; }
+.picker-section {
+  font-size: 11px; font-weight: 600; color: var(--muted); padding: 9px 8px 4px;
+  border-top: 1px solid var(--border); margin-top: 4px; letter-spacing: .2px;
+}
+.picker-section:first-child { border-top: 0; margin-top: 0; padding-top: 2px; }
 .picker-item { padding: 8px 10px; border-radius: 8px; cursor: pointer; }
 .picker-item:hover { background: var(--accent-soft); }
 .picker-item .pi-topic { font-weight: 500; }
 .picker-item .pi-meta { font-size: 11px; color: var(--muted); margin-top: 2px; }
+.picker-map-item .pi-file-ico { margin-right: 5px; font-size: 12px; }
 .picker-empty { padding: 14px 6px; color: var(--muted); font-size: 12px; }
 
 /* ---------- Toast ---------- */

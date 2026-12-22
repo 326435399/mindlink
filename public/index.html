@@ -91,12 +91,12 @@
             <textarea id="nodeNote" rows="4" placeholder="给这个节点写点补充说明…"></textarea>
           </div>
           <div class="field">
-            <div class="label">跳转链接（出链）</div>
+            <div class="label">跳转链接（出链）<span class="label-tip">（双向：对方出链里也有它）</span></div>
             <div id="outLinks" class="link-list"></div>
-            <button id="btnAddLink" class="btn small">＋ 添加跳转链接</button>
+            <button id="btnAddLink" class="btn small">＋ 添加跳转链接 / 引用整张 Neuron</button>
           </div>
           <div class="field">
-            <div class="label">被引用（反向链接）</div>
+            <div class="label">反向链接<span class="label-tip">（仅单向引用它的节点；双向链接见上方出链）</span></div>
             <div id="backLinks" class="link-list"></div>
           </div>
         </div>

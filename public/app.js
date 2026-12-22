@@ -1690,20 +1690,28 @@ async function addInlineLink(ctx, target) {
   const el = findNodeElement(ctx.nodeId);
   const node = el?.nodeObj;
   if (!node) return;
+  if (target.mapId === state.currentMapId && target.nodeId === ctx.nodeId) {
+    toast('不能把文字链接到它所在的节点自己');
+    return;
+  }
   const href = `mindlink://${target.mapId}:${target.nodeId}`;
   const next = styleRange(getNodeRuns(node), ctx.start, ctx.end, (r) => { r.l = href; });
   commitRich(ctx.nodeId, next, { restoreSelection: false });
-  const to = `${target.mapId}:${target.nodeId}`;
-  const list = state.links[ctx.nodeId] || (state.links[ctx.nodeId] = []);
-  if (!list.some((l) => l.to === to)) {
-    list.push({ to });
+  try {
+    // 先保存富文本（行内链接标记），再由服务端把双向链接条目写进两边
+    await saveNow();
+    const result = await api('/api/links', jsonOptions('POST', {
+      from: { mapId: state.currentMapId, nodeId: ctx.nodeId },
+      to: { mapId: target.mapId, nodeId: target.nodeId },
+    }));
+    await refreshCurrentLinksFromServer();
     applyHyperLinks(ctx.nodeId);
     scheduleApply();
+    renderInspector();
+    toast(result?.created === false ? '已为选中文字添加链接（之前已链接过）' : '已为选中文字添加双向链接');
+  } catch (err) {
+    toast('添加链接失败：' + err.message);
   }
-  await saveNow();
-  scheduleApply();
-  renderInspector();
-  toast('已为选中文字添加跳转链接');
 }
 
 async function uploadAssetFile(file) {
@@ -1814,8 +1822,13 @@ async function loadBacklinks(nodeId) {
     const { backlinks } = await api(`/api/backlinks?mapId=${encodeURIComponent(mapId)}&nodeId=${encodeURIComponent(nodeId)}`);
     if (token !== backlinkToken || state.selectedNodeId !== nodeId) return;
     els.backLinks.innerHTML = '';
-    if (!backlinks.length) return renderLinkEmpty(els.backLinks, '还没有节点引用它');
-    for (const b of backlinks) {
+    // 双向链接已经在上方「出链」里；这里只展示单向指向本节点、尚未互相链接的引用
+    const outSet = new Set((state.resolvedLinks?.[nodeId] || [])
+      .filter((l) => l.type === 'node')
+      .map((l) => `${l.mapId}:${l.nodeId}`));
+    const oneWay = backlinks.filter((b) => !outSet.has(`${b.mapId}:${b.nodeId}`));
+    if (!oneWay.length) return renderLinkEmpty(els.backLinks, '没有单向引用它的节点（双向链接见上方出链）');
+    for (const b of oneWay) {
       const row = make('div', 'link-row');
       const labelBox = make('div', 'lr-label');
       labelBox.appendChild(make('div', 'lr-name', b.topic));
@@ -1854,27 +1867,57 @@ function applyHyperLinks(nodeId) {
   scheduleApply();
 }
 
+async function refreshCurrentLinksFromServer() {
+  if (!state.currentMapId) return null;
+  const rec = await api(`/api/maps/${state.currentMapId}`);
+  if (!rec || rec.id !== state.currentMapId) return null;
+  state.links = rec.links || {};
+  state.resolvedLinks = rec.resolvedLinks || {};
+  return rec;
+}
+
+// 添加节点链接：通过服务端同时写入两边（A 的出链有 B，B 的出链也有 A），实现双链互跳
 async function addLink(nodeId, target) {
   if (!target || !target.mapId || !target.nodeId) return { ok: false, error: '链接目标无效' };
   if (target.mapId === state.currentMapId && target.nodeId === nodeId) {
     toast('不能链接到自己');
     return { ok: false, error: '不能链接到自己' };
   }
-  const to = `${target.mapId}:${target.nodeId}`;
-  const list = state.links[nodeId] || (state.links[nodeId] = []);
-  if (list.some((l) => l.to === to)) {
-    toast('已经链接过这个节点了');
-    return { ok: false, error: '已经链接过这个节点了' };
+  if (!state.currentMapId) return { ok: false, error: '还没有打开 Neuron' };
+  try {
+    await flushSave();
+    const result = await api('/api/links', jsonOptions('POST', {
+      from: { mapId: state.currentMapId, nodeId },
+      to: { mapId: target.mapId, nodeId: target.nodeId },
+    }));
+    await refreshCurrentLinksFromServer();
+    applyHyperLinks(nodeId);
+    renderInspector();
+    if (result?.created === false) toast('已经链接过这个节点了（双向链接已存在）');
+    else toast('已建立双向链接：两边节点都能互相跳转');
+    return { ok: true, created: result?.created !== false };
+  } catch (err) {
+    toast('添加链接失败：' + err.message);
+    return { ok: false, error: err.message };
   }
-  list.push({ to });
-  applyHyperLinks(nodeId);
-  await saveNow();
-  renderInspector();
-  toast('已添加跳转链接');
-  return { ok: true };
 }
 
 async function removeLink(nodeId, link) {
+  if (link?.type === 'node' && link.mapId && link.nodeId) {
+    if (!state.currentMapId) return;
+    try {
+      await flushSave();
+      await api('/api/links/remove', jsonOptions('POST', {
+        from: { mapId: state.currentMapId, nodeId },
+        to: { mapId: link.mapId, nodeId: link.nodeId },
+      }));
+      await reloadCurrentMapFromServer(state.currentMapId, { preserveView: true });
+      toast('已移除链接（含双向条目与行内链接标记）');
+    } catch (err) {
+      toast('移除链接失败：' + err.message);
+    }
+    return;
+  }
   const list = state.links[nodeId] || [];
   const idx = list.findIndex((l) => (link.type === 'url' ? l.url === link.url : l.to === link.to));
   if (idx < 0) return;
@@ -1898,6 +1941,7 @@ async function removeLink(nodeId, link) {
 
 // ---------------- 链接选择器 ----------------
 let pickerTimer = null;
+let pickerSeq = 0;
 function openLinkPicker(mode = 'node', inlineCtx = null) {
   let nodeId = null;
   if (mode === 'inline') {
@@ -1921,6 +1965,7 @@ function openLinkPicker(mode = 'node', inlineCtx = null) {
     }
   }
   els.pickerInput.focus();
+  searchPicker();
 }
 
 function closeLinkPicker() {
@@ -1930,34 +1975,75 @@ function closeLinkPicker() {
 }
 
 async function searchPicker() {
+  const seq = ++pickerSeq;
   const q = els.pickerInput.value.trim();
-  if (!q) { els.pickerResults.innerHTML = ''; return; }
+  let results = [];
   try {
-    const { results } = await api('/api/search?q=' + encodeURIComponent(q));
+    if (q) ({ results } = await api('/api/search?q=' + encodeURIComponent(q)));
+  } catch (err) {
+    if (seq !== pickerSeq) return;
     els.pickerResults.innerHTML = '';
-    if (!results.length) {
-      els.pickerResults.appendChild(make('div', 'picker-empty', '没有找到匹配的节点'));
-      return;
-    }
+    els.pickerResults.appendChild(make('div', 'picker-empty', '搜索失败：' + err.message));
+    return;
+  }
+  if (seq !== pickerSeq) return;
+  const lower = q.toLowerCase();
+  const maps = (state.maps || [])
+    .filter((m) => !q || String(m.title || '').toLowerCase().includes(lower))
+    .slice(0, 30);
+  els.pickerResults.innerHTML = '';
+
+  const pickTarget = async (r) => {
+    const mode = state.pickerMode;
+    const target = state.pickerTarget;
+    closeLinkPicker();
+    if (!target) return;
+    try {
+      if (mode === 'inline') await addInlineLink(target, r);
+      else await addLink(target, r);
+    } catch (err) { toast(err.message); }
+  };
+
+  if (results.length) {
+    els.pickerResults.appendChild(make('div', 'picker-section', '节点 · 建立双向链接（两个节点都能互相跳转）'));
     for (const r of results) {
       const item = make('div', 'picker-item');
       item.appendChild(make('div', 'pi-topic', r.topic));
       item.appendChild(make('div', 'pi-meta', r.mapTitle + (r.snippet ? ' · ' + r.snippet : '')));
+      item.addEventListener('click', () => pickTarget(r));
+      els.pickerResults.appendChild(item);
+    }
+  }
+
+  // 文件级引用：把「整张 Neuron」当作目标，链接到该文件的根节点（中心主题）
+  els.pickerResults.appendChild(make('div', 'picker-section', '引用整张 Neuron 文件（跳到该文件的根节点）'));
+  if (maps.length) {
+    for (const m of maps) {
+      const item = make('div', 'picker-item picker-map-item');
+      const titleRow = make('div', 'pi-topic');
+      titleRow.appendChild(make('span', 'pi-file-ico', '📄'));
+      titleRow.appendChild(document.createTextNode(m.title || '（未命名）'));
+      item.appendChild(titleRow);
+      const isCurrent = m.id === state.currentMapId;
+      item.appendChild(make('div', 'pi-meta', `${m.nodeCount} 个神经元${isCurrent ? ' · 当前文件' : ''} · 点击引用整张文件`));
+      item.title = '链接到这张 Neuron 的根节点（中心主题）：跨文件引用，点击可跳到该文件';
       item.addEventListener('click', async () => {
-        const mode = state.pickerMode;
-        const target = state.pickerTarget;
-        closeLinkPicker();
-        if (!target) return;
         try {
-          if (mode === 'inline') await addInlineLink(target, r);
-          else await addLink(target, r);
-        } catch (err) { toast(err.message); }
+          const rec = await api(`/api/maps/${m.id}`);
+          const root = rec?.data?.nodeData;
+          if (!root?.id) throw new Error('这张 Neuron 没有根节点');
+          await pickTarget({ mapId: m.id, nodeId: root.id, topic: root.topic || m.title || '' });
+        } catch (err) {
+          toast('引用整张 Neuron 失败：' + err.message);
+        }
       });
       els.pickerResults.appendChild(item);
     }
-  } catch (err) {
-    els.pickerResults.innerHTML = '';
-    els.pickerResults.appendChild(make('div', 'picker-empty', '搜索失败：' + err.message));
+  } else if (!q) {
+    els.pickerResults.appendChild(make('div', 'picker-empty', '还没有其它 Neuron 文件'));
+  }
+  if (!results.length && !maps.length) {
+    els.pickerResults.appendChild(make('div', 'picker-empty', '没有找到匹配的节点或 Neuron 文件'));
   }
 }
 
