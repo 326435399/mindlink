@@ -27,8 +27,14 @@ npm test           # 运行仓库层 + HTTP 接口测试
 
 ### 脑图编辑（XMind 式）
 - 树形节点编辑：新增子节点 / 同级节点、重命名、删除、拖拽移动、折叠展开（Mind Elixir 快捷键：Tab 子节点、Enter 同级、F2 改名、方向键、Ctrl+Z/Y）
-- 右向逻辑图布局、自动配色分支、画布缩放平移、一键适配窗口
+- **布局固定为右向逻辑图**（白底卡片 + 灰色细边 + 暖色分支线的 XMind 风格）；库自带的「左向 / 双侧」切换按钮已隐藏，不提供布局切换
+- 画布缩放平移、一键适配窗口
 - 节点备注（右侧面板编辑，进入全局搜索）
+- **节点内嵌图片 / GIF 动图**（图片在文字上方，与 XMind 一致）：
+  - 导入 `.xmind` 时自动抽取 `resources/` 里的图片（可含 GIF），按最大 280×240 等比缩放显示
+  - 右侧「添加图片 / GIF」选文件；`Ctrl+V` 直接粘贴剪贴板图片；把图片文件拖到节点上
+  - 资源按内容哈希存入 `vault/assets/`，GIF 原样保留不动画帧；支持 PNG / JPG / GIF / WebP / SVG / BMP
+  - 移除 / 替换图片
 - 节点文字 / 样式沿用 Mind Elixir 能力（右键菜单等）
 
 ### 跳转与双向链接
@@ -50,8 +56,9 @@ npm test           # 运行仓库层 + HTTP 接口测试
 - 导入 `.xmind`（XMind 新版 zip + content.json）：文件选择或 `POST /api/import/xmind`
 - 导入时保留标题 / 备注 / 标签 / 超链接；多画布拆成多张图
 
-### 未做 / 后续（来自需求清单 P1–P2）
-- 图片粘贴附件、多标签页 / 多窗口、悬停预览、未链接提及、标签聚合视图、关系图谱
+### 未做 / 后续
+- **视频嵌入**：素材层已可存放 mp4/webm（`vault/assets`），节点内播放器与 UI 留到下一步
+- 多标签页 / 多窗口、悬停预览、未链接提及、标签聚合视图、关系图谱
 - 导出 PNG/SVG/Markdown、Markdown 大纲导入、别名、高级搜索语法（tag:/file:/OR）
 - 中文菜单里 Mind Elixir 自身菜单语言已是中文；自带工具栏/快捷键沿用库默认
 
@@ -65,7 +72,13 @@ npm test           # 运行仓库层 + HTTP 接口测试
   "createdAt": "2026-12-22T00:41:57.206Z",
   "updatedAt": "2026-12-22T00:45:10.000Z",
   "data": {
-    "nodeData": { "id": "c47f...", "topic": "根主题", "children": [] },
+    "nodeData": {
+      "id": "c47f...",
+      "topic": "根主题",
+      "children": [
+        { "id": "n1", "topic": "带图节点", "image": { "url": "/assets/93e3.png", "width": 280, "height": 238 } }
+      ]
+    },
     "direction": 1
   },
   "links": {
@@ -76,6 +89,8 @@ npm test           # 运行仓库层 + HTTP 接口测试
 
 - `nodeData` 是 Mind Elixir 树结构；`links` 按源节点 ID 存出链，目标写成 `<图ID>:<节点ID>` 或 URL
 - 跳转链接同时写入源节点的 `hyperLink`（`mindlink://<图ID>:<节点ID>`）用于显示 🔗
+- 图片存 `vault/assets/<sha256前20位>.<ext>`（按内容去重），节点用 `image: {url,width,height}` 引用；`width/height` 是等比缩放到最大 280×240 后的展示尺寸
+- `direction` 固定为 1（右向逻辑图）
 
 ## 项目结构
 
@@ -89,6 +104,7 @@ public/app.js            前端交互：编辑、跳转、反链、搜索、导�
 test/vault.test.js       仓库层测试
 test/http.test.js        接口测试
 vault/                   数据目录（示例数据）
+vault/assets/            节点图片 / GIF / 视频资源
 docs/台账.md             踩坑与正确做法台账
 ```
 
@@ -104,7 +120,9 @@ docs/台账.md             踩坑与正确做法台账
 | DELETE | `/api/maps/:id` | 删除脑图并清理引用 |
 | GET | `/api/search?q=` | 全库搜索 |
 | GET | `/api/backlinks?mapId=&nodeId=` | 反向链接 |
-| POST | `/api/import/xmind` | 二进制体（octet-stream）或 `{path}` 导入 xmind |
+| POST | `/api/assets` | 上传图片/GIF（原始二进制；`Content-Type` + `X-File-Name`），返回 `{url,width,height}` |
+| GET | `/assets/:name` | 读取已上传资源 |
+| POST | `/api/import/xmind` | 二进制体（octet-stream）或 `{path}` 导入 xmind（含内部图片） |
 
 ## 技术选型
 
@@ -115,5 +133,7 @@ docs/台账.md             踩坑与正确做法台账
 
 ## 验证记录（2026-12-22）
 
-- `npm test`：7/7 通过（仓库层 5 + 接口 2）
+- `npm test`：11/11 通过（仓库层 8 + 接口 3）
 - 无头 Chrome 端到端走通：选中节点 → 写备注 → 搜目标节点建跨图链接 → 点 🔗 / 点链接行跳转 → 显示反链 → 点反链跳回来源 → 后退前进 → 全局搜索跳转 → 新建脑图 → 上传导入 `.xmind` → 移除链接
+- 图片链路走通：带图 `.xmind` 导入（`抓帧工具的问题.xmind` 的 4 张 PNG 抽到 `vault/assets` 并在节点上方显示）→ 右侧选择 GIF 嵌入 → `Ctrl+V` 粘贴图片 → 移除图片 → 刷新后导入的图片仍在
+- 布局固定为右向逻辑图（隐藏左向/双侧切换按钮），白底卡片 + 灰色细边 + 暖色分支线
