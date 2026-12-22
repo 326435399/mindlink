@@ -10,7 +10,7 @@ import {
   stripLinks,
   diffRuns,
 } from '/static/rich-runs.js';
-import { openWithSystemApp } from '/static/open-utils.js';
+import { assetPathOf, openWithSystemApp } from '/static/open-utils.js';
 
 const PAGE_PARAMS = new URLSearchParams(location.search);
 // 所有窗口（主窗口 / 参考窗）都是完整功能的工作窗口（可编辑、可连主窗）；ref 只标记「从链接 / 参考窗打开」
@@ -88,16 +88,35 @@ const els = {
   imgMenu: $('imgMenu'),
   imView: $('imView'),
   imExternal: $('imExternal'),
+  imLocate: $('imLocate'),
+  imCopyPath: $('imCopyPath'),
   imCopy: $('imCopy'),
   mediaRowMenu: $('mediaRowMenu'),
   mrOpen: $('mrOpen'),
   mrExternal: $('mrExternal'),
+  mrLocate: $('mrLocate'),
+  mrCopyPath: $('mrCopyPath'),
   mrRemove: $('mrRemove'),
+  assetMenu: $('assetMenu'),
+  amOpen: $('amOpen'),
+  amExternal: $('amExternal'),
+  amLocate: $('amLocate'),
+  amCopyPath: $('amCopyPath'),
   mediaModal: $('mediaModal'),
   mediaModalTitle: $('mediaModalTitle'),
   mediaModalBody: $('mediaModalBody'),
+  mediaModalFloat: $('mediaModalFloat'),
+  mediaModalPip: $('mediaModalPip'),
+  mediaModalWin: $('mediaModalWin'),
   mediaModalExternal: $('mediaModalExternal'),
   mediaModalClose: $('mediaModalClose'),
+  floatPlayer: $('floatPlayer'),
+  fpHead: $('fpHead'),
+  fpTitle: $('fpTitle'),
+  fpBody: $('fpBody'),
+  fpPip: $('fpPip'),
+  fpWin: $('fpWin'),
+  fpClose: $('fpClose'),
   urlModal: $('urlModal'),
   urlInput: $('urlInput'),
   urlConfirm: $('urlConfirm'),
@@ -126,8 +145,11 @@ const state = {
   inlineDraft: null,
   imgMenuCtx: null,
   mediaRowMenuCtx: null,
+  assetMenuCtx: null,
   lightboxSrc: '',
   mediaModalItem: null,
+  floatItem: null, // 正在悬浮播放的媒体项
+  floatVideo: null, // 悬浮播放器里的 <video>（网页 iframe 时为 null，画中画不起作用）
   sideCollapsed: false,
   inspCollapsed: false,
   lastFocus: null, // { nodeId, scale } 用于 F 键在「聚焦选中」与「回到全局」间切换
@@ -203,6 +225,64 @@ function openMediaByClick(item, e) {
     return;
   }
   openMediaItem(item);
+}
+
+// ---------------- 复制文本 / 资源文件路径 / 打开文件所在位置 ----------------
+async function copyText(text) {
+  const value = String(text ?? '');
+  if (!value) return false;
+  try {
+    if (navigator.clipboard?.writeText) { await navigator.clipboard.writeText(value); return true; }
+  } catch { /* 回退到 textarea */ }
+  try {
+    const ta = document.createElement('textarea');
+    ta.value = value;
+    ta.style.cssText = 'position:fixed;left:-9999px;top:0;opacity:0';
+    document.body.appendChild(ta);
+    ta.select();
+    document.execCommand('copy');
+    ta.remove();
+    return true;
+  } catch { return false; }
+}
+
+function isLocalAssetUrl(url) {
+  return /^\/assets\//i.test(assetPathOf(url));
+}
+
+// 复制库附件的绝对路径（从服务端取真实路径，跨平台都对）
+async function copyAssetPath(url) {
+  try {
+    const res = await fetch('/api/asset-path?url=' + encodeURIComponent(assetPathOf(url)));
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok) throw new Error(data.error || `HTTP ${res.status}`);
+    const ok = await copyText(data.path);
+    toast(ok ? `已复制文件路径：${data.path}` : `文件路径：${data.path}`, ok ? 3600 : 6000);
+  } catch (err) {
+    toast('获取文件路径失败：' + (err?.message || err));
+  }
+}
+
+// 在文件管理器中打开并选中文件；系统打不开文件管理器（或测试禁用）时自动复制完整路径，方便手动找到并打开
+async function revealAssetFile(url) {
+  try {
+    const res = await fetch('/api/reveal', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ url: assetPathOf(url) }),
+    });
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok) throw new Error(data.error || `HTTP ${res.status}`);
+    if (data.opened) {
+      toast('已在文件管理器中定位这个文件：' + (data.file || ''), 3400);
+      return;
+    }
+    const path = data.file || data.dir || '';
+    const ok = await copyText(path);
+    toast(ok ? `系统没有打开文件管理器，已复制完整路径：${path}` : `文件位置：${path}`, ok ? 5600 : 7000);
+  } catch (err) {
+    toast('打开文件所在位置失败：' + (err?.message || err));
+  }
 }
 
 // ---------------- 图库 ----------------
@@ -1172,12 +1252,16 @@ function renderMediaSection(node) {
 function openMediaRowMenu(ctx, x, y) {
   if (!els.mediaRowMenu || !ctx?.item) return;
   closeImgMenu();
+  closeAssetMenu();
   state.mediaRowMenuCtx = ctx;
+  const isUrl = ctx.item.kind === 'url';
   if (els.mrExternal) {
-    els.mrExternal.textContent = ctx.item.kind === 'url'
+    els.mrExternal.textContent = isUrl
       ? '🌐 用浏览器打开网页（Shift+单击）'
       : '↗ 用系统默认程序打开（Shift+单击）';
   }
+  els.mrLocate?.classList.toggle('hidden', isUrl);
+  if (els.mrCopyPath) els.mrCopyPath.textContent = isUrl ? '📋 复制链接' : '📋 复制文件路径';
   els.mediaRowMenu.classList.remove('hidden');
   const rect = els.mediaRowMenu.getBoundingClientRect();
   els.mediaRowMenu.style.left = Math.max(8, Math.min(x, window.innerWidth - rect.width - 8)) + 'px';
@@ -1187,6 +1271,31 @@ function openMediaRowMenu(ctx, x, y) {
 function closeMediaRowMenu() {
   els.mediaRowMenu?.classList.add('hidden');
   state.mediaRowMenuCtx = null;
+}
+
+// 画布附件（本地视频 / 文档 / 视频链接）右键菜单
+function openAssetMenu(ctx, x, y) {
+  if (!els.assetMenu || !ctx?.item) return;
+  closeImgMenu();
+  closeMediaRowMenu();
+  state.assetMenuCtx = ctx;
+  const item = ctx.item;
+  const isUrl = item.kind === 'url';
+  if (els.amOpen) {
+    els.amOpen.textContent = item.kind === 'video' ? '👁 内置播放视频' : isUrl ? '▶ 用内置播放器播放' : '👁 内置阅读文档';
+  }
+  if (els.amExternal) els.amExternal.textContent = isUrl ? '🌐 用浏览器打开网页' : '↗ 用系统默认程序打开';
+  els.amLocate?.classList.toggle('hidden', isUrl);
+  if (els.amCopyPath) els.amCopyPath.textContent = isUrl ? '📋 复制链接' : '📋 复制文件路径';
+  els.assetMenu.classList.remove('hidden');
+  const rect = els.assetMenu.getBoundingClientRect();
+  els.assetMenu.style.left = Math.max(8, Math.min(x, window.innerWidth - rect.width - 8)) + 'px';
+  els.assetMenu.style.top = Math.max(8, Math.min(y, window.innerHeight - rect.height - 8)) + 'px';
+}
+
+function closeAssetMenu() {
+  els.assetMenu?.classList.add('hidden');
+  state.assetMenuCtx = null;
 }
 
 function addMediaToNode(nodeId, item) {
@@ -1371,6 +1480,13 @@ function openMediaModal(title, builder, item = null) {
       ? '在浏览器打开这个视频网页（等同 Shift+单击）'
       : '用系统默认程序打开原文件（等同 Shift+单击）';
   }
+  const isVideoItem = Boolean(item && (item.kind === 'video' || item.kind === 'url'));
+  const embedType = item?.kind === 'url' ? (externalVideoEmbed(item)?.type || '') : '';
+  const hasLocalVideo = item?.kind === 'video' || (item?.kind === 'url' && embedType === 'video');
+  const pipSupported = typeof HTMLVideoElement !== 'undefined' && typeof HTMLVideoElement.prototype.requestPictureInPicture === 'function' && Boolean(document.pictureInPictureEnabled);
+  els.mediaModalFloat?.classList.toggle('hidden', !isVideoItem);
+  els.mediaModalPip?.classList.toggle('hidden', !(hasLocalVideo && pipSupported));
+  els.mediaModalWin?.classList.toggle('hidden', !isVideoItem);
   builder(els.mediaModalBody);
   els.mediaModal.classList.remove('hidden');
 }
@@ -1384,6 +1500,7 @@ function closeMediaModal() {
 
 function openMediaItem(item) {
   if (!item) return;
+  if (state.floatItem && (item.kind === 'video' || item.kind === 'url')) closeFloatPlayer();
   if (item.kind === 'video') {
     openMediaModal(item.name || '视频', (box) => {
       const wrap = make('div', 'modal-video-wrap');
@@ -1488,6 +1605,189 @@ async function openDocumentItem(item) {
   }
 }
 
+// ---------------- 悬浮播放器：内嵌小窗，边看视频边浏览节点 / 记笔记 ----------------
+// 弹窗观看会挡住画布；「📌 悬浮播放」把同一个 <video>（或网页播放器 iframe）移进固定小窗，
+// 主窗口继续可选节点、切地图、写备注；小窗可拖动 / 拖右下角缩放，位置大小记在 localStorage
+const FLOAT_RECT_KEY = 'mindlink.floatPlayerRect';
+const FLOAT_DEFAULT = { w: 400, h: 252 };
+
+function readFloatRect() {
+  try {
+    const r = JSON.parse(localStorage.getItem(FLOAT_RECT_KEY) || 'null');
+    if (!r || typeof r !== 'object') return null;
+    if (![r.x, r.y, r.w, r.h].every((n) => Number.isFinite(Number(n)))) return null;
+    return { x: Number(r.x), y: Number(r.y), w: Number(r.w), h: Number(r.h) };
+  } catch { return null; }
+}
+
+function clampFloatRect(r) {
+  const vw = window.innerWidth;
+  const vh = window.innerHeight;
+  const w = Math.max(260, Math.min(r.w, Math.max(260, vw - 16)));
+  const h = Math.max(176, Math.min(r.h, Math.max(176, vh - 16)));
+  const x = Math.max(8, Math.min(r.x, Math.max(8, vw - w - 8)));
+  const y = Math.max(8, Math.min(r.y, Math.max(8, vh - h - 8)));
+  return { x: Math.round(x), y: Math.round(y), w: Math.round(w), h: Math.round(h) };
+}
+
+function applyFloatRect(r) {
+  const c = clampFloatRect(r);
+  els.floatPlayer.style.left = c.x + 'px';
+  els.floatPlayer.style.top = c.y + 'px';
+  els.floatPlayer.style.width = c.w + 'px';
+  els.floatPlayer.style.height = c.h + 'px';
+}
+
+function currentFloatRect() {
+  const rect = els.floatPlayer.getBoundingClientRect();
+  return { x: rect.left, y: rect.top, w: rect.width, h: rect.height };
+}
+
+function saveFloatRect() {
+  if (!els.floatPlayer || els.floatPlayer.classList.contains('hidden')) return;
+  try { localStorage.setItem(FLOAT_RECT_KEY, JSON.stringify(currentFloatRect())); } catch { /* ignore */ }
+}
+
+// 默认放在左下角：不挡右侧「节点 / 备注」面板，方便一边看一边记；用户拖动 / 缩放后会记住位置
+function placeFloatPlayer() {
+  const saved = readFloatRect();
+  if (saved) { applyFloatRect(saved); return; }
+  applyFloatRect({ x: 16, y: Math.max(8, window.innerHeight - FLOAT_DEFAULT.h - 20), w: FLOAT_DEFAULT.w, h: FLOAT_DEFAULT.h });
+}
+
+function stopFloatPlayer() {
+  if (!els.floatPlayer) return;
+  const v = els.fpBody.querySelector('video');
+  try { v?.pause(); } catch { /* ignore */ }
+  try {
+    if (v && document.pictureInPictureElement === v) document.exitPictureInPicture().catch(() => {});
+  } catch { /* ignore */ }
+  els.fpBody.innerHTML = '';
+  state.floatItem = null;
+  state.floatVideo = null;
+}
+
+function closeFloatPlayer() {
+  stopFloatPlayer();
+  els.floatPlayer?.classList.add('hidden');
+}
+
+function resetFloatPipLabel() {
+  if (els.fpPip) els.fpPip.textContent = '⧉ 画中画';
+}
+
+function openFloatPlayer(item, { video = null } = {}) {
+  if (!item || !els.floatPlayer) return;
+  stopFloatPlayer();
+  els.fpTitle.textContent = item.name || item.title || '视频播放';
+  let v = video || null;
+  if (!v && item.kind === 'video') {
+    v = document.createElement('video');
+    v.src = item.url;
+    v.controls = true;
+    v.autoplay = true;
+    v.playsInline = true;
+  }
+  let iframe = null;
+  if (!v && item.kind === 'url') {
+    const embed = externalVideoEmbed(item);
+    if (embed?.type === 'iframe') {
+      iframe = document.createElement('iframe');
+      iframe.src = embed.src;
+      iframe.setAttribute('allow', 'autoplay; fullscreen; encrypted-media; picture-in-picture');
+      iframe.setAttribute('allowfullscreen', '');
+      iframe.referrerPolicy = 'no-referrer';
+      els.fpBody.appendChild(iframe);
+    } else if (embed?.type === 'video') {
+      v = document.createElement('video');
+      v.src = embed.src;
+      v.controls = true;
+      v.autoplay = true;
+      v.playsInline = true;
+    }
+  }
+  if (v) {
+    const wasPlaying = video ? !video.paused : true;
+    v.classList.remove('modal-video');
+    v.controls = true;
+    v.playsInline = true;
+    els.fpBody.appendChild(v);
+    const pipSupported = typeof v.requestPictureInPicture === 'function' && Boolean(document.pictureInPictureEnabled);
+    els.fpPip?.classList.toggle('hidden', !pipSupported);
+    resetFloatPipLabel();
+    v.addEventListener('enterpictureinpicture', () => { if (els.fpPip) els.fpPip.textContent = '⧉ 退出画中画'; });
+    v.addEventListener('leavepictureinpicture', resetFloatPipLabel);
+    if (wasPlaying) v.play?.().catch(() => {});
+  } else {
+    els.fpPip?.classList.add('hidden');
+  }
+  state.floatItem = item;
+  state.floatVideo = v || null;
+  placeFloatPlayer();
+  els.floatPlayer.classList.remove('hidden');
+}
+
+// 从大弹窗把当前视频移进悬浮小窗（同一个 <video>，播放进度与播放状态保留）
+function detachMediaToFloat(pip = false) {
+  const item = state.mediaModalItem;
+  if (!item) return;
+  let video = null;
+  if (item.kind === 'video') video = els.mediaModalBody.querySelector('video');
+  else if (item.kind === 'url' && externalVideoEmbed(item)?.type === 'video') video = els.mediaModalBody.querySelector('video');
+  openFloatPlayer(item, { video });
+  closeMediaModal(); // video 已移出弹窗，不会被暂停
+  if (pip && state.floatVideo) requestFloatPip();
+}
+
+async function requestFloatPip() {
+  const v = state.floatVideo;
+  if (!v) return;
+  if (!document.pictureInPictureEnabled || typeof v.requestPictureInPicture !== 'function') {
+    toast('当前浏览器不支持画中画：可继续用内嵌「悬浮播放」');
+    return;
+  }
+  if (document.pictureInPictureElement === v) {
+    try { await document.exitPictureInPicture(); } catch { /* ignore */ }
+    return;
+  }
+  try {
+    await v.requestPictureInPicture();
+  } catch (err) {
+    toast('画中画打开失败：' + (err?.message || err || '未知错误'));
+  }
+}
+
+// 在独立的浏览器窗口播放（/player）：可拖到副屏、与主窗口并排，主窗口关掉也能继续播
+function openPlayerWindow(item, startAt = 0) {
+  if (!item) return null;
+  const p = new URLSearchParams();
+  p.set('title', item.name || item.title || '视频播放');
+  if (item.kind === 'video') {
+    p.set('src', item.url);
+    if (startAt > 1) p.set('t', String(Math.floor(startAt)));
+  } else if (item.kind === 'url') {
+    const embed = externalVideoEmbed(item);
+    if (!embed) { toast('这个链接无法解析为播放器'); return null; }
+    if (embed.type === 'iframe') p.set('embed', embed.src);
+    else {
+      p.set('src', embed.src);
+      if (startAt > 1) p.set('t', String(Math.floor(startAt)));
+    }
+  } else {
+    return null;
+  }
+  let win = null;
+  try {
+    win = window.open('/player?' + p.toString(), '_blank', 'width=680,height=460,menubar=no,toolbar=no,location=no,status=no,resizable=yes,scrollbars=yes');
+  } catch { /* ignore */ }
+  if (!win) {
+    toast('新窗口被浏览器拦截了：请允许本站弹出窗口');
+    return null;
+  }
+  try { win.focus(); } catch { /* ignore */ }
+  return win;
+}
+
 // ---------------- 图片灯箱 ----------------
 function openLightbox(src, { caption } = {}) {
   if (!src) return;
@@ -1517,6 +1817,10 @@ const IMG_MAX_H = 680;
 function openImgMenu(ctx, x, y) {
   if (!els.imgMenu) return;
   closeMediaRowMenu();
+  closeAssetMenu();
+  const local = isLocalAssetUrl(ctx?.src);
+  els.imLocate?.classList.toggle('hidden', !local);
+  els.imCopyPath?.classList.toggle('hidden', !local);
   state.imgMenuCtx = ctx;
   hideCtxFlyoutNow();
   for (const el of els.imgMenu.querySelectorAll('[data-ml-img-link]')) el.remove();
@@ -1751,7 +2055,8 @@ function renderNodeMedia(el, node) {
   for (const item of media) {
     if (item.kind === 'video') {
       const wrap = make('div', 'ml-video-wrap');
-      wrap.title = '单击视频播放 / 暂停 · Shift+单击：用系统默认播放器打开';
+      wrap.__mlItem = item;
+      wrap.title = '单击视频播放 / 暂停 · Shift+单击：用系统默认播放器打开 · 右键：外部程序 / 所在位置 / 复制路径';
       const video = document.createElement('video');
       video.src = item.url;
       video.controls = true;
@@ -1785,7 +2090,8 @@ function renderNodeMedia(el, node) {
       box.appendChild(wrap);
     } else if (item.kind === 'url') {
       const card = make('div', 'ml-link-card');
-      card.title = '单击：用内置播放器播放 · Shift+单击：用浏览器打开视频网页：' + (item.title || item.url);
+      card.__mlItem = item;
+      card.title = '单击：用内置播放器播放 · Shift+单击：用浏览器打开视频网页 · 右键：更多：' + (item.title || item.url);
       card.appendChild(make('span', 'ml-ico', '▶'));
       card.appendChild(make('span', 'ml-name', item.title || mediaLabel(item)));
       card.addEventListener('click', (e) => {
@@ -1797,7 +2103,8 @@ function renderNodeMedia(el, node) {
       box.appendChild(card);
     } else {
       const chip = make('div', 'ml-doc-chip');
-      chip.title = '单击：内置阅读 · Shift+单击：用系统默认程序打开：' + (item.name || '');
+      chip.__mlItem = item;
+      chip.title = '单击：内置阅读 · Shift+单击：用系统默认程序打开 · 右键：所在位置 / 复制路径：' + (item.name || '');
       chip.appendChild(make('span', 'ml-ico', mediaIcon(item)));
       chip.appendChild(make('span', 'ml-name', item.name || mediaLabel(item)));
       chip.addEventListener('click', (e) => {
@@ -1872,6 +2179,13 @@ function applyNodeEnhancements() {
       dataChanged = syncRichNodeData(node) || dataChanged;
       const textEl = el.querySelector(':scope > .text');
       if (textEl && node.id !== state.editingNodeId) renderRichInto(textEl, node);
+      // 资源组合标记（图片 / 文本 / 附件）：用于混合资源节点的统一单列排版
+      const hasImage = Boolean(node.image?.url);
+      const hasMedia = Array.isArray(node.media) && node.media.length > 0;
+      const hasText = Boolean(String(node.topic ?? '').trim());
+      el.classList.toggle('has-image', hasImage);
+      el.classList.toggle('has-media', hasMedia);
+      el.classList.toggle('has-text', hasText);
       const imgEl = el.querySelector(':scope > img');
       if (imgEl) imgEl.title = '单击：内置放大查看 · Shift+单击：用系统默认程序打开 · 右键：更多（选中后拖右下角手柄可缩放）';
       renderNodeMedia(el, node);
@@ -2951,6 +3265,13 @@ function setupWindowChannel() {
 
 // ---------------- 全局事件绑定 ----------------
 function bindEvents() {
+  // Shift 按下状态：视频原生控件在按住 Shift 时让出点击（CSS pointer-events:none + 遮罩提示），
+  // 保证 Shift+单击本地视频 = 用系统默认播放器打开，而不是被原生播放控件当成播放 / 暂停
+  const setShiftHeld = (on) => document.body.classList.toggle('shift-held', Boolean(on));
+  window.addEventListener('keydown', (e) => { if (e.key === 'Shift') setShiftHeld(true); }, true);
+  window.addEventListener('keyup', (e) => { if (e.key === 'Shift') setShiftHeld(false); }, true);
+  window.addEventListener('blur', () => setShiftHeld(false));
+
   // 拖选节点文字后按 Ctrl+C / 右键复制：只复制纯文字，覆盖 MindElixir 默认写入的节点 JSON
   document.addEventListener('copy', (e) => {
     const sel = window.getSelection();
@@ -3096,6 +3417,68 @@ function bindEvents() {
   });
   els.mediaModal.addEventListener('mousedown', (e) => { if (e.target === els.mediaModal) closeMediaModal(); });
 
+  // ---------- 悬浮播放（边看视频边浏览资料 / 记笔记） / 画中画 / 独立播放窗口 ----------
+  els.mediaModalFloat?.addEventListener('click', () => detachMediaToFloat(false));
+  els.mediaModalPip?.addEventListener('click', () => detachMediaToFloat(true));
+  els.mediaModalWin?.addEventListener('click', () => {
+    const item = state.mediaModalItem;
+    if (!item) return;
+    const video = els.mediaModalBody.querySelector('video');
+    const win = openPlayerWindow(item, video?.currentTime || 0);
+    if (win) closeMediaModal();
+  });
+  els.fpPip?.addEventListener('click', () => requestFloatPip());
+  els.fpWin?.addEventListener('click', () => {
+    const item = state.floatItem;
+    if (!item) return;
+    const win = openPlayerWindow(item, state.floatVideo?.currentTime || 0);
+    if (win) closeFloatPlayer();
+  });
+  els.fpClose?.addEventListener('click', () => closeFloatPlayer());
+
+  // 拖动悬浮窗标题栏（按钮区域除外）
+  let fpDrag = null;
+  els.fpHead?.addEventListener('pointerdown', (e) => {
+    if (e.button !== 0 || e.target.closest('button') || !els.floatPlayer) return;
+    e.preventDefault();
+    const rect = els.floatPlayer.getBoundingClientRect();
+    fpDrag = { id: e.pointerId, dx: e.clientX - rect.left, dy: e.clientY - rect.top, w: rect.width, h: rect.height };
+    try { els.fpHead.setPointerCapture(e.pointerId); } catch { /* ignore */ }
+    els.floatPlayer.classList.add('dragging');
+    document.body.classList.add('fp-dragging');
+  });
+  els.fpHead?.addEventListener('pointermove', (e) => {
+    if (!fpDrag || e.pointerId !== fpDrag.id) return;
+    const vw = window.innerWidth;
+    const vh = window.innerHeight;
+    const x = Math.max(8, Math.min(e.clientX - fpDrag.dx, Math.max(8, vw - fpDrag.w - 8)));
+    const y = Math.max(8, Math.min(e.clientY - fpDrag.dy, Math.max(8, vh - fpDrag.h - 8)));
+    els.floatPlayer.style.left = Math.round(x) + 'px';
+    els.floatPlayer.style.top = Math.round(y) + 'px';
+  });
+  const endFpDrag = () => {
+    if (!fpDrag) return;
+    fpDrag = null;
+    els.floatPlayer?.classList.remove('dragging');
+    document.body.classList.remove('fp-dragging');
+    saveFloatRect();
+  };
+  els.fpHead?.addEventListener('pointerup', endFpDrag);
+  els.fpHead?.addEventListener('pointercancel', endFpDrag);
+
+  // 拖右下角缩放后记住新尺寸（ResizeObserver 防抖保存）；窗口缩小时把悬浮窗夹回可视范围
+  if (els.floatPlayer && typeof ResizeObserver !== 'undefined') {
+    let fpSizeTimer = null;
+    new ResizeObserver(() => {
+      if (els.floatPlayer.classList.contains('hidden')) return;
+      clearTimeout(fpSizeTimer);
+      fpSizeTimer = setTimeout(saveFloatRect, 180);
+    }).observe(els.floatPlayer);
+  }
+  window.addEventListener('resize', () => {
+    if (els.floatPlayer && !els.floatPlayer.classList.contains('hidden')) applyFloatRect(currentFloatRect());
+  });
+
   // ---------- 图片右键菜单：内置查看大图 / 用系统默认程序打开 / 复制图片 ----------
   els.imgMenu?.addEventListener('mousedown', (e) => {
     e.preventDefault();
@@ -3110,6 +3493,16 @@ function bindEvents() {
     const ctx = state.imgMenuCtx;
     closeImgMenu();
     if (ctx) openExternally(ctx.src, ctx.caption || '图片');
+  });
+  els.imLocate?.addEventListener('click', () => {
+    const ctx = state.imgMenuCtx;
+    closeImgMenu();
+    if (ctx?.src) revealAssetFile(ctx.src);
+  });
+  els.imCopyPath?.addEventListener('click', () => {
+    const ctx = state.imgMenuCtx;
+    closeImgMenu();
+    if (ctx?.src) copyAssetPath(ctx.src);
   });
   els.imCopy?.addEventListener('click', () => {
     const ctx = state.imgMenuCtx;
@@ -3134,10 +3527,79 @@ function bindEvents() {
     if (ctx.item.kind === 'url') window.open(ctx.item.url, '_blank', 'noopener');
     else openExternally(ctx.item.url, ctx.item.name || ctx.item.title || '附件');
   });
+  els.mrLocate?.addEventListener('click', () => {
+    const ctx = state.mediaRowMenuCtx;
+    closeMediaRowMenu();
+    if (ctx?.item && ctx.item.kind !== 'url') revealAssetFile(ctx.item.url);
+  });
+  els.mrCopyPath?.addEventListener('click', async () => {
+    const ctx = state.mediaRowMenuCtx;
+    closeMediaRowMenu();
+    const item = ctx?.item;
+    if (!item) return;
+    if (item.kind === 'url') {
+      const ok = await copyText(item.url);
+      toast(ok ? '已复制链接' : '复制链接失败', 2200);
+    } else {
+      copyAssetPath(item.url);
+    }
+  });
   els.mrRemove?.addEventListener('click', () => {
     const ctx = state.mediaRowMenuCtx;
     closeMediaRowMenu();
     if (ctx?.nodeId && ctx.item) removeMediaFromNode(ctx.nodeId, ctx.item);
+  });
+
+  // ---------- 画布附件右键菜单（内置查看 / 默认程序打开 / 打开所在位置 / 复制路径或链接） ----------
+  els.assetMenu?.addEventListener('mousedown', (e) => {
+    e.preventDefault();
+    e.stopPropagation();
+  });
+  els.amOpen?.addEventListener('click', () => {
+    const ctx = state.assetMenuCtx;
+    closeAssetMenu();
+    if (ctx?.item) openMediaItem(ctx.item);
+  });
+  els.amExternal?.addEventListener('click', () => {
+    const ctx = state.assetMenuCtx;
+    closeAssetMenu();
+    const item = ctx?.item;
+    if (!item) return;
+    if (item.kind === 'url') window.open(item.url, '_blank', 'noopener');
+    else openExternally(item.url, item.name || item.title || '附件');
+  });
+  els.amLocate?.addEventListener('click', () => {
+    const ctx = state.assetMenuCtx;
+    closeAssetMenu();
+    const item = ctx?.item;
+    if (item && item.kind !== 'url') revealAssetFile(item.url);
+  });
+  els.amCopyPath?.addEventListener('click', async () => {
+    const ctx = state.assetMenuCtx;
+    closeAssetMenu();
+    const item = ctx?.item;
+    if (!item) return;
+    if (item.kind === 'url') {
+      const ok = await copyText(item.url);
+      toast(ok ? '已复制链接' : '复制链接失败', 2200);
+    } else {
+      copyAssetPath(item.url);
+    }
+  });
+
+  // 查看器里右键视频（本地视频 / 直接视频链接）：同一套附件菜单
+  els.mediaModalBody?.addEventListener('contextmenu', (e) => {
+    const item = state.mediaModalItem;
+    if (!item || (item.kind !== 'video' && item.kind !== 'url')) return;
+    e.preventDefault();
+    openAssetMenu({ item, fromModal: true }, e.clientX, e.clientY);
+  });
+  // 悬浮播放器里右键视频：同一套附件菜单
+  els.fpBody?.addEventListener('contextmenu', (e) => {
+    const item = state.floatItem;
+    if (!item) return;
+    e.preventDefault();
+    openAssetMenu({ item, fromFloat: true }, e.clientX, e.clientY);
   });
 
   // ---------- 节点局部文字右键菜单 ----------
@@ -3239,6 +3701,7 @@ function bindEvents() {
     if (!e.target.closest('#richMenu')) closeRichMenu();
     if (!e.target.closest('#imgMenu')) closeImgMenu();
     if (!e.target.closest('#mediaRowMenu')) closeMediaRowMenu();
+    if (!e.target.closest('#assetMenu')) closeAssetMenu();
     if (!e.target.closest('.ml-ctx-flyout') && !e.target.closest('.ml-ctx-sub')) hideCtxFlyoutNow();
   });
   window.addEventListener('wheel', () => hideCtxFlyoutNow(), { passive: true, capture: true });
@@ -3259,6 +3722,7 @@ function bindEvents() {
       closeRichMenu();
       closeImgMenu();
       closeMediaRowMenu();
+      closeAssetMenu();
       closeMindMenu();
       hideSearchResults();
       return;
@@ -3337,6 +3801,21 @@ function bindEvents() {
       // 画布空白处右键：不弹浏览器原生菜单，也不平移画布
       if (targetEl.closest?.('#map') || targetEl.closest?.('#workspace')) e.preventDefault();
       return;
+    }
+    // 节点内的附件（本地视频 / 文档 / 视频链接）：右键弹附件菜单（内置查看 / 默认程序打开 / 所在位置 / 复制路径）
+    const mediaBox = targetEl.closest?.('.ml-media');
+    if (mediaBox && mediaBox.parentElement === tpc) {
+      const hit = targetEl.closest?.('.ml-video-wrap, .ml-doc-chip, .ml-link-card');
+      const item = hit?.__mlItem;
+      if (item) {
+        e.preventDefault();
+        e.stopPropagation();
+        e.stopImmediatePropagation();
+        if (state.selectedNodeId !== tpc.nodeObj.id) selectTpc(tpc);
+        closeRichMenu();
+        openAssetMenu({ item, nodeId: tpc.nodeObj.id }, e.clientX, e.clientY);
+        return;
+      }
     }
     const imgEl = targetEl.closest?.('.me-tpc > img');
     if (imgEl && imgEl.parentElement === tpc) {
@@ -3472,6 +3951,7 @@ function bindEvents() {
       else if (!els.richMenu.classList.contains('hidden')) closeRichMenu();
       else if (!els.imgMenu.classList.contains('hidden')) closeImgMenu();
       else if (els.mediaRowMenu && !els.mediaRowMenu.classList.contains('hidden')) closeMediaRowMenu();
+      else if (els.assetMenu && !els.assetMenu.classList.contains('hidden')) closeAssetMenu();
       else if (isMindMenuOpen()) closeMindMenu();
       else if (!els.linkPicker.classList.contains('hidden')) closeLinkPicker();
       hideSearchResults();
