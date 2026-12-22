@@ -720,6 +720,7 @@ test('搜索：地图标题/文件夹上下文、备注别名与自然语言查�
   rec.data.nodeData.children = [
     { id: 'snap1', topic: '捕捉工具', note: '检索别名：吸附 / 捕捉 / Snap\n来源（1 处）' },
     { id: 'other1', topic: '渲染设置' },
+    { id: 'joint1', topic: '在两个骨骼中间增加一个插入的骨骼' },
   ];
   vault.save(map.id, { title: rec.title, data: rec.data, links: {} });
   // 地图标题作为上下文：「Maya 吸附」命中该地图里带吸附别名/备注的节点
@@ -732,5 +733,7 @@ test('搜索：地图标题/文件夹上下文、备注别名与自然语言查�
   assert.ok(natural.some((h) => h.nodeId === 'snap1'), JSON.stringify(natural));
   // 精确词仍然正常
   assert.ok(vault.search('捕捉').some((h) => h.nodeId === 'snap1'));
+  // 中文长词在没有精确连续匹配时按字序兜底：「插入骨骼」能找到「…插入的骨骼」
+  assert.ok(vault.search('插入骨骼').some((h) => h.nodeId === 'joint1'), JSON.stringify(vault.search('插入骨骼')));
   assert.equal(vault.search('不存在关键词xyz').length, 0);
 });

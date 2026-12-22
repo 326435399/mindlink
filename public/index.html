@@ -62,6 +62,7 @@
 
       <main id="workspace">
         <div id="map"></div>
+        <div id="editBadge" class="edit-badge hidden">✏️ 编辑模式 · 拖右下角手柄调整图片 / 视频大小 · 右键可退出 / Esc</div>
         <div id="emptyState" class="empty-state">
           <div class="empty-title">还没有打开 Neuron</div>
           <div class="empty-sub">左侧选一份 Neuron，或点右上角「新建 / 导入 XMind」</div>
@@ -160,6 +161,9 @@
       <button id="imCopyPath" class="im-item" type="button">📋 复制文件路径</button>
       <div class="im-sep"></div>
       <button id="imCopy" class="im-item" type="button">📋 复制图片</button>
+      <div class="im-sep"></div>
+      <button id="imEdit" class="im-item" type="button">✏️ 进入编辑模式（拖动调整图片大小）</button>
+      <button id="imRemove" class="im-item im-danger" type="button">🗑 删除图片（节点保留）</button>
       <div class="im-tip">打不开默认程序？用「打开文件所在位置」或「复制文件路径」手动打开；Shift+单击图片 = 用默认程序打开</div>
     </div>
 
@@ -170,6 +174,7 @@
       <button id="mrLocate" class="im-item" type="button">📂 打开文件所在位置</button>
       <button id="mrCopyPath" class="im-item" type="button">📋 复制文件路径</button>
       <div class="im-sep"></div>
+      <button id="mrEdit" class="im-item hidden" type="button">✏️ 进入编辑模式（拖动调整视频大小）</button>
       <button id="mrRemove" class="im-item" type="button">× 移除附件</button>
     </div>
 
@@ -179,6 +184,8 @@
       <button id="amExternal" class="im-item" type="button">↗ 用系统默认程序打开</button>
       <button id="amLocate" class="im-item" type="button">📂 打开文件所在位置</button>
       <button id="amCopyPath" class="im-item" type="button">📋 复制文件路径</button>
+      <div class="im-sep" id="amEditSep"></div>
+      <button id="amEdit" class="im-item hidden" type="button">✏️ 进入编辑模式（拖动调整视频大小）</button>
       <div class="im-tip">打不开默认程序？用「打开文件所在位置」或「复制文件路径」手动找到文件再打开</div>
     </div>
 

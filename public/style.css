@@ -612,3 +612,34 @@ body.map-panning #map, body.map-panning #map * { cursor: grabbing !important; us
 .float-player .fp-body iframe { width: 100%; height: 100%; border: 0; display: block; background: #000; }
 .float-player .fp-body video { object-fit: contain; }
 body.fp-dragging { user-select: none; cursor: move; }
+
+/* 图片菜单里的危险操作（删除图片） */
+.img-menu .im-item.im-danger { color: #c0392b; }
+.img-menu .im-item.im-danger:hover { background: #fdecea; color: #c0392b; }
+
+
+/* ---------- 编辑模式（右键图片 / 视频进入：左键不放大，拖右下角手柄调整大小） ---------- */
+#workspace { position: relative; }
+.edit-badge {
+  position: absolute; top: 10px; left: 50%; transform: translateX(-50%); z-index: 40;
+  padding: 5px 12px; border-radius: 999px; font-size: 12px; line-height: 1.4; white-space: nowrap;
+  background: #eef4ff; color: #1c4fd8; border: 1px solid #b9cdf7; box-shadow: 0 2px 8px rgba(15, 25, 45, .10);
+  pointer-events: none; max-width: calc(100% - 24px); overflow: hidden; text-overflow: ellipsis;
+}
+.map-container.edit-mode .me-tpc > img { outline: 1.5px dashed rgba(47, 111, 237, .55); outline-offset: 2px; }
+.map-container.edit-mode .me-tpc > img { cursor: default; }
+.map-container.edit-mode .ml-video-wrap { outline: 1.5px dashed rgba(47, 111, 237, .7); outline-offset: 2px; }
+.map-container.edit-mode .ml-video-wrap video { cursor: default; }
+.map-container .ml-video-wrap .media-resizer {
+  position: absolute; right: 6px; bottom: 6px; width: 16px; height: 16px; border-radius: 4px;
+  background: #fff; border: 2px solid #2f6fed; box-shadow: 0 1px 4px rgba(15, 25, 45, .35);
+  cursor: nwse-resize; z-index: 9; pointer-events: auto; touch-action: none;
+}
+.map-container .ml-video-wrap .media-resizer::after {
+  content: ''; position: absolute; right: 2px; bottom: 2px; width: 6px; height: 6px;
+  border-right: 1.5px solid #2f6fed; border-bottom: 1.5px solid #2f6fed;
+}
+.map-container .ml-video-wrap .media-resizer:hover,
+.map-container .ml-video-wrap .media-resizer.dragging { background: #2f6fed; }
+.map-container .ml-video-wrap .media-resizer:hover::after,
+.map-container .ml-video-wrap .media-resizer.dragging::after { border-color: #fff; }

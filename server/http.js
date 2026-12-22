@@ -5,6 +5,7 @@ import path from 'node:path';
 import { spawn } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { Vault } from './vault.js';
+import { readXmindClipboard } from './xmind-clipboard.js';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const ROOT = path.resolve(__dirname, '..');
@@ -407,6 +408,32 @@ export function createHttpServer(vault) {
       if (method === 'GET' && pathname === '/api/search') {
         const q = url.searchParams.get('q') || '';
         return sendJson(res, 200, { query: q, results: vault.search(q) });
+      }
+
+      // XMind 复制分支时图片只存在 XMind 本机剪贴板缓存里；按 HTML 片段 id 取回带图片的主题树
+      if (method === 'POST' && pathname === '/api/xmind-clipboard') {
+        const body = await readJson(req).catch(() => ({}));
+        const found = readXmindClipboard({ html: String(body?.html || ''), fragmentId: String(body?.fragmentId || '') });
+        if (!found.ok) return sendJson(res, 200, { ok: false, reason: found.reason || 'not-found' });
+        let nodeCount = 0;
+        let imageCount = 0;
+        const shape = (n) => {
+          nodeCount++;
+          const out = { topic: String(n.title || '（空主题）'), children: [] };
+          if (n.image?.buffer?.length) {
+            try {
+              const saved = vault.saveAsset(n.image.buffer, { filename: n.image.filename || 'xmind.png' });
+              out.image = { url: saved.url, width: saved.width, height: saved.height };
+              imageCount++;
+            } catch { /* 单张图保存失败不阻断其余文字 */ }
+          }
+          if (n.note) out.note = n.note;
+          if (n.href) out.hyperLink = n.href;
+          out.children = (n.children || []).map(shape);
+          return out;
+        };
+        const roots = (found.roots || []).map(shape);
+        return sendJson(res, 200, { ok: true, fragmentId: found.fragmentId || '', roots, nodeCount, imageCount });
       }
 
       if (method === 'GET' && pathname === '/api/backlinks') {

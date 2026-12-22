@@ -1,0 +1,194 @@
+#!/usr/bin/env node
+// Windows 桌面版（Electron）冒烟验收：用临时库启动解包版 Neuron.exe，验证预加载接口、
+// 新建（无 window.prompt）、真实图片/视频编辑模式、XMind 带图粘贴。
+import { spawn, spawnSync } from 'node:child_process';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import v8 from 'node:v8';
+import puppeteer from 'puppeteer-core';
+
+const ROOT = process.cwd();
+const EXE = path.join(ROOT, 'dist', 'win-unpacked', 'Neuron.exe');
+const PORT = 5251;
+const DBG = 9231;
+const BASE = `http://127.0.0.1:${PORT}`;
+const FIX = path.join(ROOT, 'kb', 'fixtures');
+const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'neuron-desktop-'));
+const vaultDir = path.join(tmp, 'vault');
+const profileDir = path.join(tmp, 'xmind-profile');
+fs.mkdirSync(path.join(vaultDir, 'assets'), { recursive: true });
+fs.mkdirSync(path.join(profileDir, 'IndexedDB', 'file__0.indexeddb.blob', '1', '05'), { recursive: true });
+
+const PIC = path.join(FIX, 'pic.png');
+const MP4 = path.join(FIX, 'tiny.mp4');
+const FRAG = '1700000000001-9876';
+const pngBytes = new Uint8Array(fs.readFileSync(PIC));
+const cacheObj = {
+  doc: {
+    content: [{ rootTopic: { children: { attached: [{
+      id: 'x1', title: '桌面粘贴带图', image: { src: 'xap:resources/desk.png', width: 280, height: 175 },
+      children: { attached: [{ id: 'x2', title: '桌面子节点' }] },
+    }] } } }],
+    metadata: { _VKPortableDocumentFragmentId: FRAG },
+  },
+  resources: { 'resources/desk.png': pngBytes },
+};
+const header = Buffer.alloc(15); header[0] = 0xff; header[1] = 0x15; header[2] = 0xfe;
+fs.writeFileSync(path.join(profileDir, 'IndexedDB', 'file__0.indexeddb.blob', '1', '05', '575'), Buffer.concat([header, v8.serialize(cacheObj)]));
+
+const env = { ...process.env, MINDLINK_VAULT: vaultDir, MINDLINK_PORT: String(PORT), MINDLINK_XMIND_PROFILE: profileDir };
+delete env.ELECTRON_RUN_AS_NODE;
+const app = spawn(EXE, [`--remote-debugging-port=${DBG}`], { cwd: ROOT, env, stdio: ['ignore', 'pipe', 'pipe'] });
+let stderr = '';
+app.stderr.on('data', (d) => { stderr += String(d); });
+
+const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+const api = async (p, opt = {}) => {
+  const r = await fetch(BASE + p, opt); const t = await r.text(); let d = null; try { d = JSON.parse(t); } catch { d = t; }
+  if (!r.ok) throw new Error(`${p} ${r.status} ${String(t).slice(0, 200)}`);
+  return d;
+};
+const results = [];
+const step = async (id, name, fn) => {
+  try { const detail = await fn(); results.push({ id, name, ok: true, detail: typeof detail === 'string' ? detail : '' }); console.log(`  ✅ ${id} ${name}${detail ? ' — ' + detail : ''}`); }
+  catch (e) { const msg = e?.message || String(e); results.push({ id, name, ok: false, detail: msg }); console.log(`  ❌ ${id} ${name} — ${msg}`); }
+};
+const assert = (c, m) => { if (!c) throw new Error(m); };
+
+let browser = null;
+try {
+  // 等待内置服务与调试端口
+  let ver = null;
+  for (let i = 0; i < 60; i++) {
+    try { const r = await fetch(`http://127.0.0.1:${DBG}/json/version`); if (r.ok) { ver = await r.json(); break; } } catch { /* retry */ }
+    await sleep(300);
+  }
+  assert(ver, '桌面调试端口未就绪：' + stderr.slice(0, 300));
+  for (let i = 0; i < 40; i++) { try { await api('/api/health'); break; } catch { await sleep(250); } }
+
+  // 上传夹具并创建媒体地图
+  const up = async (file, mime, name) => {
+    const r = await fetch(BASE + '/api/assets', { method: 'POST', headers: { 'Content-Type': mime, 'X-File-Name': encodeURIComponent(name) }, body: fs.readFileSync(file) });
+    return r.json();
+  };
+  const pic = await up(PIC, 'image/png', 'pic.png');
+  const vid = await up(MP4, 'video/mp4', 'tiny.mp4');
+  const meta = await api('/api/maps', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ title: '桌面媒体测试', folder: '' }) });
+  await api('/api/maps/' + meta.id, { method: 'PUT', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({
+    title: '桌面媒体测试',
+    data: { nodeData: { id: 'r1', topic: '桌面媒体测试', children: [
+      { id: 'n1', topic: '桌面图文视频', image: { url: pic.url, width: 200, height: 125 }, media: [{ kind: 'video', url: vid.url, name: 'tiny.mp4' }] },
+      { id: 'n2', topic: '桌面粘贴目标' },
+    ] }, direction: 1 }, links: {},
+  }) });
+
+  browser = await puppeteer.connect({ browserURL: `http://127.0.0.1:${DBG}`, defaultViewport: null, protocolTimeout: 60000 });
+  const pages = await browser.pages();
+  const page = pages.find((p) => p.url().includes(`127.0.0.1:${PORT}`)) || pages[0];
+  const errors = [];
+  page.on('pageerror', (e) => errors.push('pageerror: ' + e.message));
+  page.on('console', (m) => { if (m.type() === 'error') errors.push('console: ' + m.text()); });
+  await page.waitForFunction(() => window.neuronDesktop && document.querySelector('#btnNew'), { timeout: 20000 });
+  await sleep(400);
+
+  console.log('桌面版冒烟测试：');
+  await step('DT1', '桌面预加载接口（isDesktop / 原生保存打开对话框）', async () => {
+    const info = await page.evaluate(() => ({ desktop: !!window.neuronDesktop, isDesktop: window.neuronDesktop?.isDesktop, methods: Object.keys(window.neuronDesktop || {}).sort() }));
+    assert(info.desktop && info.isDesktop, 'neuronDesktop 未注入');
+    for (const m of ['pickSavePath', 'pickOpenPath', 'openDataFolder']) assert(info.methods.includes(m), '缺少 ' + m);
+    return info.methods.join(', ');
+  });
+  await step('DT2', '点击「新建」弹出应用内对话框并创建脑图（Electron 无 prompt）', async () => {
+    const before = (await api('/api/maps')).maps.length;
+    await page.click('#btnNew');
+    await page.waitForFunction(() => !document.getElementById('libModal').classList.contains('hidden'), { timeout: 5000 });
+    await page.evaluate(() => { document.querySelector('#libModalBody input').value = '桌面新建测试'; });
+    await page.click('#libModalOk');
+    await page.waitForFunction(() => document.getElementById('mapTitle')?.textContent === '桌面新建测试', { timeout: 10000 });
+    const list = await api('/api/maps');
+    assert(list.maps.length === before + 1 && list.maps.some((m) => m.title === '桌面新建测试'), '新建未落库');
+    return '弹窗 → 创建 → 打开成功';
+  });
+  await step('DT3', '桌面内打开真实数据媒体地图：图片灯箱 / 视频 / 编辑模式缩放与删除', async () => {
+    await page.goto(`${BASE}/?mapId=${meta.id}`, { waitUntil: 'domcontentloaded' });
+    await page.waitForFunction(() => window.neuronDesktop && document.querySelectorAll('#map .me-tpc').length >= 3, { timeout: 20000 });
+    await sleep(600);
+    const mix = await page.evaluateHandle(() => [...document.querySelectorAll('#map .me-tpc')].find((e) => (e.nodeObj?.topic || '').includes('桌面图文视频')));
+    let el = mix.asElement();
+    let ib = await (await el.$('img')).boundingBox();
+    // 普通左键 → 灯箱
+    await page.mouse.click(ib.x + ib.width / 2, ib.y + ib.height / 2);
+    await sleep(300);
+    assert(await page.evaluate(() => !document.getElementById('lightbox').classList.contains('hidden')), '图片灯箱未打开');
+    await page.keyboard.press('Escape'); await sleep(200);
+    // 右键 → 编辑模式
+    await page.mouse.click(ib.x + ib.width / 2, ib.y + ib.height / 2, { button: 'right' });
+    await page.waitForFunction(() => !document.getElementById('imgMenu').classList.contains('hidden'), { timeout: 4000 });
+    const menu = await page.evaluate(() => ({ edit: !document.getElementById('imEdit').classList.contains('hidden'), del: !document.getElementById('imRemove').classList.contains('hidden') }));
+    assert(menu.edit && menu.del, '图片菜单缺编辑/删除：' + JSON.stringify(menu));
+    await page.click('#imEdit'); await sleep(400);
+    assert(await page.evaluate(() => document.body.classList.contains('edit-mode') && !document.getElementById('editBadge').classList.contains('hidden')), '编辑模式未开启');
+    el = (await page.evaluateHandle(() => [...document.querySelectorAll('#map .me-tpc')].find((e) => (e.nodeObj?.topic || '').includes('桌面图文视频')))).asElement();
+    const handle = await el.$('.img-resizer');
+    const hb = await handle.boundingBox();
+    await page.mouse.move(hb.x + 8, hb.y + 8); await page.mouse.down(); await sleep(50);
+    await page.mouse.move(hb.x + 88, hb.y + 48, { steps: 8 }); await sleep(80);
+    await page.mouse.up();
+    for (let i = 0; i < 12; i++) { await sleep(250); const r = await api('/api/maps/' + meta.id); const n = r.data.nodeData.children.find((x) => x.id === 'n1'); if ((n.image?.width || 0) > 200) break; }
+    let rec = await api('/api/maps/' + meta.id);
+    let node = rec.data.nodeData.children.find((n) => n.id === 'n1');
+    assert((node.image?.width || 0) > 200, '桌面版图片缩放未保存：' + node.image?.width + ' nodeObj=' + JSON.stringify(await page.evaluate(() => [...document.querySelectorAll('#map .me-tpc')].find((e) => (e.nodeObj?.topic || '').includes('桌面图文视频'))?.nodeObj?.image)));
+    // 删除图片
+    ib = await (await el.$('img')).boundingBox();
+    await page.mouse.click(ib.x + ib.width / 2, ib.y + ib.height / 2, { button: 'right' });
+    await page.waitForFunction(() => !document.getElementById('imgMenu').classList.contains('hidden'), { timeout: 4000 });
+    await page.click('#imRemove'); await sleep(1000);
+    rec = await api('/api/maps/' + meta.id); node = rec.data.nodeData.children.find((n) => n.id === 'n1');
+    assert(!node.image, '桌面版删除图片失败');
+    // 视频编辑模式手柄
+    await page.keyboard.press('Escape'); await sleep(250);
+    el = (await page.evaluateHandle(() => [...document.querySelectorAll('#map .me-tpc')].find((e) => (e.nodeObj?.topic || '').includes('桌面图文视频')))).asElement();
+    const wb = await (await el.$('.ml-video-wrap')).boundingBox();
+    await page.mouse.click(wb.x + wb.width / 2, wb.y + 12, { button: 'right' });
+    await page.waitForFunction(() => !document.getElementById('assetMenu').classList.contains('hidden'), { timeout: 4000 });
+    assert(await page.evaluate(() => !document.getElementById('amEdit').classList.contains('hidden')), '桌面版视频菜单缺编辑模式');
+    await page.click('#amEdit'); await sleep(350);
+    assert(await page.evaluate(() => !!document.querySelector('.ml-video-wrap .media-resizer')), '视频缩放手柄未出现');
+    await page.keyboard.press('Escape'); await sleep(200);
+    return '灯箱 → 编辑模式缩放(图片) → 删除图片 → 视频缩放手柄 均正常';
+  });
+  await step('DT4', '桌面内 XMind 带图粘贴（真实 IndexedDB 剪贴板缓存读取）', async () => {
+    const target = await page.evaluateHandle(() => [...document.querySelectorAll('#map .me-tpc')].find((e) => (e.nodeObj?.topic || '').includes('桌面粘贴目标')));
+    let tb = await target.asElement().boundingBox();
+    await page.mouse.click(tb.x + 10, tb.y + tb.height / 2); await sleep(300);
+    const sel = await page.evaluate(() => window.MindLinkHost.getContext());
+    assert(sel.nodeId === 'n2', '未选中粘贴目标：' + JSON.stringify(sel));
+    const html = `<div xmind-vk-document-fragment-id="${FRAG}"><ul><li><p>桌面粘贴带图</p></li></ul></div>`;
+    await page.evaluate((h) => {
+      const dt = new DataTransfer(); dt.setData('text/html', h); dt.setData('text/plain', '桌面粘贴带图\n\t桌面子节点');
+      document.dispatchEvent(new ClipboardEvent('paste', { clipboardData: dt, bubbles: true, cancelable: true }));
+    }, html);
+    await sleep(1600);
+    const rec = await api('/api/maps/' + meta.id);
+    const tgt = rec.data.nodeData.children.find((n) => n.id === 'n2');
+    const pasted = tgt?.children?.[0];
+    assert(pasted?.topic === '桌面粘贴带图' && pasted?.image?.url?.startsWith('/assets/'), '未粘贴到图片：' + JSON.stringify(pasted));
+    const ir = await fetch(BASE + pasted.image.url);
+    assert(ir.status === 200 && Buffer.from(await ir.arrayBuffer()).equals(Buffer.from(pngBytes)), '粘贴图片内容不符');
+    return `带图节点 + 子节点已粘贴（${pasted.image.width}x${pasted.image.height}）`;
+  });
+  await step('DT5', '桌面页面无未捕获 JS 错误', async () => {
+    assert(errors.length === 0, errors.slice(0, 3).join(' | '));
+    return '0 pageerror / console.error';
+  });
+  const passed = results.filter((r) => r.ok).length;
+  fs.writeFileSync(path.join(ROOT, 'kb', 'e2e-desktop-report.json'), JSON.stringify({ passed, total: results.length, results }, null, 2));
+  console.log(`\n桌面版冒烟：${passed}/${results.length} 通过`);
+  if (passed !== results.length) process.exitCode = 1;
+} finally {
+  try { await browser?.disconnect(); } catch { /* ignore */ }
+  try { spawnSync('taskkill', ['/PID', String(app.pid), '/T', '/F'], { stdio: 'ignore', windowsHide: true }); } catch { /* ignore */ }
+  await sleep(500);
+  try { spawnSync('cmd', ['/c', 'rd', '/s', '/q', tmp], { stdio: 'ignore', windowsHide: true }); } catch { /* ignore */ }
+}

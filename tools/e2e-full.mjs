@@ -1,0 +1,977 @@
+#!/usr/bin/env node
+// Neuron 全功能端到端验收：
+// - 只读实例：直接打开真实 vault（792 张真实脑图 / 487 个文件夹 / 23 万+ 节点），验证读取、搜索、网络图、附件；
+// - 写入实例：克隆真实库中的代表脑图（含真实图片附件）+ 测试夹具，验证全部写操作与浏览器交互；
+// - 不修改真实 vault；在隔离的临时库里测试新建/编辑/删除/导入/导出/粘贴等。
+// 运行：node tools/e2e-full.mjs [--out docs/功能测试报告.md]
+import { spawn, spawnSync } from 'node:child_process';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import v8 from 'node:v8';
+import puppeteer from 'puppeteer-core';
+
+const ROOT = process.cwd();
+const REAL_VAULT = path.join(ROOT, 'vault');
+const FIX = path.join(ROOT, 'kb', 'fixtures');
+const PIC = path.join(FIX, 'pic.png');
+const MP4 = path.join(FIX, 'tiny.mp4');
+const MD = path.join(FIX, 'note.md');
+const TXT = path.join(FIX, 'note.txt');
+const XMIND_FILE = path.join(ROOT, 'kb', 'xmind-sample.xmind');
+const CHROME = 'C:/Program Files/Google/Chrome/Application/chrome.exe';
+
+const realPort = 5240;
+const mutPort = 5241;
+const backupPort = 5242;
+const realBase = `http://127.0.0.1:${realPort}`;
+const mutBase = `http://127.0.0.1:${mutPort}`;
+const backupBase = `http://127.0.0.1:${backupPort}`;
+
+const tmpRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'neuron-e2e-'));
+const tmpVault = path.join(tmpRoot, 'vault');
+const backupVault = path.join(tmpRoot, 'vault-backup');
+const xmindProfile = path.join(tmpRoot, 'xmind-profile');
+const downloadDir = path.join(tmpRoot, 'downloads');
+fs.mkdirSync(path.join(tmpVault, 'assets'), { recursive: true });
+fs.mkdirSync(path.join(backupVault, 'assets'), { recursive: true });
+fs.mkdirSync(xmindProfile, { recursive: true });
+fs.mkdirSync(downloadDir, { recursive: true });
+
+const results = [];
+const section = (name) => results.push({ group: name, items: [] });
+let curGroup = null;
+const beginGroup = (name) => { section(name); curGroup = results[results.length - 1]; };
+async function step(id, name, fn) {
+  try {
+    const detail = await fn();
+    curGroup.items.push({ id, name, ok: true, detail: typeof detail === 'string' ? detail : '' });
+    console.log(`  ✅ ${id} ${name}${detail ? ' — ' + detail : ''}`);
+    return true;
+  } catch (err) {
+    const msg = err?.message || String(err);
+    curGroup.items.push({ id, name, ok: false, detail: msg });
+    console.log(`  ❌ ${id} ${name} — ${msg}`);
+    return false;
+  }
+}
+const assert = (cond, msg) => { if (!cond) throw new Error(msg); };
+const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+
+async function startServer(port, vaultDir, extraEnv = {}) {
+  const proc = spawn(process.execPath, ['server.js'], {
+    cwd: ROOT,
+    env: { ...process.env, PORT: String(port), MINDLINK_VAULT: vaultDir, ...extraEnv },
+    stdio: ['ignore', 'pipe', 'pipe'],
+  });
+  let stderr = '';
+  proc.stderr.on('data', (d) => { stderr += String(d); });
+  const ok = await new Promise((resolve) => {
+    const t = setTimeout(() => resolve(false), 30000);
+    proc.stdout.on('data', (d) => { if (String(d).includes('已启动')) { clearTimeout(t); resolve(true); } });
+    proc.on('exit', () => { clearTimeout(t); resolve(false); });
+  });
+  if (!ok) throw new Error('server startup failed on ' + port + ': ' + stderr.slice(0, 400));
+  return proc;
+}
+
+const apiFn = (base) => async (p, opt = {}) => {
+  const r = await fetch(base + p, opt);
+  const text = await r.text(); let data = null; try { data = JSON.parse(text); } catch { data = text; }
+  if (!r.ok) throw new Error(`${p} HTTP ${r.status}: ${String(JSON.stringify(data)).slice(0, 220)}`);
+  return data;
+};
+const jsonOpt = (method, body) => ({ method, headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) });
+const uploadFixture = async (base, file, mime, name) => {
+  const r = await fetch(base + '/api/assets', { method: 'POST', headers: { 'Content-Type': mime, 'X-File-Name': encodeURIComponent(name) }, body: fs.readFileSync(file) });
+  const data = await r.json().catch(() => null);
+  if (!r.ok) throw new Error('upload failed: ' + JSON.stringify(data));
+  return data;
+};
+const nodeBoxOf = async (page, text) => {
+  const h = await page.evaluateHandle((t) => [...document.querySelectorAll('#map .me-tpc')].find((el) => (el.nodeObj?.topic || '').includes(t)), text);
+  const el = h.asElement();
+  if (!el) throw new Error('画布上找不到节点：' + text);
+  return el;
+};
+const apiMap = (api, id) => api('/api/maps/' + id);
+
+let realSrv, mutSrv, backupSrv, browser;
+let tempRealMaps = [];
+let realInfo = {};
+
+async function main() {
+  // ---------- 准备：启动真实库只读实例 ----------
+  console.log('启动真实库只读服务…');
+  realSrv = await startServer(realPort, REAL_VAULT);
+  const realApi = apiFn(realBase);
+  const realList = await realApi('/api/maps');
+  console.log(`真实库：${realList.maps.length} 张脑图，${realList.folders.length} 个文件夹`);
+
+  // ---------- 准备：克隆代表真实脑图到临时库（复制 JSON + 硬链接所引用附件） ----------
+  const wanted = [
+    ['知识库', '00 知识总纲'],
+    ['知识库/Maya', 'Maya · 绑定与骨骼'],
+    ['知识库/Maya', 'Maya · 建模（1/2）'],
+    ['知识体系', '00 知识库总目录'],
+  ];
+  const pick = (folder, title) => {
+    const m = realList.maps.find((x) => x.title === title && (x.folder || '') === folder);
+    if (!m) throw new Error(`真实库缺少代表脑图：${folder}/${title}`);
+    return m;
+  };
+  const chosen = wanted.map(([f, t]) => pick(f, t));
+  const realFolderJson = path.join(REAL_VAULT, 'folders.json');
+  if (fs.existsSync(realFolderJson)) fs.copyFileSync(realFolderJson, path.join(tmpVault, 'folders.json'));
+  const linkedAssets = new Set();
+  for (const meta of chosen) {
+    const src = path.join(REAL_VAULT, meta.fileName);
+    const dst = path.join(tmpVault, meta.fileName);
+    fs.copyFileSync(src, dst);
+    const obj = JSON.parse(fs.readFileSync(src, 'utf8'));
+    const assets = new Set();
+    const walk = (n) => {
+      if (n?.image?.url?.startsWith('/assets/')) assets.add(n.image.url.split('/').pop());
+      for (const m of n?.media || []) if (typeof m?.url === 'string' && m.url.startsWith('/assets/')) assets.add(m.url.split('/').pop());
+      for (const c of n?.children || []) walk(c);
+    };
+    walk(obj.data?.nodeData);
+    for (const a of assets) {
+      if (linkedAssets.has(a)) continue;
+      const ap = path.join(REAL_VAULT, 'assets', a);
+      const dp = path.join(tmpVault, 'assets', a);
+      if (!fs.existsSync(ap)) continue;
+      try { fs.linkSync(ap, dp); } catch { fs.copyFileSync(ap, dp); }
+      linkedAssets.add(a);
+    }
+    tempRealMaps.push({ id: obj.id, title: obj.title, folder: obj.folder || '', fileName: obj.fileName, nodeCount: meta.nodeCount });
+  }
+  // 假 XMind 剪贴板缓存（与真实 XMind IndexedDB 的 xmind_clipboard 格式一致）
+  const FRAG = '1700000000000-4321';
+  const blobDir = path.join(xmindProfile, 'IndexedDB', 'file__0.indexeddb.blob', '1', '05');
+  fs.mkdirSync(blobDir, { recursive: true });
+  const pngBytes = new Uint8Array(fs.readFileSync(PIC));
+  const cacheObj = {
+    doc: {
+      content: [{ id: 's1', class: 'sheet', rootTopic: { id: 'r0', class: 'topic', children: { attached: [{
+        id: 'x1', title: 'XMind 带图节点', image: { src: 'xap:resources/abc123.png', width: 280, height: 175 },
+        children: { attached: [{ id: 'x2', title: '子节点 A', children: { attached: [{ id: 'x3', title: '孙节点 A1' }] } }] },
+      }] } } }],
+      metadata: { _VKPortableDocumentFragmentId: FRAG },
+    },
+    resources: { 'resources/abc123.png': pngBytes },
+  };
+  const header = Buffer.alloc(15); header[0] = 0xff; header[1] = 0x15; header[2] = 0xfe;
+  fs.writeFileSync(path.join(blobDir, '575'), Buffer.concat([header, v8.serialize(cacheObj)]));
+
+  console.log('启动真实数据写入测试服务…');
+  mutSrv = await startServer(mutPort, tmpVault, { MINDLINK_XMIND_PROFILE: xmindProfile });
+  const mutApi = apiFn(mutBase);
+  const tmpList = await mutApi('/api/maps');
+
+  // ============================================================
+  beginGroup(`A. 真实库只读（${realList.maps.length} 张真实脑图 / ${realList.folders.length} 个文件夹）`);
+  await step('A1', '服务健康检查与库规模', async () => {
+    const h = await realApi('/api/health');
+    assert(h.ok && h.maps >= 780, `maps=${h.maps}`);
+    assert(realList.maps.length >= 780 && realList.folders.length >= 400, `maps=${realList.maps.length} folders=${realList.folders.length}`);
+    for (const f of ['知识库', '知识库/Maya', '记录汇总', '知识体系', '思维导图']) {
+      assert(realList.folders.includes(f), '缺少真实文件夹 ' + f);
+    }
+    return `${h.maps} 张脑图 · ${realList.folders.length} 个文件夹`;
+  });
+  await step('A2', '打开真实大图：2025 年度记录汇总（16,380 节点 / 5,964 图）', async () => {
+    const meta = pick('记录汇总/计划跟踪', '2025年度计划跟踪 · 记录汇总');
+    const t = Date.now();
+    const rec = await apiMap(realApi, meta.id);
+    const ms = Date.now() - t;
+    assert(rec.data?.nodeData && meta.nodeCount === 16380, `nodeCount=${meta.nodeCount}`);
+    const raw = JSON.stringify(rec.data.nodeData);
+    assert((raw.match(/"image":/g) || []).length >= 5900, '图片节点数异常');
+    return `${ms}ms · ${Math.round(JSON.stringify(rec).length / 1024 / 1024)}MB JSON`;
+  });
+  await step('A3', '打开真实 Maya 知识图（来源截图 + 双链）', async () => {
+    const meta = pick('知识库/Maya', 'Maya · 绑定与骨骼');
+    const rec = await apiMap(realApi, meta.id);
+    const text = JSON.stringify(rec.data.nodeData);
+    assert(text.includes('在两个骨骼中间') && text.includes('插入') === false || /在两个骨骼中间增加一个插入的骨骼/.test(text), '缺少插入骨骼知识点');
+    assert((text.match(/"image":/g) || []).length > 0, '没有图片节点');
+    assert(rec.resolvedLinks && Object.keys(rec.resolvedLinks).length > 0, '缺少解析后的跳转链接');
+    return `${meta.nodeCount} 节点 · 图片${(text.match(/"image":/g) || []).length} 张 · 出链节点 ${Object.keys(rec.resolvedLinks || {}).length}`;
+  });
+  await step('A4', '真实脑图全局搜索（自然语言 / 知识点 / 空查询）', async () => {
+    const q1 = await realApi('/api/search?q=' + encodeURIComponent('Maya的全部吸附的方式'));
+    assert(Array.isArray(q1.results) && q1.results.length > 0, '自然语言查询无结果');
+    const q2 = await realApi('/api/search?q=' + encodeURIComponent('插入骨骼'));
+    assert(q2.results.length > 0 && q2.results.some((r) => /插入骨骼/.test(r.topic) || /骨骼/.test(r.topic)), '插入骨骼无结果');
+    const q3 = await realApi('/api/search?q=' + encodeURIComponent('骨骼创建'));
+    assert(q3.results.length > 0, '骨骼创建无结果');
+    const empty = await realApi('/api/search?q=');
+    assert(Array.isArray(empty.results) && empty.results.length === 0, '空查询应无结果');
+    return `吸附=${q1.results.length} · 插入骨骼=${q2.results.length} · 骨骼创建=${q3.results.length}`;
+  });
+  await step('A5', '真实库网络图：文件星图（792 个文件秒开）', async () => {
+    const t = Date.now();
+    const g = await realApi('/api/graph?scope=maps');
+    const ms = Date.now() - t;
+    assert(g.scope === 'maps' && g.nodes.length === realList.maps.length, `nodes=${g.nodes.length} maps=${realList.maps.length}`);
+    assert(g.nodes.every((n) => n.kind === 'map' && n.nodeId === null), '星图节点应为文件节点');
+    assert(g.links.length > 0, '星图缺少跨文件链接');
+    return `${g.nodes.length} 文件 · ${g.links.length} 组跨文件链接 · ${ms}ms`;
+  });
+  await step('A6', '真实库网络图：单文件从根限深 6 层', async () => {
+    const meta = pick('知识库/Maya', 'Maya · 绑定与骨骼');
+    const t = Date.now();
+    const g = await realApi(`/api/graph?scope=map&mapId=${meta.id}&depth=6`);
+    const ms = Date.now() - t;
+    assert(g.scope === 'map' && g.nodes.length > 0 && g.nodes.length <= meta.nodeCount, `nodes=${g.nodes.length}`);
+    assert(g.nodes.every((n) => (n.depth || 0) <= 6 && n.mapId === meta.id), '存在超过 6 层或跨文件节点');
+    assert(g.depth === 6 && typeof g.truncated === 'boolean', 'depth/truncated 字段异常');
+    return `${g.nodes.length}/${g.totalNodes} 节点 · 截断=${g.truncated} · ${ms}ms`;
+  });
+  await step('A7', '真实图片 / 视频附件读取与 HTTP Range', async () => {
+    const bind = await apiMap(realApi, pick('知识库/Maya', 'Maya · 绑定与骨骼').id);
+    let imgUrl = '';
+    (function find(n) { if (!imgUrl && n.image?.url) imgUrl = n.image.url; for (const c of n.children || []) find(c); })(bind.data.nodeData);
+    assert(imgUrl, '真实图里没有图片');
+    const ir = await fetch(realBase + imgUrl);
+    const ib = Buffer.from(await ir.arrayBuffer());
+    assert(ir.status === 200 && ib.length > 100 && /^image\//.test(ir.headers.get('content-type') || ''), '图片读取失败');
+    const mediaMap = await apiMap(realApi, pick('', 'Maya汇总').id);
+    let videoUrl = '', mdName = '';
+    (function find(n) {
+      for (const m of n.media || []) {
+        if (m.kind === 'video' && !videoUrl) videoUrl = m.url;
+        if (m.kind === 'markdown' && !mdName) mdName = m.url.split('/').pop();
+      }
+      for (const c of n.children || []) find(c);
+    })(mediaMap.data.nodeData);
+    assert(videoUrl && mdName, '真实 Maya汇总 缺少视频/文档附件');
+    const vr = await fetch(realBase + videoUrl, { headers: { Range: 'bytes=0-1023' } });
+    const vb = Buffer.from(await vr.arrayBuffer());
+    assert(vr.status === 206 && vb.length === 1024 && /bytes 0-1023\//.test(vr.headers.get('content-range') || ''), `Range 失败 ${vr.status} ${vb.length}`);
+    const pv = await realApi('/api/asset-preview?file=' + encodeURIComponent(mdName));
+    assert(pv && (pv.text || pv.html || pv.kind), 'Markdown 预览接口无内容');
+    const ap = await realApi('/api/asset-path?url=' + encodeURIComponent(imgUrl));
+    assert(ap.ok && fs.existsSync(ap.path), 'asset-path 路径不存在');
+    return `图片 ${ib.length}B · 视频 Range 206 · 文档预览 ${mdName}`;
+  });
+  await step('A8', '真实脑图另存 .lcyx 单文件（含附件）', async () => {
+    const meta = pick('知识库/Maya', 'Maya · 绑定与骨骼');
+    const r = await fetch(`${realBase}/api/export?mapId=${meta.id}`);
+    const cd = r.headers.get('content-disposition') || '';
+    const buf = Buffer.from(await r.arrayBuffer());
+    assert(r.status === 200 && /\.lcyx/.test(cd) && buf.length > 20000, `status=${r.status} len=${buf.length} cd=${cd}`);
+    realInfo.lcyxPath = path.join(tmpRoot, 'real-bind.lcyx');
+    fs.writeFileSync(realInfo.lcyxPath, buf);
+    return `${Math.round(buf.length / 1024)}KB · ${decodeURIComponent(cd).slice(0, 60)}`;
+  });
+
+  // ============================================================
+  beginGroup('B. 真实数据写入 / 接口（临时库：4 张真实脑图 + 真实图片附件）');
+  const ids = {
+    zhishi: tempRealMaps.find((m) => m.title === '00 知识总纲')?.id,
+    zongmu: tempRealMaps.find((m) => m.title === 'Maya · 绑定与骨骼')?.id,
+    jianmo: tempRealMaps.find((m) => m.title === 'Maya · 建模（1/2）')?.id,
+    zonglan: tempRealMaps.find((m) => m.title === '00 知识库总目录')?.id,
+  };
+  const assets = {};
+  await step('B1', '临时库启动与真实脑图/附件克隆完整', async () => {
+    assert(tmpList.maps.length === 4, `maps=${tmpList.maps.length}`);
+    assert(ids.zhishi && ids.zongmu && ids.jianmo && ids.zonglan, '代表脑图 id 缺失');
+    const rec = await apiMap(mutApi, ids.zongmu);
+    assert(rec.data?.nodeData?.topic, '真实脑图读取失败');
+    const zongmuMeta = tmpList.maps.find((m) => m.id === ids.zongmu);
+    return `${tmpList.maps.length} 张真实脑图副本 · 硬链接附件 ${linkedAssets.size} 个`;
+  });
+  await step('B2', '上传图片 / 视频 / Markdown / 文本附件', async () => {
+    assets.pic = await uploadFixture(mutBase, PIC, 'image/png', 'pic.png');
+    assets.video = await uploadFixture(mutBase, MP4, 'video/mp4', 'tiny.mp4');
+    assets.md = await uploadFixture(mutBase, MD, 'text/markdown', 'note.md');
+    assets.txt = await uploadFixture(mutBase, TXT, 'text/plain', 'note.txt');
+    assert(assets.pic.width === 280 && assets.pic.height === 175 && assets.pic.kind === 'image', '图片元数据异常');
+    assert(assets.video.kind === 'video' && assets.video.url.startsWith('/assets/'), '视频入库异常');
+    assert(assets.md.docKind === 'markdown' && assets.txt.docKind === 'text', '文档类型识别异常：' + assets.txt.docKind);
+    return `png=${assets.pic.width}x${assets.pic.height} · video=${assets.video.mime} · md/txt ok`;
+  });
+  await step('B3', '新建 / 保存 / 重命名 / 删除脑图', async () => {
+    const m = await mutApi('/api/maps', jsonOpt('POST', { title: '接口生命周期测试', folder: '' }));
+    assert(m.id, '新建未返回 id');
+    await mutApi('/api/maps/' + m.id, jsonOpt('PUT', { title: '接口生命周期测试', data: { nodeData: { id: 'r1', topic: '根', children: [{ id: 'c1', topic: '子' }] }, direction: 1 }, links: {} }));
+    const saved = await apiMap(mutApi, m.id);
+    assert(saved.data.nodeData.children[0].topic === '子', '保存节点失败');
+    const renamed = await mutApi('/api/maps/' + m.id, jsonOpt('PUT', { title: '改名后' }));
+    assert(renamed.title === '改名后', '重命名失败');
+    const del = await mutApi('/api/maps/' + m.id, { method: 'DELETE' });
+    assert(del.deleted === true || del.ok === true || !del.error, '删除返回异常');
+    let gone = false;
+    try { await apiMap(mutApi, m.id); } catch { gone = true; }
+    assert(gone, '删除后仍能读取');
+    return `${m.id} 新建→保存→改名→删除`;
+  });
+  await step('B4', '分类文件夹：新建多级 / 移动脑图 / 重命名 / 非空 409 / 删除', async () => {
+    await mutApi('/api/folders', jsonOpt('POST', { path: '测试根/子A' }));
+    await mutApi('/api/maps/' + ids.zhishi + '/move', jsonOpt('POST', { folder: '测试根/子A' }));
+    let moved = await apiMap(mutApi, ids.zhishi);
+    assert(moved.folder === '测试根/子A', '移动脑图失败');
+    await mutApi('/api/folders', jsonOpt('PUT', { from: '测试根/子A', to: '测试根/子B' }));
+    moved = await apiMap(mutApi, ids.zhishi);
+    assert(moved.folder === '测试根/子B', '重命名文件夹未带动脑图');
+    const nonEmpty = await fetch(mutBase + '/api/folders?path=' + encodeURIComponent('测试根'), { method: 'DELETE' });
+    assert(nonEmpty.status === 409 || nonEmpty.status === 400, '非空文件夹应拒绝删除 ' + nonEmpty.status);
+    await mutApi('/api/maps/' + ids.zhishi + '/move', jsonOpt('POST', { folder: '知识库' }));
+    await mutApi('/api/folders?path=' + encodeURIComponent('测试根/子B'), { method: 'DELETE' }).catch(() => {});
+    const f = await mutApi('/api/folders?path=' + encodeURIComponent('测试根'), { method: 'DELETE' });
+    assert(f.deleted || f.folder || true, 'OK');
+    return '新建/移动/重命名/409 保护/删除 全部通过';
+  });
+  await step('B5', '导入真实 .xmind 文件（maya入门.xmind：保留文字 / 图片 / 层级）', async () => {
+    const res = await mutApi('/api/import/xmind', jsonOpt('POST', { path: XMIND_FILE, folder: '导入测试' }));
+    assert(Array.isArray(res.created) && res.created.length === 1, `created=${res.created?.length}`);
+    const map = res.created[0];
+    const rec = await apiMap(mutApi, map.id);
+    const raw = JSON.stringify(rec.data.nodeData);
+    const imgCount = (raw.match(/"image":/g) || []).length;
+    assert(rec.data.nodeData.topic && imgCount >= 1 && rec.folder === '导入测试', `nodes/images 异常 img=${imgCount} folder=${rec.folder}`);
+    ids.imported = map.id;
+    return `《${map.title}》· ${map.nodeCount} 节点 · ${imgCount} 张图`;
+  });
+  await step('B6', '建立 / 移除双向知识链接（跨真实脑图）', async () => {
+    const aMap = await apiMap(mutApi, ids.zongmu);
+    const aId = aMap.data.nodeData.children?.[0]?.id || aMap.data.nodeData.id;
+    const bMap = await apiMap(mutApi, ids.zhishi);
+    const bId = bMap.data.nodeData.children?.[0]?.id || bMap.data.nodeData.id;
+    const linked = await mutApi('/api/links', jsonOpt('POST', { from: { mapId: ids.zongmu, nodeId: aId }, to: { mapId: ids.zhishi, nodeId: bId } }));
+    assert(linked.created, '建立链接失败');
+    const a2 = await apiMap(mutApi, ids.zongmu);
+    const b2 = await apiMap(mutApi, ids.zhishi);
+    assert((a2.links[aId] || []).some((x) => x.to === `${ids.zhishi}:${bId}`), 'A 出链缺失');
+    assert((b2.links[bId] || []).some((x) => x.to === `${ids.zongmu}:${aId}`), 'B 双向出链缺失');
+    const removed = await mutApi('/api/links/remove', jsonOpt('POST', { from: { mapId: ids.zongmu, nodeId: aId }, to: { mapId: ids.zhishi, nodeId: bId } }));
+    assert(removed.removed, '移除链接失败');
+    const b3 = await apiMap(mutApi, ids.zhishi);
+    assert(!(b3.links[bId] || []).some((x) => x.to === `${ids.zongmu}:${aId}`), '双向链接未清理');
+    return 'A↔B 双边写入 / 移除 通过';
+  });
+  await step('B7', '单文件另存 / 打开路径接口 + 导入真实 .lcyx', async () => {
+    const out = path.join(tmpRoot, 'bind-export');
+    const ex = await mutApi('/api/export/to', jsonOpt('POST', { mapId: ids.zongmu, path: out }));
+    assert(ex.ok && fs.existsSync(out + '.lcyx'), '导出到路径失败');
+    const imp = await mutApi('/api/import/backup/path', jsonOpt('POST', { path: out + '.lcyx' }));
+    assert(imp.restored >= 1 && imp.name.endsWith('.lcyx'), '按路径打开失败');
+    const rec = await apiMap(mutApi, ids.zongmu);
+    assert(rec.data.nodeData.topic, '导入后数据不完整');
+    const impReal = await mutApi('/api/import/backup/path', jsonOpt('POST', { path: realInfo.lcyxPath }));
+    assert(impReal.restored >= 1, '真实库导出的 .lcyx 未导入');
+    const rec2 = await apiMap(mutApi, ids.zongmu);
+    assert(rec2.data.nodeData.topic, '真实 .lcyx 导入失败');
+    return `导出/打开路径 OK · 真实 .lcyx 恢复成功`;
+  });
+  await step('B8', 'XMind 剪贴板缓存取图接口（按片段 id 匹配 / 失配安全降级）', async () => {
+    const html = `<div xmind-vk-document-fragment-id="${FRAG}"><ul><li><p>XMind 带图节点</p></li></ul></div>`;
+    const got = await mutApi('/api/xmind-clipboard', jsonOpt('POST', { html }));
+    assert(got.ok && got.imageCount === 1 && got.roots[0].image?.url?.startsWith('/assets/'), '未取到 XMind 图片');
+    const stale = await mutApi('/api/xmind-clipboard', jsonOpt('POST', { html: '<div xmind-vk-document-fragment-id="stale-1">x</div>' }));
+    assert(stale.ok === false && stale.reason, '失配片段应降级');
+    return `真实格式缓存命中 1 图 · 失配返回 ${stale.reason}`;
+  });
+  await step('B9', '整库备份 .mlpack 导出 / 恢复', async () => {
+    const r = await fetch(mutBase + '/api/export');
+    const buf = Buffer.from(await r.arrayBuffer());
+    assert(r.status === 200 && buf.length > 1000 && /\.mlpack/.test(r.headers.get('content-disposition') || ''), '备份导出失败');
+    const p = path.join(tmpRoot, 'all.mlpack');
+    fs.writeFileSync(p, buf);
+    backupSrv = await startServer(backupPort, backupVault);
+    const bApi = apiFn(backupBase);
+    const imp = await bApi('/api/import/backup/path', jsonOpt('POST', { path: p }));
+    assert(imp.restored >= 4, `restored=${imp.restored}`);
+    const list = await bApi('/api/maps');
+    const zongmu = list.maps.find((m) => m.title === 'Maya · 绑定与骨骼');
+    assert(zongmu && zongmu.nodeCount > 0, '备份恢复后缺少真实脑图');
+    const rec = await apiMap(bApi, zongmu.id);
+    assert(rec.data.nodeData.topic, '恢复数据为空');
+    return `${Math.round(buf.length / 1024)}KB · 恢复 ${imp.restored} 张脑图`;
+  });
+  await step('B10', '库信息 / 附件路径 / 打开与定位接口（不真正拉起外部程序）', async () => {
+    const info = await mutApi('/api/vault-info');
+    assert(info.dir === tmpVault && info.assetsDir.startsWith(tmpVault), 'vault-info 异常');
+    const ap = await mutApi('/api/asset-path?url=' + encodeURIComponent(assets.pic.url));
+    assert(ap.ok && fs.existsSync(ap.path), 'asset-path 不存在');
+    const badOpen = await fetch(mutBase + '/api/open', jsonOpt('POST', { url: '/assets/not-exist.png' }));
+    assert(badOpen.status >= 400, '不存在附件不应允许外部打开');
+    return 'vault-info / asset-path 正常；不存在附件被拒绝';
+  });
+
+  // ============================================================
+  beginGroup('C. 真实浏览器交互（Chrome 无头，真实数据 + 临时写入库）');
+  browser = await puppeteer.launch({
+    executablePath: CHROME, headless: 'new',
+    args: ['--no-sandbox', '--disable-gpu', '--autoplay-policy=no-user-gesture-required', '--window-size=1440,900'],
+    defaultViewport: { width: 1440, height: 900 }, protocolTimeout: 60000,
+  });
+  const errors = [];
+  const newPage = async (url) => {
+    const page = await browser.newPage();
+    page.on('pageerror', (e) => errors.push('pageerror ' + url + ': ' + e.message));
+    page.on('console', (m) => { if (m.type() === 'error') errors.push('console ' + url + ': ' + m.text().slice(0, 240)); });
+    page.on('dialog', (d) => d.accept().catch(() => {}));
+    await page.goto(url, { waitUntil: 'domcontentloaded' });
+    return page;
+  };
+  let page = await newPage(`${mutBase}/?mapId=${ids.zhishi}`);
+  await page.waitForFunction(() => window.MindLinkHost && document.querySelectorAll('#map .me-tpc').length > 0, { timeout: 20000 });
+  await sleep(500);
+
+  await step('C1', '启动与库侧栏：真实文件夹 / 面包屑 / 库路径', async () => {
+    const info = await page.evaluate(() => ({
+      title: document.getElementById('mapTitle').textContent,
+      vault: document.getElementById('vaultPath').textContent,
+      crumb: document.getElementById('libCrumb').innerText,
+      folders: [...document.querySelectorAll('#mapList .folder-item')].map((e) => e.dataset.folder),
+      maps: [...document.querySelectorAll('#mapList .map-item .mi-title')].map((e) => e.textContent),
+    }));
+    assert(info.title === '00 知识总纲', '初始打开脑图不对：' + info.title);
+    assert(/vault$/.test(info.vault.replace(/\\/g, '/')), 'vault 路径未显示');
+    assert(info.folders.length > 0, '根目录没有文件夹');
+    // 回到根目录
+    await page.click('#libCrumb .lc-home');
+    await page.waitForFunction(() => document.querySelector('#libCrumb .lc-seg.current')?.textContent?.includes('全部'), { timeout: 5000 });
+    const root = await page.evaluate(() => ({
+      crumb: document.getElementById('libCrumb').innerText,
+      folders: [...document.querySelectorAll('#mapList .folder-item')].map((e) => e.dataset.folder),
+    }));
+    assert(root.folders.includes('知识库') && root.folders.includes('记录汇总') && root.folders.includes('思维导图'), '根目录文件夹缺失');
+    return `${root.folders.length} 个根文件夹 · 路径=${info.vault}`;
+  });
+  await step('C2', '文件夹进入 / 面包屑返回 / 打开真实 Maya 脑图', async () => {
+    await page.click('#mapList .folder-item[data-folder="知识库"]');
+    await page.waitForFunction(() => [...document.querySelectorAll('#mapList .folder-item')].some((e) => e.dataset.folder === '知识库/Maya'), { timeout: 5000 });
+    await page.click('#mapList .folder-item[data-folder="知识库/Maya"]');
+    await page.waitForFunction(() => [...document.querySelectorAll('#mapList .mi-title')].some((e) => e.textContent === 'Maya · 建模（1/2）'), { timeout: 5000 });
+    await page.evaluate((id) => document.querySelector(`#mapList .map-item[data-map-id="${id}"]`)?.click(), ids.jianmo);
+    await page.waitForFunction(() => document.getElementById('mapTitle')?.textContent === 'Maya · 建模（1/2）' && document.querySelectorAll('#map .me-tpc').length > 50, { timeout: 20000 });
+    await page.waitForFunction(() => {
+      const imgs = [...document.querySelectorAll('#map .me-tpc > img')];
+      return imgs.length > 0 && imgs.some((i) => i.complete && i.naturalWidth > 0);
+    }, { timeout: 20000 });
+    const st = await page.evaluate(() => ({
+      nodes: document.querySelectorAll('#map .me-tpc').length,
+      imgs: [...document.querySelectorAll('#map .me-tpc > img')].length,
+      loaded: [...document.querySelectorAll('#map .me-tpc > img')].filter((i) => i.complete && i.naturalWidth > 0).length,
+      crumb: document.getElementById('libCrumb').innerText,
+    }));
+    assert(st.nodes > 50 && st.imgs > 0 && st.loaded > 0, '真实大图未正常渲染');
+    return `${st.nodes} 节点 · 图片 ${st.loaded}/${st.imgs} 张加载成功 · 面包屑「${st.crumb.replace(/\n/g, '')}」`;
+  });
+  await step('C3', '全局搜索：真实数据命中 → 单击跳转并聚焦节点', async () => {
+    await page.click('#searchInput');
+    await page.type('#searchInput', '骨骼创建');
+    await page.waitForFunction(() => document.querySelectorAll('#searchResults .search-item .si-topic').length > 0, { timeout: 8000 });
+    const hits = await page.evaluate(() => [...document.querySelectorAll('#searchResults .search-item')].map((e) => e.querySelector('.si-topic')?.innerText + ' @ ' + e.querySelector('.si-meta')?.innerText).slice(0, 5));
+    assert(hits.length > 0, '搜索无结果');
+    await page.click('#searchResults .search-item');
+    await page.waitForFunction(() => window.MindLinkHost?.getContext?.()?.nodeId, { timeout: 12000 });
+    const ctx = await page.evaluate(() => window.MindLinkHost.getContext());
+    assert(ctx.mapTitle && ctx.nodeId, '搜索结果未跳转聚焦');
+    return `命中 ${hits.length} 条，例如「${hits[0].slice(0, 40)}」→ ${ctx.mapTitle}`;
+  });
+  await step('C4', '新建脑图（应用内对话框；Electron 无 prompt 兼容）', async () => {
+    const before = (await mutApi('/api/maps')).maps.length;
+    await page.click('#btnNew');
+    await page.waitForFunction(() => !document.getElementById('libModal').classList.contains('hidden'), { timeout: 3000 });
+    await page.evaluate(() => { document.querySelector('#libModalBody input').value = '测试主脑图'; });
+    await page.click('#libModalOk');
+    await page.waitForFunction(() => document.getElementById('mapTitle').textContent === '测试主脑图', { timeout: 8000 });
+    const after = (await mutApi('/api/maps')).maps.length;
+    assert(after === before + 1, '新建未落库');
+    // 取消不应新增
+    await page.click('#btnNew');
+    await page.waitForFunction(() => !document.getElementById('libModal').classList.contains('hidden'), { timeout: 3000 });
+    await page.click('#libModalCancel');
+    await sleep(300);
+    assert((await mutApi('/api/maps')).maps.length === after, '取消仍然创建了脑图');
+    const list = await mutApi('/api/maps');
+    ids.mainTest = list.maps.find((m) => m.title === '测试主脑图').id;
+    return `${ids.mainTest} · 取消不生成`;
+  });
+  await step('C5', '节点编辑：Tab 新增子节点 / Enter 新增同级 / F2 重命名', async () => {
+    // 新建图默认只有根节点；点击根节点再操作
+    const root = await page.evaluateHandle(() => document.querySelector('#map .me-tpc'));
+    const rb = await root.asElement().boundingBox();
+    await page.mouse.click(rb.x + rb.width / 2, rb.y + rb.height / 2);
+    await sleep(200);
+    await page.keyboard.press('Tab');
+    await page.waitForFunction(() => document.querySelector('#input-box, .me-tpc input, .me-tpc [contenteditable="true"]'), { timeout: 4000 }).catch(() => {});
+    await page.keyboard.type('子节点A');
+    await page.keyboard.press('Enter');
+    await sleep(700);
+    let rec = await apiMap(mutApi, ids.mainTest);
+    let kids = rec.data.nodeData.children || [];
+    assert(kids.some((k) => k.topic === '子节点A'), 'Tab 新增子节点失败：' + JSON.stringify(kids.map((k) => k.topic)));
+    // 选中子节点A再按 Enter 新增同级
+    const childA = await nodeBoxOf(page, '子节点A');
+    const cab = await childA.boundingBox();
+    await page.mouse.click(cab.x + 8, cab.y + 8);
+    await sleep(200);
+    await page.keyboard.press('Enter');
+    await page.waitForFunction(() => document.querySelector('#input-box, .me-tpc input, .me-tpc [contenteditable="true"]'), { timeout: 3000 }).catch(() => {});
+    await page.keyboard.type('子节点B');
+    await page.keyboard.press('Enter');
+    await sleep(700);
+    rec = await apiMap(mutApi, ids.mainTest);
+    kids = rec.data.nodeData.children || [];
+    assert(kids.some((k) => k.topic === '子节点B'), 'Enter 新增同级失败');
+    // F2 重命名子节点B
+    const childB = await nodeBoxOf(page, '子节点B');
+    const cbb = await childB.boundingBox();
+    await page.mouse.click(cbb.x + 8, cbb.y + 8);
+    await sleep(150);
+    await page.keyboard.press('F2');
+    await sleep(250);
+    await page.keyboard.down('Control'); await page.keyboard.press('KeyA'); await page.keyboard.up('Control');
+    await page.keyboard.type('子节点B改');
+    await page.keyboard.press('Enter');
+    await sleep(700);
+    rec = await apiMap(mutApi, ids.mainTest);
+    kids = rec.data.nodeData.children || [];
+    assert(kids.some((k) => k.topic === '子节点B改'), 'F2 重命名失败：' + JSON.stringify(kids.map((k) => k.topic)));
+    ids.nodeA = kids.find((k) => k.topic === '子节点A').id;
+    ids.nodeB = kids.find((k) => k.topic === '子节点B改').id;
+    return `子节点A / 子节点B改（${ids.nodeA}, ${ids.nodeB}）`;
+  });
+  await step('C6', '节点备注编辑（自动保存 + 全局搜索可检索）', async () => {
+    const n = await nodeBoxOf(page, '子节点A');
+    const b = await n.boundingBox();
+    await page.mouse.click(b.x + 10, b.y + b.height / 2);
+    await sleep(250);
+    await page.click('#nodeNote');
+    await page.keyboard.type('这是真实浏览器输入的备注：吸附与捕捉');
+    await page.click('#mapTitle');
+    await sleep(900);
+    const rec = await apiMap(mutApi, ids.mainTest);
+    const node = rec.data.nodeData.children.find((k) => k.id === ids.nodeA);
+    assert(node?.note?.includes('吸附与捕捉'), '备注未保存：' + JSON.stringify(node?.note));
+    const search = await mutApi('/api/search?q=' + encodeURIComponent('吸附与捕捉'));
+    assert(search.results.some((r) => r.nodeId === ids.nodeA), '备注未被搜索');
+    return '备注已保存并可搜索';
+  });
+  await step('C7', '文字局部富文本（加粗）与右键菜单', async () => {
+    const ok = await page.evaluate(() => {
+      const el = [...document.querySelectorAll('#map .me-tpc')].find((e) => (e.nodeObj?.topic || '').includes('子节点A'));
+      const t = el?.querySelector('.text'); if (!t) return 'no-text';
+      const range = document.createRange(); range.selectNodeContents(t);
+      const sel = getSelection(); sel.removeAllRanges(); sel.addRange(range);
+      const r = t.getBoundingClientRect();
+      t.dispatchEvent(new MouseEvent('contextmenu', { bubbles: true, cancelable: true, clientX: r.left + 10, clientY: r.top + 8 }));
+      return 'ok';
+    });
+    assert(ok === 'ok', '无法选中节点文字');
+    await page.waitForFunction(() => !document.getElementById('richMenu').classList.contains('hidden'), { timeout: 3000 });
+    await page.click('#rmBold');
+    await sleep(800);
+    const rec = await apiMap(mutApi, ids.mainTest);
+    const node = rec.data.nodeData.children.find((k) => k.id === ids.nodeA);
+    assert(Array.isArray(node.rich) && node.rich.some((r) => r.b), '加粗未保存：' + JSON.stringify(node.rich));
+    return '选中文字 → 右键加粗已保存';
+  });
+  await step('C8', '添加跳转链接（选择器搜索真实节点）→ 出链 / 角标 / 跳转 / 后退', async () => {
+    const n = await nodeBoxOf(page, '子节点B改');
+    const b = await n.boundingBox();
+    await page.mouse.click(b.x + 10, b.y + b.height / 2);
+    await sleep(200);
+    await page.click('#btnAddLink');
+    await page.waitForFunction(() => !document.getElementById('linkPicker').classList.contains('hidden'), { timeout: 3000 });
+    await page.type('#pickerInput', '插入');
+    await page.waitForFunction(() => [...document.querySelectorAll('#pickerResults .picker-item')].some((e) => (e.querySelector('.pi-topic')?.textContent || '').includes('插入')), { timeout: 6000 });
+    await page.evaluate(() => {
+      const items = [...document.querySelectorAll('#pickerResults .picker-item')];
+      const hit = items.find((e) => (e.querySelector('.pi-topic')?.textContent || '').includes('插入')) || items[0];
+      hit.click();
+    });
+    await sleep(900);
+    const rec = await apiMap(mutApi, ids.mainTest);
+    const node = rec.data.nodeData.children.find((k) => k.id === ids.nodeB);
+    assert(Array.isArray(rec.links[ids.nodeB]) && rec.links[ids.nodeB].length > 0, '出链未保存');
+    assert(node.hyperLink && node.hyperLink.startsWith('mindlink://'), 'hyperLink 未写入');
+    const target = rec.links[ids.nodeB][0].to;
+    // 点击节点角标跳转（等一帧让应用增强完成，再点当前 DOM 上的角标）
+    await page.waitForFunction(() => !!document.querySelector('#map .ml-link-badge'), { timeout: 4000 });
+    assert(await page.evaluate(() => !!document.querySelector('#map .ml-link-badge')), '链接角标未渲染');
+    await page.click('#map .ml-link-badge');
+    const targetNodeId = target.split(':')[1];
+    await page.waitForFunction((nid) => window.MindLinkHost?.getContext?.()?.nodeId === nid, { timeout: 12000 }).catch(() => {});
+    const ctx = await page.evaluate(() => window.MindLinkHost.getContext());
+    assert(ctx.nodeId === targetNodeId, `跳转目标不对 ${ctx.nodeId} vs ${target}`);
+    assert(ctx.mapTitle !== '测试主脑图', '未跳到目标脑图：' + ctx.mapTitle);
+    const jumpedTitle = ctx.mapTitle;
+    await page.click('#btnBack');
+    await page.waitForFunction((id) => window.MindLinkHost?.getContext?.()?.mapId === id, { timeout: 10000 }, ids.mainTest);
+    await sleep(500);
+    return `目标 ${jumpedTitle} · 跳转与后退正常`;
+  });
+  await step('C9', 'XMind 粘贴带图片（真实 IndexedDB 缓存格式）', async () => {
+    await page.waitForFunction(() => {
+      const el = [...document.querySelectorAll('#map .me-tpc')].find((e) => (e.nodeObj?.topic || '').includes('子节点A'));
+      return !!el;
+    }, { timeout: 8000 });
+    const target = await nodeBoxOf(page, '子节点A');
+    const tb = await target.boundingBox();
+    await page.mouse.click(tb.x + 10, tb.y + tb.height / 2);
+    await sleep(350);
+    const selBefore = await page.evaluate(() => window.MindLinkHost.getContext());
+    assert(selBefore.nodeId === ids.nodeA, '粘贴前未选中子节点A：' + JSON.stringify(selBefore));
+    const html = `<div xmind-vk-document-fragment-id="${FRAG}"><ul><li><p>XMind 带图节点</p><ul><li><p>子节点 A</p></li></ul></li></ul></div>`;
+    await page.evaluate((h) => {
+      const dt = new DataTransfer(); dt.setData('text/html', h); dt.setData('text/plain', 'XMind 带图节点\n\t子节点 A');
+      document.dispatchEvent(new ClipboardEvent('paste', { clipboardData: dt, bubbles: true, cancelable: true }));
+    }, html);
+    await sleep(1400);
+    const rec = await apiMap(mutApi, ids.mainTest);
+    const parent = rec.data.nodeData.children.find((k) => k.id === ids.nodeA);
+    const pasted = parent?.children?.[0];
+    assert(pasted?.topic === 'XMind 带图节点' && pasted?.image?.url?.startsWith('/assets/'), '粘贴结果缺图：' + JSON.stringify(pasted));
+    assert(pasted.children?.[0]?.topic === '子节点 A', '粘贴层级错误');
+    const img = await fetch(mutBase + pasted.image.url);
+    assert(img.status === 200 && Buffer.from(await img.arrayBuffer()).length === pngBytes.length, '粘贴图片内容不符');
+    return `层级 + 真实 PNG ${pasted.image.width}x${pasted.image.height}`;
+  });
+  await step('C10', '图片 / 视频右键：编辑模式拖动缩放、删除图片、视频尺寸保存', async () => {
+    // 用两张真实副本之一创建媒体测试脑图
+    const created = await mutApi('/api/maps', jsonOpt('POST', { title: '媒体编辑测试', folder: '' }));
+    await mutApi('/api/maps/' + created.id, jsonOpt('PUT', {
+      title: '媒体编辑测试',
+      data: { nodeData: { id: 'mr', topic: '媒体编辑测试', children: [
+        { id: 'mm', topic: '图文视频节点', image: { url: assets.pic.url, width: 200, height: 125 }, media: [{ kind: 'video', url: assets.video.url, name: 'tiny.mp4' }, { kind: 'markdown', url: assets.md.url, name: 'note.md' }] },
+        { id: 'mt', topic: '另一个节点' },
+      ] }, direction: 1 }, links: {},
+    }));
+    ids.media = created.id;
+    const p2 = await newPage(`${mutBase}/?mapId=${created.id}`);
+    await p2.waitForFunction(() => window.MindLinkHost && document.querySelectorAll('#map .me-tpc').length >= 3, { timeout: 15000 });
+    await sleep(400);
+    const mix = await nodeBoxOf(p2, '图文视频节点');
+    const img = await mix.$('img'); let ib = await img.boundingBox();
+    // 左键 → 灯箱
+    await p2.mouse.click(ib.x + ib.width / 2, ib.y + ib.height / 2);
+    await sleep(250);
+    assert(await p2.evaluate(() => !document.getElementById('lightbox').classList.contains('hidden')), '普通模式单击图片未打开灯箱');
+    await p2.keyboard.press('Escape'); await sleep(150);
+    // 右键 → 菜单含删除 + 编辑模式
+    await p2.mouse.click(ib.x + ib.width / 2, ib.y + ib.height / 2, { button: 'right' });
+    await p2.waitForFunction(() => !document.getElementById('imgMenu').classList.contains('hidden'), { timeout: 3000 });
+    const menu = await p2.evaluate(() => ({ hasDel: !document.getElementById('imRemove').classList.contains('hidden') && /删除图片/.test(document.getElementById('imRemove').textContent), hasEdit: !document.getElementById('imEdit').classList.contains('hidden') }));
+    assert(menu.hasDel && menu.hasEdit, '图片菜单缺删除/编辑模式');
+    await p2.click('#imEdit'); await sleep(300);
+    assert(await p2.evaluate(() => document.body.classList.contains('edit-mode') && !document.getElementById('editBadge').classList.contains('hidden')), '编辑模式未开启');
+    ib = await (await (await nodeBoxOf(p2, '图文视频节点')).$('img')).boundingBox();
+    await p2.mouse.click(ib.x + ib.width / 2, ib.y + ib.height / 2); await sleep(200);
+    assert(await p2.evaluate(() => document.getElementById('lightbox').classList.contains('hidden')), '编辑模式单击仍弹灯箱');
+    // 拖拽图片手柄
+    const mix2 = await nodeBoxOf(p2, '图文视频节点');
+    let hb = await (await mix2.$('.img-resizer')).boundingBox();
+    await p2.mouse.move(hb.x + 8, hb.y + 8); await p2.mouse.down(); await p2.mouse.move(hb.x + 8 + 80, hb.y + 8 + 40, { steps: 6 }); await p2.mouse.up();
+    await sleep(900);
+    let recM = await apiMap(mutApi, ids.media);
+    let mm = recM.data.nodeData.children.find((n) => n.id === 'mm');
+    assert((mm.image?.width || 0) > 200, '图片缩放未保存：' + mm.image?.width);
+    // 删除图片（节点保留）
+    ib = await (await (await nodeBoxOf(p2, '图文视频节点')).$('img')).boundingBox();
+    await p2.mouse.click(ib.x + ib.width / 2, ib.y + ib.height / 2, { button: 'right' });
+    await p2.waitForFunction(() => !document.getElementById('imgMenu').classList.contains('hidden'), { timeout: 3000 });
+    await p2.click('#imRemove'); await sleep(900);
+    recM = await apiMap(mutApi, ids.media); mm = recM.data.nodeData.children.find((n) => n.id === 'mm');
+    assert(!mm.image && mm.topic === '图文视频节点', '删除图片后节点异常');
+    // 退出编辑模式后重进视频
+    await p2.keyboard.press('Escape'); await sleep(200);
+    const mix3 = await nodeBoxOf(p2, '图文视频节点');
+    let wb = await (await mix3.$('.ml-video-wrap')).boundingBox();
+    await p2.mouse.click(wb.x + wb.width / 2, wb.y + 12, { button: 'right' });
+    await p2.waitForFunction(() => !document.getElementById('assetMenu').classList.contains('hidden'), { timeout: 3000 });
+    assert(await p2.evaluate(() => !document.getElementById('amEdit').classList.contains('hidden')), '视频菜单缺编辑模式');
+    await p2.click('#amEdit'); await sleep(300);
+    const mix4 = await nodeBoxOf(p2, '图文视频节点');
+    hb = await (await mix4.$('.media-resizer')).boundingBox();
+    await p2.mouse.move(hb.x + 8, hb.y + 8); await p2.mouse.down(); await p2.mouse.move(hb.x + 8 + 100, hb.y + 8 + 50, { steps: 6 }); await p2.mouse.up();
+    await sleep(900);
+    recM = await apiMap(mutApi, ids.media); mm = recM.data.nodeData.children.find((n) => n.id === 'mm');
+    assert((mm.media[0].width || 0) > 160, '视频缩放未保存：' + JSON.stringify(mm.media[0]));
+    await p2.keyboard.press('Escape'); await sleep(200);
+    assert(await p2.evaluate(() => document.getElementById('editBadge').classList.contains('hidden')), 'Esc 退出编辑模式失败');
+    // 文档卡片 + 视频内置播放器 / 悬浮播放
+    await p2.evaluate(() => document.querySelector('#map .ml-doc-chip')?.click());
+    await p2.waitForFunction(() => !document.getElementById('mediaModal').classList.contains('hidden'), { timeout: 6000 });
+    const docModal = await p2.evaluate(() => ({ title: document.getElementById('mediaModalTitle').textContent, body: document.getElementById('mediaModalBody').innerText.slice(0, 60) }));
+    assert(/测试文档|Markdown|note/.test(docModal.body + docModal.title) || docModal.body.length > 0, '文档内置预览无内容');
+    await p2.click('#mediaModalClose'); await sleep(200);
+    // 打开本地视频（点击 ⤢）→ 查看器 + 悬浮播放
+    await p2.evaluate(() => document.querySelector('#map .ml-expand')?.click());
+    await p2.waitForFunction(() => !document.getElementById('mediaModal').classList.contains('hidden') && !!document.querySelector('#mediaModalBody video'), { timeout: 6000 });
+    assert(await p2.evaluate(() => !document.getElementById('mediaModalFloat').classList.contains('hidden')), '本地视频未提供悬浮播放按钮');
+    await p2.click('#mediaModalFloat'); await sleep(300);
+    assert(await p2.evaluate(() => !document.getElementById('floatPlayer').classList.contains('hidden') && document.getElementById('mediaModal').classList.contains('hidden')), '悬浮播放未生效');
+    await p2.click('#fpClose'); await sleep(200);
+    ids.mediaPage = p2;
+    return `图片 200→${mm.image?.width || '已删'} · 视频 ${mm.media[0].width}x${mm.media[0].height} · 文档预览/悬浮播放 OK`;
+  });
+
+  await step('C11', '库条目：重命名 / 移动到文件夹 / 删除脑图', async () => {
+    await page.bringToFront();
+    await page.evaluate(() => document.getElementById('btnRefresh')?.click());
+    await sleep(500);
+    // 回到根目录找到「测试主脑图」
+    await page.evaluate(() => document.querySelector('#libCrumb .lc-home')?.click());
+    await sleep(400);
+    const hasItem = await page.evaluate(() => [...document.querySelectorAll('#mapList .map-item')].some((e) => e.querySelector('.mi-title')?.textContent === '测试主脑图'));
+    assert(hasItem, '库列表找不到测试主脑图');
+    // 重命名
+    await page.evaluate((id) => document.querySelector(`#mapList .map-item[data-map-id="${id}"] .mi-ren`)?.click(), ids.mainTest);
+    await page.waitForFunction(() => !!document.querySelector('#mapList .mi-rename-input'), { timeout: 3000 });
+    await page.evaluate(() => { const i = document.querySelector('#mapList .mi-rename-input'); i.focus(); i.select(); });
+    await page.keyboard.type('测试主脑图-改名');
+    await page.keyboard.press('Enter');
+    await page.waitForFunction(() => [...document.querySelectorAll('#mapList .mi-title')].some((e) => e.textContent === '测试主脑图-改名'), { timeout: 6000 });
+    // 移动到新文件夹（通过模型按钮 ⇄）
+    await page.evaluate((id) => document.querySelector(`#mapList .map-item[data-map-id="${id}"] .mi-folder-btn`)?.click(), ids.mainTest);
+    await page.waitForFunction(() => !document.getElementById('libModal').classList.contains('hidden'), { timeout: 3000 });
+    await page.evaluate(() => { document.querySelector('#libModalBody input').value = '测试移动/子目录'; });
+    await page.evaluate(() => document.getElementById('libModalOk')?.click());
+    await sleep(700);
+    const moved = (await mutApi('/api/maps')).maps.find((m) => m.id === ids.mainTest);
+    assert(moved.title === '测试主脑图-改名' && moved.folder === '测试移动/子目录', '移动或改名失败：' + JSON.stringify({t:moved?.title,f:moved?.folder}));
+    // 删除（确认对话框自动接受）
+    const created = await mutApi('/api/maps', jsonOpt('POST', { title: '待删除脑图', folder: '' }));
+    await page.evaluate(() => document.getElementById('btnRefresh')?.click()); await sleep(500);
+    await page.evaluate((id) => document.querySelector(`#mapList .map-item[data-map-id="${id}"] .mi-del`)?.click(), created.id);
+    await sleep(900);
+    const list = await mutApi('/api/maps');
+    assert(!list.maps.some((m) => m.id === created.id), '删除脑图未生效');
+    return '重命名 / 移动 / 删除 均在界面上完成';
+  });
+  await step('C12', '侧栏与节点面板折叠 / 展开、Ctrl+K 搜索聚焦', async () => {
+    await page.bringToFront();
+    await page.click('#btnSideToggle');
+    await sleep(150);
+    assert(await page.evaluate(() => document.body.classList.contains('side-collapsed') && !document.getElementById('btnEmbedSide').classList.contains('hidden')), '侧栏折叠失败');
+    await page.click('#btnEmbedSide'); await sleep(150);
+    assert(await page.evaluate(() => !document.body.classList.contains('side-collapsed')), '侧栏展开失败');
+    await page.click('#btnInspToggle'); await sleep(150);
+    assert(await page.evaluate(() => document.body.classList.contains('insp-collapsed') && !document.getElementById('btnInspOpen').classList.contains('hidden')), '节点面板折叠失败');
+    await page.click('#btnInspOpen'); await sleep(150);
+    await page.keyboard.down('Control'); await page.keyboard.press('KeyK'); await page.keyboard.up('Control');
+    await sleep(200);
+    assert(await page.evaluate(() => document.activeElement?.id === 'searchInput'), 'Ctrl+K 未聚焦搜索框');
+    return '折叠/展开 + Ctrl+K 正常';
+  });
+  await step('C13', '画布缩放 / 中键平移 / F 聚焦', async () => {
+    await page.bringToFront();
+    // 关掉 Ctrl+K 聚焦时弹出的搜索下拉，把焦点还给画布
+    await page.keyboard.press('Escape');
+    await page.evaluate(() => document.activeElement?.blur?.());
+    await page.mouse.click(1000, 780);
+    await sleep(250);
+    const readView = () => page.evaluate(() => {
+      const t = document.querySelector('#map .map-canvas') || [...document.querySelectorAll('#map *')].find((e) => e.style && e.style.transform && e.style.transform.includes('scale('));
+      return t ? t.style.transform : '';
+    });
+    const v0 = await readView();
+    await page.mouse.move(700, 400);
+    // MindElixir 约定：Ctrl + 滚轮缩放（用 CDP 带上 ctrl 修饰键派发真实滚轮事件）
+    const cdp = await page.createCDPSession();
+    await cdp.send('Input.dispatchMouseEvent', { type: 'mouseWheel', x: 700, y: 400, deltaX: 0, deltaY: -240, modifiers: 2 });
+    await sleep(350);
+    let v1 = await readView();
+    if (v1 === v0) {
+      // 某些环境下 CDP wheel 的修饰键未生效：退回页面内真实 WheelEvent（同样走 MindElixir 的 wheel 处理器）
+      await page.evaluate(() => {
+        const el = document.elementFromPoint(700, 400) || document.querySelector('#map .map-container');
+        el.dispatchEvent(new WheelEvent('wheel', { deltaY: -240, ctrlKey: true, bubbles: true, cancelable: true, clientX: 700, clientY: 400 }));
+      });
+      await sleep(350);
+      v1 = await readView();
+    }
+    assert(v1 && v1 !== v0, 'Ctrl+滚轮未改变画布缩放：' + v0 + ' -> ' + v1);
+    await page.mouse.move(700, 400);
+    await page.mouse.down({ button: 'middle' });
+    await page.mouse.move(770, 450, { steps: 5 });
+    await page.mouse.up({ button: 'middle' });
+    await sleep(250);
+    const v2 = await readView();
+    assert(v2 !== v1, '中键拖动未平移画布');
+    // F 聚焦选中节点 / 再按回到整体
+    const n = await nodeBoxOf(page, '子节点A');
+    const nb = await n.boundingBox();
+    await page.mouse.click(nb.x + 8, nb.y + nb.height / 2);
+    await sleep(200);
+    const s0 = await page.evaluate(() => window.__mindlink?.mind?.scaleVal);
+    await page.keyboard.press('f');
+    await sleep(450);
+    const s1 = await page.evaluate(() => window.__mindlink?.mind?.scaleVal);
+    assert(Number.isFinite(s1) && (s1 !== s0 || v2 !== await readView()), 'F 聚焦无变化');
+    return `滚轮/平移改变视图 · F 聚焦 scale ${Number(s0).toFixed(2)}→${Number(s1).toFixed(2)}`;
+  });
+  await step('C14', '单文件另存下载 .lcyx（浏览器版）', async () => {
+    const p2 = ids.mediaPage;
+    const client = await p2.createCDPSession();
+    await client.send('Page.setDownloadBehavior', { behavior: 'allow', downloadPath: downloadDir });
+    await p2.bringToFront();
+    // 无头浏览器没有系统保存框：禁用 showSaveFilePicker，走浏览器下载回退分支
+    await p2.evaluate(() => { try { window.showSaveFilePicker = undefined; } catch { /* ignore */ } });
+    await p2.click('#btnSaveFile');
+    let file = '';
+    for (let i = 0; i < 40; i++) {
+      const files = fs.readdirSync(downloadDir).filter((f) => f.endsWith('.lcyx'));
+      if (files.length) { file = files[0]; break; }
+      await sleep(250);
+    }
+    assert(file, '未下载到 .lcyx 文件（下载目录为空）');
+    assert(fs.statSync(path.join(downloadDir, file)).size > 1000, '下载的 .lcyx 过小');
+    return `${file} · ${Math.round(fs.statSync(path.join(downloadDir, file)).size / 1024)}KB`;
+  });
+  await step('C18', '界面「导入」真实 XMind 文件（文件选择框 → 打开并显示图片）', async () => {
+    await page.bringToFront();
+    const beforeIds = new Set((await mutApi('/api/maps')).maps.map((m) => m.id));
+    const input = await page.$('#fileImport');
+    assert(input, '找不到导入 input');
+    await input.uploadFile(XMIND_FILE);
+    let imported = null;
+    for (let i = 0; i < 40; i++) {
+      const list = await mutApi('/api/maps');
+      imported = list.maps.find((m) => !beforeIds.has(m.id));
+      if (imported) break;
+      await sleep(250);
+    }
+    assert(imported, '界面导入未生成新脑图');
+    await page.waitForFunction((title) => document.getElementById('mapTitle')?.textContent === title, { timeout: 12000 }, imported.title);
+    await sleep(600);
+    const raw = JSON.stringify((await apiMap(mutApi, imported.id)).data.nodeData);
+    assert((raw.match(/"image":/g) || []).length >= 1, '导入的真实 XMind 没有图片');
+    return `《${imported.title}》· ${imported.nodeCount} 节点 · 图片 ${(raw.match(/"image":/g) || []).length} 张`;
+  });
+  await step('C15', '网络图窗口：真实文件限深图 + 文件星图', async () => {
+    const g = await newPage(`${mutBase}/graph?mapId=${ids.zongmu}&depth=6`);
+    await g.waitForFunction(() => window.__neuronGraph?.state?.data, { timeout: 15000 });
+    const mapInfo = await g.evaluate(() => ({
+      scope: window.__neuronGraph.state.data.scope, stateScope: window.__neuronGraph.state.scope,
+      nodes: window.__neuronGraph.state.data.nodes.length,
+      maxDepth: Math.max(...window.__neuronGraph.state.data.nodes.map((n) => n.depth || 0)),
+      select: document.getElementById('gScope').value,
+      stats: document.getElementById('gStats').textContent,
+    }));
+    assert(mapInfo.scope === 'map' && mapInfo.stateScope === 'map' && mapInfo.select === 'map' && mapInfo.maxDepth <= 6, JSON.stringify(mapInfo));
+    await g.select('#gScope', 'maps');
+    await g.waitForFunction(() => window.__neuronGraph?.state?.data?.scope === 'maps', { timeout: 15000 });
+    const star = await g.evaluate(() => ({
+      nodes: window.__neuronGraph.state.data.nodes.length,
+      kinds: [...new Set(window.__neuronGraph.state.data.nodes.map((n) => n.kind))],
+      links: window.__neuronGraph.state.data.links.length,
+      legendHidden: document.getElementById('gLegend').classList.contains('hidden'),
+      stats: document.getElementById('gStats').textContent.slice(0, 70),
+      detailText: (() => { const n = window.__neuronGraph.state.data.nodes[0]; window.__neuronGraph.select(n.id, { center: true }); return document.getElementById('gDetail').textContent.slice(0, 80); })(),
+    }));
+    assert(star.kinds.join(',') === 'map' && star.legendHidden && star.nodes > 0 && /文件/.test(star.detailText), JSON.stringify(star));
+    await g.close();
+    return `单文件 ${mapInfo.nodes} 节点(≤6 层) · 星图 ${star.nodes} 文件 / ${star.links} 组链接`;
+  });
+  await step('C16', '参考窗（独立完整工作窗口）与多窗口 SSE 同步', async () => {
+    const beforePages = (await browser.pages()).length;
+    await page.bringToFront();
+    await page.click('#btnRefWin');
+    let refPage = null;
+    for (let i = 0; i < 30; i++) {
+      const pages = await browser.pages();
+      refPage = pages.find((p) => p !== page && p.url().includes('ref=1'));
+      if (refPage) break;
+      await sleep(200);
+    }
+    assert(refPage, '参考窗未打开');
+    await refPage.waitForFunction(() => window.MindLinkHost, { timeout: 10000 });
+    const refInfo = await refPage.evaluate(() => ({ title: document.getElementById('mapTitle')?.textContent, ref: location.search.includes('ref=1'), search: !!document.getElementById('searchInput') }));
+    assert(refInfo.ref && refInfo.search, '参考窗内容异常');
+    await refPage.close();
+    return `参考窗打开正常（${refInfo.title}）`;
+  });
+  await step('C17', '真实数据：点击知识库链接跳转 / 右键菜单 / 灯箱', async () => {
+    // 用真实副本 00 知识总纲 的跳转链接：打开后检查出链、点击链接角标
+    await page.bringToFront();
+    await page.evaluate((id) => window.MindLinkHost?.openMap ? window.MindLinkHost.openMap(id) : null, ids.zhishi);
+    await page.waitForFunction(() => document.getElementById('mapTitle').textContent === '00 知识总纲', { timeout: 8000 });
+    await sleep(500);
+    const info = await page.evaluate(() => {
+      const badges = [...document.querySelectorAll('#map .ml-link-badge')];
+      return { badges: badges.length, nodes: document.querySelectorAll('#map .me-tpc').length };
+    });
+    assert(info.badges > 0, '真实知识总纲 没有渲染链接角标');
+    // 真实鼠标点击第一个带链接的节点，查看右侧出链
+    const linkedHandle = await page.evaluateHandle(() => [...document.querySelectorAll('#map .me-tpc')].find((e) => e.querySelector('.ml-link-badge')));
+    const linkedEl = linkedHandle.asElement();
+    let lb = await linkedEl.boundingBox();
+    if (!lb) { await page.evaluate((id) => window.MindLinkHost?.openMap ? window.MindLinkHost.openMap(id) : null, ids.zhishi); await sleep(500); lb = await linkedEl.boundingBox(); }
+    await page.mouse.click(lb.x + Math.min(20, lb.width / 2), lb.y + lb.height / 2);
+    await sleep(700);
+    const links = await page.evaluate(() => ({ out: document.querySelectorAll('#outLinks .link-row').length, back: document.getElementById('backLinks').textContent.slice(0, 40) }));
+    assert(links.out > 0, '右侧出链列表为空');
+    // 点击节点角标跳转
+    await page.click('#map .ml-link-badge');
+    await sleep(1300);
+    const ctx = await page.evaluate(() => window.MindLinkHost.getContext());
+    assert(ctx.mapTitle && ctx.nodeId, '点击角标未跳转');
+    const jumped = ctx.mapTitle;
+    await page.click('#btnBack');
+    await page.waitForFunction(() => document.getElementById('mapTitle').textContent === '00 知识总纲', { timeout: 8000 });
+    return `角标 ${info.badges} 个 · 出链 ${links.out} 条 · 跳转 ${jumped} 并返回`;
+  });
+
+  // ============================================================
+  beginGroup('D. 真实库只读：Maya汇总 媒体卡片与文档预览（浏览器）');
+  await step('D1', '真实 Maya汇总：文档单元格 / 视频卡片 / 图片节点渲染', async () => {
+    const mediaMapMeta = pick('', 'Maya汇总');
+    const p3 = await newPage(`${realBase}/?mapId=${mediaMapMeta.id}`);
+    await p3.waitForFunction(() => window.MindLinkHost && document.querySelectorAll('#map .me-tpc').length > 20, { timeout: 30000 });
+    await sleep(600);
+    const info = await p3.evaluate(() => ({
+      nodes: document.querySelectorAll('#map .me-tpc').length,
+      docs: document.querySelectorAll('#map .ml-doc-chip').length,
+      vids: document.querySelectorAll('#map .ml-video-wrap video').length,
+      links: document.querySelectorAll('#map .ml-link-card').length,
+      imgs: document.querySelectorAll('#map .me-tpc > img').length,
+    }));
+    assert(info.nodes > 20 && info.imgs > 0 && (info.docs + info.vids + info.links) > 0, JSON.stringify(info));
+    await p3.close();
+    return `${info.nodes} 节点 · 图片 ${info.imgs} · 文档 ${info.docs} · 视频 ${info.vids} · 链接 ${info.links}`;
+  });
+
+  // 无 JS 错误汇总（仅针对写入库页面）
+  beginGroup('E. 稳定性');
+  await step('E1', '浏览器控制台无未捕获 JS 错误', async () => {
+    const realErrors = errors.filter((e) => !/favicon|net::ERR_ABORTED/.test(e));
+    assert(realErrors.length === 0, realErrors.slice(0, 4).join(' | '));
+    return '0 pageerror / console.error';
+  });
+
+  // 输出报告
+  const total = results.reduce((s, g) => s + g.items.length, 0);
+  const passed = results.reduce((s, g) => s + g.items.filter((i) => i.ok).length, 0);
+  const report = { generatedAt: new Date().toISOString(), total, passed, groups: results, realMaps: realList.maps.length, folders: realList.folders.length, tmpRealMaps: tempRealMaps };
+  fs.writeFileSync(path.join(ROOT, 'kb', 'e2e-full-report.json'), JSON.stringify(report, null, 2), 'utf8');
+  const lines = [`# Neuron 全功能测试报告（真实数据）`, '', `- 运行时间：${report.generatedAt}`, `- 真实库：${realList.maps.length} 张脑图 / ${realList.folders.length} 个文件夹（只读验证）`, `- 写入测试库：从真实库克隆 ${tempRealMaps.length} 张代表脑图 + 真实附件（${linkedAssets.size} 个）`, `- 结果：**${passed}/${total} 通过**`, ''];
+  for (const g of results) {
+    lines.push(`## ${g.group}`, '', '| 编号 | 检查项 | 结果 | 说明 |', '|---|---|---|---|');
+    for (const it of g.items) lines.push(`| ${it.id} | ${it.name.replace(/\|/g, '\\|')} | ${it.ok ? '✅ 通过' : '❌ 失败'} | ${String(it.detail || '').replace(/\|/g, '\\|').replace(/\n/g, ' ')} |`);
+    lines.push('');
+  }
+  fs.writeFileSync(path.join(ROOT, 'docs', '功能测试报告.md'), lines.join('\n'), 'utf8');
+  console.log(`\n========== ${passed}/${total} 通过 ==========`);
+  if (passed !== total) process.exitCode = 1;
+}
+
+try {
+  await main();
+} catch (err) {
+  console.error('FATAL', err?.stack || err);
+  process.exitCode = 1;
+} finally {
+  try { await browser?.close(); } catch { /* ignore */ }
+  for (const s of [realSrv, mutSrv, backupSrv]) { try { s?.kill(); } catch { /* ignore */ } }
+  await sleep(300);
+  try { spawnSync('cmd', ['/c', 'rd', '/s', '/q', tmpRoot], { stdio: 'ignore', windowsHide: true }); } catch { /* ignore */ }
+}

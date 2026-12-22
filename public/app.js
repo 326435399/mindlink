@@ -95,6 +95,12 @@ const els = {
   lbCaption: $('lbCaption'),
   lbOpen: $('lbOpen'),
   imgMenu: $('imgMenu'),
+  imRemove: $('imRemove'),
+  editBadge: $('editBadge'),
+  imEdit: $('imEdit'),
+  mrEdit: $('mrEdit'),
+  amEdit: $('amEdit'),
+  amEditSep: $('amEditSep'),
   imView: $('imView'),
   imExternal: $('imExternal'),
   imLocate: $('imLocate'),
@@ -168,6 +174,7 @@ const state = {
   inspCollapsed: false,
   lastFocus: null, // { nodeId, scale } 用于 F 键在「聚焦选中」与「回到全局」间切换
   pendingExternalMapId: null, // 另一个窗口保存了当前图，等本地空下来再同步
+  editMode: (() => { try { return localStorage.getItem('mindlink.editMode') === '1'; } catch { return false; } })(), // 图片/视频编辑模式：左键不放大，拖手柄缩放
 };
 
 let mind = null;
@@ -1515,7 +1522,11 @@ function renderImageSection(node) {
     preview.title = '单击：内置放大查看 · Shift+单击：用系统默认程序打开 · 右键：更多';
     preview.addEventListener('click', (e) => {
       if (e.shiftKey) openExternally(img.url, '图片');
-      else openLightbox(img.url, { caption: node.topic || '' });
+      else if (state.editMode) {
+        const el = findNodeElement(node.id);
+        if (el) selectTpc(el);
+        toast('编辑模式：请在画布上拖图片右下角的蓝色手柄调整大小', 2400);
+      } else openLightbox(img.url, { caption: node.topic || '' });
     });
     preview.addEventListener('contextmenu', (e) => {
       e.preventDefault();
@@ -1614,7 +1625,9 @@ function openMediaRowMenu(ctx, x, y) {
       : '↗ 用系统默认程序打开（Shift+单击）';
   }
   els.mrLocate?.classList.toggle('hidden', isUrl);
+  els.mrEdit?.classList.toggle('hidden', ctx.item.kind !== 'video');
   if (els.mrCopyPath) els.mrCopyPath.textContent = isUrl ? '📋 复制链接' : '📋 复制文件路径';
+  updateEditMenuLabels();
   els.mediaRowMenu.classList.remove('hidden');
   const rect = els.mediaRowMenu.getBoundingClientRect();
   els.mediaRowMenu.style.left = Math.max(8, Math.min(x, window.innerWidth - rect.width - 8)) + 'px';
@@ -1640,6 +1653,10 @@ function openAssetMenu(ctx, x, y) {
   if (els.amExternal) els.amExternal.textContent = isUrl ? '🌐 用浏览器打开网页' : '↗ 用系统默认程序打开';
   els.amLocate?.classList.toggle('hidden', isUrl);
   if (els.amCopyPath) els.amCopyPath.textContent = isUrl ? '📋 复制链接' : '📋 复制文件路径';
+  const canEditVideo = item.kind === 'video' && !ctx.fromModal && !ctx.fromFloat;
+  els.amEdit?.classList.toggle('hidden', !canEditVideo);
+  els.amEditSep?.classList.toggle('hidden', !canEditVideo);
+  updateEditMenuLabels();
   els.assetMenu.classList.remove('hidden');
   const rect = els.assetMenu.getBoundingClientRect();
   els.assetMenu.style.left = Math.max(8, Math.min(x, window.innerWidth - rect.width - 8)) + 'px';
@@ -2171,6 +2188,7 @@ function openImgMenu(ctx, x, y) {
   if (!els.imgMenu) return;
   closeMediaRowMenu();
   closeAssetMenu();
+  updateEditMenuLabels();
   const local = isLocalAssetUrl(ctx?.src);
   els.imLocate?.classList.toggle('hidden', !local);
   els.imCopyPath?.classList.toggle('hidden', !local);
@@ -2258,22 +2276,94 @@ function placeImageResizer(tpc, img, handle) {
 }
 
 // 只有「当前选中的节点」的图片右下角出现缩放手柄；换选 / 取消选中 / 节点重建后自动同步
+// 编辑模式：图片 / 视频节点进入后可拖右下角手柄缩放；左键不再放大/播放
+function updateEditMenuLabels() {
+  const on = Boolean(state.editMode);
+  const imgText = on ? '✅ 退出编辑模式（图片恢复单击放大）' : '✏️ 进入编辑模式（拖动调整图片大小）';
+  const videoText = on ? '✅ 退出编辑模式（视频恢复单击播放）' : '✏️ 进入编辑模式（拖动调整视频大小）';
+  if (els.imEdit) els.imEdit.textContent = imgText;
+  if (els.mrEdit) els.mrEdit.textContent = videoText;
+  if (els.amEdit) els.amEdit.textContent = videoText;
+  els.editBadge?.classList.toggle('hidden', !on);
+  document.body.classList.toggle('edit-mode', on);
+  els.map?.classList.toggle('edit-mode', on);
+}
+
+function applyEditModeUI() {
+  updateEditMenuLabels();
+  syncImageResizer();
+}
+
+function setEditMode(on, { selectId = null } = {}) {
+  const next = Boolean(on);
+  state.editMode = next;
+  try { localStorage.setItem('mindlink.editMode', next ? '1' : '0'); } catch { /* ignore */ }
+  if (next && selectId) {
+    const el = findNodeElement(selectId);
+    if (el?.nodeObj) {
+      state.selectedNodeId = selectId;
+      try { mind?.selectNode(el, false); } catch { /* ignore */ }
+      renderInspector();
+    }
+  }
+  applyEditModeUI();
+  scheduleRelink();
+}
+
+function toggleEditMode(nodeId = null, kind = 'image') {
+  const next = !state.editMode;
+  setEditMode(next, { selectId: nodeId });
+  if (next) {
+    toast(`编辑模式已开启：左键选中${kind === 'video' ? '视频' : '图片'}，拖右下角蓝色手柄调整大小；右键可退出（Esc 也可退出）`, 3600);
+  } else {
+    toast('已退出编辑模式：图片单击恢复放大、视频单击恢复播放');
+  }
+}
+
 function syncImageResizer() {
   if (!mind || !els.map) return;
   const selected = els.map.querySelector('.me-tpc.selected');
-  const img = selected?.querySelector(':scope > img') || null;
+  const edit = Boolean(state.editMode);
+  // 图片：平时只给选中的图片节点手柄；编辑模式给所有图片节点手柄
+  const wantImgs = new Set();
+  for (const tpc of els.map.querySelectorAll('.me-tpc')) {
+    if (!tpc.querySelector(':scope > img')) continue;
+    if (edit || tpc === selected) wantImgs.add(tpc);
+  }
   for (const h of els.map.querySelectorAll('.img-resizer')) {
-    if (!img || h.parentElement !== selected) h.remove();
+    if (!wantImgs.has(h.parentElement)) h.remove();
   }
-  if (!img) return;
-  let handle = selected.querySelector(':scope > .img-resizer');
-  if (!handle) {
-    handle = make('div', 'img-resizer');
-    handle.title = '拖动调整图片大小（等比缩放）';
-    handle.addEventListener('pointerdown', (e) => startImageResize(e, selected, handle));
-    selected.appendChild(handle);
+  for (const tpc of wantImgs) {
+    const img = tpc.querySelector(':scope > img');
+    if (!img) continue;
+    let handle = tpc.querySelector(':scope > .img-resizer');
+    if (!handle) {
+      handle = make('div', 'img-resizer');
+      handle.title = '拖动调整图片大小（等比缩放）';
+      handle.addEventListener('pointerdown', (e) => startImageResize(e, tpc, handle));
+      tpc.appendChild(handle);
+    }
+    placeImageResizer(tpc, img, handle);
   }
-  placeImageResizer(selected, img, handle);
+  // 视频：仅编辑模式给所有本地视频节点手柄
+  const wantVideos = new Set();
+  if (edit) {
+    for (const wrap of els.map.querySelectorAll('.ml-video-wrap')) {
+      if (wrap.__mlItem?.kind === 'video') wantVideos.add(wrap);
+    }
+  }
+  for (const h of els.map.querySelectorAll('.media-resizer')) {
+    if (!wantVideos.has(h.parentElement)) h.remove();
+  }
+  for (const wrap of wantVideos) {
+    let handle = wrap.querySelector(':scope > .media-resizer');
+    if (!handle) {
+      handle = make('div', 'media-resizer');
+      handle.title = '拖动调整视频大小（等比缩放）';
+      handle.addEventListener('pointerdown', (e) => startVideoResize(e, wrap, handle));
+      wrap.appendChild(handle);
+    }
+  }
 }
 
 function startImageResize(e, tpc, handle) {
@@ -2324,6 +2414,72 @@ function startImageResize(e, tpc, handle) {
     } catch (err) {
       toast('调整图片大小失败：' + err.message);
     }
+  };
+  handle.addEventListener('pointermove', onMove);
+  handle.addEventListener('pointerup', onUp);
+  handle.addEventListener('pointercancel', onUp);
+}
+
+function startVideoResize(e, wrap, handle) {
+  if (e.button !== 0 || !mind || !wrap) return;
+  const tpc = wrap.closest?.('.me-tpc');
+  const node = tpc?.nodeObj;
+  const item = wrap.__mlItem;
+  if (!tpc || !node || !item) return;
+  e.preventDefault();
+  e.stopPropagation();
+  const video = wrap.querySelector('video');
+  const startW = Math.max(120, Number(item.width) || wrap.offsetWidth || 260);
+  const startH = Math.max(60, Number(item.height) || wrap.offsetHeight || Math.round(startW * 0.5625));
+  const vw = video?.videoWidth || 0;
+  const vh = video?.videoHeight || 0;
+  const ratio = vw && vh ? vw / vh : (startW / startH) || 16 / 9;
+  const scale = mind.scaleVal || 1;
+  const startX = e.clientX;
+  let nextW = startW;
+  let nextH = startH;
+  handle.classList.add('dragging');
+  try { handle.setPointerCapture(e.pointerId); } catch { /* ignore */ }
+  const onMove = (ev) => {
+    if (ev.pointerId !== e.pointerId) return;
+    const dx = (ev.clientX - startX) / scale;
+    let w = Math.min(960, Math.max(120, Math.round(startW + dx)));
+    let h = Math.round(w / ratio);
+    if (h > 760) {
+      h = 760;
+      w = Math.max(120, Math.round(h * ratio));
+    }
+    nextW = w;
+    nextH = h;
+    wrap.style.width = w + 'px';
+    wrap.style.height = h + 'px';
+    wrap.style.maxWidth = 'none';
+    if (video) {
+      video.style.height = '100%';
+      video.style.maxHeight = 'none';
+      video.style.objectFit = 'contain';
+    }
+    tpc.style.maxWidth = Math.max(320, w + 32) + 'px';
+    scheduleRelink();
+  };
+  const onUp = (ev) => {
+    if (ev.pointerId !== e.pointerId) return;
+    handle.classList.remove('dragging');
+    handle.removeEventListener('pointermove', onMove);
+    handle.removeEventListener('pointerup', onUp);
+    handle.removeEventListener('pointercancel', onUp);
+    if (nextW === startW && nextH === startH) return;
+    item.width = nextW;
+    item.height = nextH;
+    if (state.selectedNodeId !== node.id) {
+      state.selectedNodeId = node.id;
+      try { mind?.selectNode(tpc, false); } catch { /* ignore */ }
+      renderInspector();
+    }
+    scheduleSave();
+    scheduleRelink();
+    syncImageResizer();
+    toast(`视频已调整为 ${nextW}×${nextH}`);
   };
   handle.addEventListener('pointermove', onMove);
   handle.addEventListener('pointerup', onUp);
@@ -2410,12 +2566,26 @@ function renderNodeMedia(el, node) {
       const wrap = make('div', 'ml-video-wrap');
       wrap.__mlItem = item;
       wrap.title = '单击视频播放 / 暂停 · Shift+单击：用系统默认播放器打开 · 右键：外部程序 / 所在位置 / 复制路径';
+      const customW = Number(item.width);
+      const customH = Number(item.height);
+      if (customW > 0) {
+        wrap.style.width = Math.round(customW) + 'px';
+        wrap.style.maxWidth = 'none';
+      }
+      if (customH > 0) {
+        wrap.style.height = Math.round(customH) + 'px';
+      }
       const video = document.createElement('video');
       video.src = item.url;
       video.controls = true;
       video.preload = 'metadata';
       video.playsInline = true;
       video.title = item.name || '视频';
+      if (customH > 0) {
+        video.style.height = '100%';
+        video.style.maxHeight = 'none';
+        video.style.objectFit = 'contain';
+      }
       video.addEventListener('error', () => {
         wrap.classList.add('video-failed');
         if (!wrap.querySelector('.ml-video-fallback')) wrap.appendChild(makeVideoFallback(item));
@@ -2578,7 +2748,17 @@ function applyNodeEnhancements() {
       el.classList.toggle('has-media', hasMedia);
       el.classList.toggle('has-text', hasText);
       const imgEl = el.querySelector(':scope > img');
-      if (imgEl) imgEl.title = '单击：内置放大查看 · Shift+单击：用系统默认程序打开 · 右键：更多（选中后拖右下角手柄可缩放）';
+      if (imgEl) imgEl.title = state.editMode
+        ? '编辑模式：拖右下角的蓝色手柄调整图片大小 · Shift+单击：用系统默认程序打开 · 右键：退出编辑模式 / 删除图片'
+        : '单击：内置放大查看 · Shift+单击：用系统默认程序打开 · 右键：更多（进入编辑模式可拖动调整大小 / 删除图片）';
+      // 图片 / 视频被放大后，允许节点本身跟着变宽（否则会被 320px 的节点最大宽度裁住）
+      const baseMax = el.classList.contains('me-root') ? 360 : 320;
+      let customMax = Number(node.image?.width) || 0;
+      if (Array.isArray(node.media)) {
+        for (const m of node.media) if (m?.kind === 'video') customMax = Math.max(customMax, Number(m.width) || 0);
+      }
+      if (customMax > baseMax - 24) el.style.maxWidth = Math.round(customMax + 32) + 'px';
+      else el.style.removeProperty('max-width');
       renderNodeMedia(el, node);
     }
     syncImageResizer();
@@ -3003,6 +3183,7 @@ async function addLink(nodeId, target) {
     }));
     await refreshCurrentLinksFromServer();
     applyHyperLinks(nodeId);
+    scheduleSave();
     renderInspector();
     if (result?.created === false) toast('已经链接过这个节点了（双向链接已存在）');
     else toast('已建立双向链接：两边节点都能互相跳转');
@@ -3838,8 +4019,49 @@ function countPastedNodes(roots) {
   return n;
 }
 
-async function pasteMindmapRoots(roots) {
+function assignPasteIds(node) {
+  if (!node || typeof node !== 'object') return;
+  if (!node.id) node.id = newPasteNodeId();
+  for (const c of node.children || []) assignPasteIds(c);
+}
+
+// 从 HTML 里找 XMind 的片段 id（每次 Ctrl+C 生成的唯一标识，用来匹配 XMind 本机剪贴板缓存）
+function clipboardXmindFragmentId(html) {
+  const m = String(html || '').match(/xmind-vk-document-fragment-id\s*=\s*["']([^"']+)["']/i);
+  return m ? m[1] : '';
+}
+
+function looksLikeOutlineClipboard(plain, html) {
+  const text = String(plain || '').replace(/\r\n?/g, '\n');
+  if (clipboardXmindFragmentId(html)) return true;
+  if (html && /<(?:ul|ol)\b/i.test(html)) return true;
+  return text.includes('\t') || /\n[ \t]{2,}\S/.test(text);
+}
+
+// 粘贴解析：XMind 剪贴板优先走后端取回带图片的完整主题树（图片来自 XMind 的 IndexedDB 剪贴板缓存）；
+// 取不到（网页版 / 旧版 XMind / 缓存不匹配）再退回纯文字大纲。
+async function parseClipboardRich(plain, html) {
+  const frag = clipboardXmindFragmentId(html);
+  if (frag) {
+    try {
+      const res = await fetch('/api/xmind-clipboard', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ html, fragmentId: frag }),
+      });
+      const data = await res.json().catch(() => null);
+      if (res.ok && data?.ok && Array.isArray(data.roots) && data.roots.length) {
+        return { roots: data.roots, imageCount: Number(data.imageCount) || 0, source: 'xmind-cache' };
+      }
+    } catch { /* 后端不可用时降级为纯文字 */ }
+  }
+  const roots = parseClipboardOutline(plain, html);
+  return roots && roots.length ? { roots, imageCount: 0, source: 'outline' } : null;
+}
+
+async function pasteMindmapRoots(roots, { imageCount = 0 } = {}) {
   if (!mind || !Array.isArray(roots) || !roots.length) return;
+  for (const root of roots) assignPasteIds(root);
   let targetId = state.selectedNodeId;
   if (!targetId || !findNodeElement(targetId)) targetId = mind.nodeData?.id;
   const targetEl = (targetId && findNodeElement(targetId)) || mind.root;
@@ -3857,7 +4079,8 @@ async function pasteMindmapRoots(roots) {
     if (targetNode.id) { state.selectedNodeId = targetNode.id; renderInspector(); }
   } catch { /* ignore */ }
   scheduleSave();
-  toast(`已从 XMind 粘贴 ${countPastedNodes(roots)} 个节点到「${targetTopic}」下`, 3200);
+  const extra = imageCount > 0 ? `（含 ${imageCount} 张图片）` : '';
+  toast(`已从 XMind 粘贴 ${countPastedNodes(roots)} 个节点${extra}到「${targetTopic}」下`, 3400);
 }
 
 function bindEvents() {
@@ -4126,6 +4349,17 @@ function bindEvents() {
     closeImgMenu();
     if (ctx) copyImageToClipboard(ctx);
   });
+  els.imRemove?.addEventListener('click', () => {
+    const ctx = state.imgMenuCtx;
+    closeImgMenu();
+    if (!ctx?.nodeId) return;
+    removeImageFromNode(ctx.nodeId).catch((err) => toast('删除图片失败：' + (err?.message || err)));
+  });
+  els.imEdit?.addEventListener('click', () => {
+    const ctx = state.imgMenuCtx;
+    closeImgMenu();
+    toggleEditMode(ctx?.nodeId || null, 'image');
+  });
 
   // ---------- 右侧附件行右键菜单：内置查看 / 外部打开 / 移除 ----------
   els.mediaRowMenu?.addEventListener('mousedown', (e) => {
@@ -4160,6 +4394,12 @@ function bindEvents() {
     } else {
       copyAssetPath(item.url);
     }
+  });
+  els.mrEdit?.addEventListener('click', () => {
+    const ctx = state.mediaRowMenuCtx;
+    closeMediaRowMenu();
+    if (ctx?.item?.kind !== 'video') return;
+    toggleEditMode(ctx?.nodeId || null, 'video');
   });
   els.mrRemove?.addEventListener('click', () => {
     const ctx = state.mediaRowMenuCtx;
@@ -4202,6 +4442,13 @@ function bindEvents() {
     } else {
       copyAssetPath(item.url);
     }
+  });
+
+  els.amEdit?.addEventListener('click', () => {
+    const ctx = state.assetMenuCtx;
+    closeAssetMenu();
+    if (ctx?.item?.kind !== 'video') return;
+    toggleEditMode(ctx?.nodeId || null, 'video');
   });
 
   // 查看器里右键视频（本地视频 / 直接视频链接）：同一套附件菜单
@@ -4247,7 +4494,21 @@ function bindEvents() {
     const active = document.activeElement;
     if (active && (active.tagName === 'INPUT' || active.tagName === 'TEXTAREA' || active.isContentEditable)) return;
     if (document.querySelector('#input-box')) return; // 正在编辑节点文字
-    const items = e.clipboardData?.items || [];
+    const cd = e.clipboardData;
+    if (!cd) return;
+    const plain = cd.getData('text/plain') || '';
+    const html = cd.getData('text/html') || '';
+    // 先判断是不是树状大纲（XMind 复制分支 / 带缩进文本 / 嵌套列表）：这类要保留层级，不能被当成单张图片
+    if (looksLikeOutlineClipboard(plain, html)) {
+      e.preventDefault();
+      parseClipboardRich(plain, html)
+        .then((parsed) => {
+          if (parsed?.roots?.length) return pasteMindmapRoots(parsed.roots, { imageCount: parsed.imageCount });
+        })
+        .catch((err) => toast('粘贴失败：' + (err?.message || err)));
+      return;
+    }
+    const items = cd.items || [];
     let file = null;
     for (const item of items) {
       if (item.kind === 'file' && /^image\//.test(item.type)) {
@@ -4255,23 +4516,13 @@ function bindEvents() {
         break;
       }
     }
-    if (file) {
-      if (!state.selectedNodeId) {
-        toast('请先选中一个节点，再粘贴图片');
-        return;
-      }
-      e.preventDefault();
-      attachImageToNode(state.selectedNodeId, file);
+    if (!file) return; // 普通文字：交给默认行为
+    if (!state.selectedNodeId) {
+      toast('请先选中一个节点，再粘贴图片');
       return;
     }
-    const cd = e.clipboardData;
-    if (!cd) return;
-    const plain = cd.getData('text/plain') || '';
-    const html = cd.getData('text/html') || '';
-    const roots = parseClipboardOutline(plain, html);
-    if (!roots || !roots.length) return; // 普通文字：交给默认行为
     e.preventDefault();
-    pasteMindmapRoots(roots).catch((err) => toast('粘贴失败：' + (err?.message || err)));
+    attachImageToNode(state.selectedNodeId, file);
   });
 
   // 拖图片到画布里的节点上
@@ -4518,7 +4769,10 @@ function bindEvents() {
         syncImageResizer();
         const src = img.currentSrc || img.src;
         if (e.shiftKey) openExternally(src, tpc.nodeObj.topic || '图片');
-        else openLightbox(src, { caption: tpc.nodeObj.topic || '' });
+        else if (state.editMode) {
+          // 编辑模式：左键只选中节点，不弹灯箱；拖右下角手柄缩放
+          els.editBadge?.classList.remove('hidden');
+        } else openLightbox(src, { caption: tpc.nodeObj.topic || '' });
       }
       return;
     }
@@ -4581,6 +4835,10 @@ function bindEvents() {
       else if (els.assetMenu && !els.assetMenu.classList.contains('hidden')) closeAssetMenu();
       else if (isMindMenuOpen()) closeMindMenu();
       else if (!els.linkPicker.classList.contains('hidden')) closeLinkPicker();
+      else if (state.editMode) {
+        setEditMode(false);
+        toast('已退出编辑模式：图片单击恢复放大、视频单击恢复播放', 2400);
+      }
       hideSearchResults();
     }
     if ((e.ctrlKey || e.metaKey) && !e.altKey && e.key.toLowerCase() === 'o') {
@@ -4757,6 +5015,7 @@ function setupSync() {
 async function boot() {
   initRefModeUI();
   bindEvents();
+  applyEditModeUI();
   setupHostBridge();
   setupWindowChannel();
   setupHistoryShortcuts();

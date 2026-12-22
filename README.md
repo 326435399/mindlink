@@ -304,3 +304,11 @@ docs/台账.md             踩坑与正确做法台账
   - **网络图默认限深 + 文件星图**：默认只画当前文件（从根最多 6 层，`/api/graph?scope=map&mapId=…&depth=6`），切到「全部文件 · 文件星图」只画文件级节点与跨文件链接（不展开内部节点，不再卡死）；`/api/graph` 无参数保留旧全量兼容
   - **Windows 桌面便携版**：Electron 外壳 `desktop/main.cjs` + `desktop/preload.cjs`，内置本地服务只监听 `127.0.0.1` 随机端口；`npm run desktop` 开发运行、`npm run dist:win` 生成 `dist/Neuron-0.2.0-win-x64.exe`（101MB，图标/版本信息已写入）；首次启动可选已有 vault 数据文件夹，支持菜单「切换数据文件夹…」「打开数据文件夹」
   - **Maya 重组第二轮修正**：重建脚本保留原图截图（「未命名」占位节点带图不再丢，共 1035 张图、含 40+ 合并补充配图）；计划文档里的「知识点」抽离按内容归入专题（`学习路线` 不再夹带骨骼知识）；近义概念（去「系列/工具/操作」后缀、中文同字异序）跨父/跨专题合并，`绑定与骨骼` 下「骨骼创建 / 插入骨骼」各只保留 1 个节点并带原 `Insert Joints` 截图；`tools/kb-accept-maya.mjs` 扩展到 25 项全通过；`npm test` 42/42
+
+
+- 第二十轮（XMind 粘贴带图 / 图片视频编辑模式 / 真实数据全量验收，2026-12-22）：
+  - **XMind 直接粘贴带图片**：XMind 的系统剪贴板里只有文字，图片与主题对应关系保存在 XMind 本机 IndexedDB `xmind_clipboard` 缓存。新增 `server/xmind-clipboard.js` 与 `POST /api/xmind-clipboard`：按剪贴板 HTML 的 `xmind-vk-document-fragment-id` 匹配同一次复制缓存，解析 V8 序列化的 `{doc, resources}`，还原文稿层级、每个节点的图片 / 备注 / 链接；图片按哈希落盘到 `vault/assets/` 并返回 `/assets/...`。前端粘贴优先使用带图结果，匹配不到（旧版 XMind / 其它机器）安全降级为纯文字大纲。`npm test` 新增 `test/xmind-clipboard.test.js`（真实格式缓存头 15 字节 + V8 数据）。
+  - **图片 / 视频右键编辑模式**：图片菜单新增「🗑 删除图片（节点保留）」与「✏️ 进入编辑模式」；视频菜单（画布 / 右侧附件行 / 查看器）同样增加编辑模式。编辑模式开启后（顶部横幅提示，Esc 退出）：左键图片不再弹灯箱 / 视频不再抢控制，所有图片节点与本地视频节点右下角出现蓝色缩放手柄，可拖动等比缩放；图片尺寸存 `node.image.width/height`，视频尺寸存 `node.media[i].width/height`（`sanitizeMedia` 已允许保存），节点最大宽度随尺寸放开；重载后保持。
+  - **搜索兜底增强**：中文长词无精确连续匹配时按字序兜底（`插入骨骼` → 「在两个骨骼中间增加一个插入的骨骼」）；添加跳转链接后 `hyperLink` 随自动保存落盘。
+  - **真实数据全量验收**：新增 `tools/e2e-full.mjs`（`npm run test:e2e`，38 项全通过）与 `tools/e2e-desktop.mjs`（Windows 桌面版 5 项全通过）；单测 43/43。清单见 `docs/功能测试清单.md`，逐项结果见 `docs/功能测试报告.md`。测试用真实 `vault` 只读服务（792 张脑图 / 489 文件夹）+ 从真实库克隆 4 张代表脑图（229 个真实附件）的临时写入库，不改动真实数据。
+  - **Windows 桌面版 0.2.2**：`dist/Neuron-0.2.2-win-x64.exe` 重新打包，包含 XMind 带图粘贴、图片/视频编辑模式、删除图片与新建对话框修复。

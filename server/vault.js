@@ -353,6 +353,11 @@ function sanitizeMedia(raw) {
     if (m.size) item.size = Number(m.size) || 0;
     if (typeof m.provider === 'string' && m.provider) item.provider = m.provider.slice(0, 32);
     if (typeof m.title === 'string' && m.title) item.title = m.title.slice(0, 300);
+    // 图片 / 本地视频在编辑模式下可拖拽调整显示尺寸，尺寸随附件项保存
+    const w = Number(m.width);
+    const h = Number(m.height);
+    if (Number.isFinite(w) && w > 0) item.width = Math.max(40, Math.min(4000, Math.round(w)));
+    if (Number.isFinite(h) && h > 0) item.height = Math.max(24, Math.min(4000, Math.round(h)));
     out.push(item);
   }
   return out.length ? out : undefined;
@@ -1684,15 +1689,29 @@ export class Vault {
     return out;
   }
 
-  _searchByTerms(terms) {
+  _searchByTerms(terms, { loose = false } = {}) {
     const results = [];
+    // 宽松匹配（仅在精确搜索完全无结果时使用）：中文长词允许“按顺序包含每个字”，
+    // 例：「插入骨骼」能找到「在两个骨骼中间增加一个插入的骨骼」（插入 … 骨骼，中间隔了“的”）。
+    const cjkOrderedMatch = (haystack, term) => {
+      const chars = (term.match(/[\u4e00-\u9fff]/g) || []);
+      if (chars.length < 3) return false;
+      let from = 0;
+      for (const ch of chars) {
+        const idx = haystack.indexOf(ch, from);
+        if (idx < 0) return false;
+        from = idx + 1;
+      }
+      return true;
+    };
+    const termHit = (haystack, term) => haystack.includes(term) || (loose && cjkOrderedMatch(haystack, term));
     for (const m of this.maps.values()) {
       // 地图标题 / 文件夹也作为检索上下文：搜「Maya 吸附」时能命中 Maya 专题里的相关节点
       const mapContext = `${m.title || ''}\n${m.folder || ''}`.toLowerCase();
       walkNodes(m.data?.nodeData, (n) => {
         const tags = Array.isArray(n.tags) ? n.tags.map((t) => (typeof t === 'string' ? t : t?.text || '')) : [];
         const haystack = [n.topic || '', n.note || '', tags.join(' '), mapContext].join('\n').toLowerCase();
-        if (!terms.every((t) => haystack.includes(t))) return;
+        if (!terms.every((t) => termHit(haystack, t))) return;
         const topicLower = String(n.topic || '').toLowerCase();
         const topicHit = terms.some((t) => topicLower.includes(t));
         const snippet = n.note ? noteSnippet(n.note, terms) : '';
@@ -1723,8 +1742,10 @@ export class Vault {
           .replace(/([\u4e00-\u9fff])(?=[a-z0-9+#._-]+)/g, '$1 ');
         const simple = [...new Set(spaced.split(/\s+/).filter(Boolean))];
         if (simple.length && simple.join(' ') !== terms.join(' ')) results = this._searchByTerms(simple);
+        if (!results.length && simple.length) results = this._searchByTerms(simple, { loose: true });
       }
     }
+    if (!results.length) results = this._searchByTerms(terms, { loose: true });
     results.sort((a, b) => {
       if (a.field !== b.field) return a.field === 'topic' ? -1 : 1;
       if (a.topic.length !== b.topic.length) return a.topic.length - b.topic.length;
