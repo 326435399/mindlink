@@ -48,6 +48,7 @@ const els = {
   btnRefresh: $('btnRefresh'),
   btnNewFolder: $('btnNewFolder'),
   libFilter: $('libFilter'),
+  libCrumb: $('libCrumb'),
   mapList: $('mapList'),
   libModal: $('libModal'),
   libModalTitle: $('libModalTitle'),
@@ -136,7 +137,8 @@ const state = {
   maps: [],
   folders: [],
   libFilterText: '',
-  libCollapsed: null,
+  libFolder: '',
+  libPageLimit: 80,
   currentMapId: null,
   title: '',
   links: {},
@@ -298,188 +300,170 @@ async function revealAssetFile(url) {
   }
 }
 
-// ---------------- 图库 + 分类文件夹 ----------------
-const LIB_COLLAPSED_KEY = 'mindlink.libCollapsed';
-const libTreeRoot = () => ({ name: '', path: '', folders: new Map(), maps: [] });
+// ---------------- 图库 + 分类文件夹（资源管理器式：进入文件夹 / 面包屑 / 返回上级） ----------------
+const LIB_PAGE_SIZE = 80;
 
-function ensureFolderMap(parent, segs, fullPath) {
-  let cur = parent;
-  let acc = '';
-  for (const seg of segs) {
-    acc = acc ? `${acc}/${seg}` : seg;
-    if (!cur.folders.has(seg)) cur.folders.set(seg, { name: seg, path: acc, folders: new Map(), maps: [] });
-    cur = cur.folders.get(seg);
-  }
-  return cur;
+function folderParent(path) {
+  const i = String(path || '').lastIndexOf('/');
+  return i < 0 ? '' : path.slice(0, i);
 }
-
-function getLibCollapsedSet() {
-  if (state.libCollapsed) return state.libCollapsed;
-  try {
-    const raw = localStorage.getItem(LIB_COLLAPSED_KEY);
-    if (raw) {
-      const arr = JSON.parse(raw);
-      if (Array.isArray(arr)) { state.libCollapsed = new Set(arr.map(String)); return state.libCollapsed; }
-    }
-  } catch { /* ignore */ }
-  state.libCollapsed = null;
-  return null;
+function folderName(path) {
+  const i = String(path || '').lastIndexOf('/');
+  return i < 0 ? path : path.slice(i + 1);
 }
-
-function saveLibCollapsed() {
-  try { localStorage.setItem(LIB_COLLAPSED_KEY, JSON.stringify([...state.libCollapsed])); } catch { /* ignore */ }
-}
-
-// 默认：一级分类展开，更深层级折叠（首次使用）
-function materializeCollapsed() {
-  if (state.libCollapsed) return state.libCollapsed;
-  const set = new Set();
-  for (const p of state.folders || []) if (p.split('/').length > 1) set.add(p);
-  state.libCollapsed = set;
-  return set;
-}
-
-function isFolderCollapsed(path) {
-  const set = getLibCollapsedSet();
-  if (!set) return path.split('/').length > 1;
-  return set.has(path);
-}
-
-function setFolderCollapsed(path, collapsed) {
-  const set = materializeCollapsed();
-  if (collapsed) set.add(path); else set.delete(path);
-  saveLibCollapsed();
-}
-
-function ensureFolderExpanded(path) {
-  if (!path) return;
-  const set = materializeCollapsed();
-  let acc = '';
-  for (const seg of path.split('/')) {
-    acc = acc ? `${acc}/${seg}` : seg;
-    set.delete(acc);
-  }
-  saveLibCollapsed();
-}
-
-function expandFolderTree(path) {
-  ensureFolderExpanded(path);
+function enterLibFolder(path) {
+  state.libFolder = path || '';
+  state.libPageLimit = LIB_PAGE_SIZE;
   renderMapList();
+  try { els.mapList.scrollTop = 0; } catch { /* ignore */ }
 }
-
-function folderTotalMaps(node) {
-  let n = node.maps.length;
-  for (const ch of node.folders.values()) n += folderTotalMaps(ch);
-  return n;
-}
-
-function buildLibTree(maps) {
-  const root = libTreeRoot();
-  for (const f of state.folders || []) {
+function folderDescendantCounts() {
+  const counts = new Map();
+  for (const m of state.maps) {
+    const f = String(m.folder || '');
     if (!f) continue;
-    ensureFolderMap(root, f.split('/'), f);
+    const segs = f.split('/');
+    let acc = '';
+    for (const seg of segs) {
+      acc = acc ? `${acc}/${seg}` : seg;
+      counts.set(acc, (counts.get(acc) || 0) + 1);
+    }
   }
-  for (const m of maps) {
-    const folder = String(m.folder || '');
-    const node = folder ? ensureFolderMap(root, folder.split('/'), folder) : root;
-    node.maps.push(m);
-  }
-  return root;
+  return counts;
+}
+function folderExists(path) {
+  if (!path) return true;
+  if ((state.folders || []).includes(path)) return true;
+  return state.maps.some((m) => m.folder === path || String(m.folder || '').startsWith(path + '/'));
 }
 
 async function loadMaps() {
   const res = await api('/api/maps');
   state.maps = res.maps || [];
   state.folders = Array.isArray(res.folders) ? res.folders : (await api('/api/folders').then((r) => r.folders || []).catch(() => []));
-  // 清理已不存在的折叠记录（保留未知路径也无妨，但避免无限增长）
-  if (state.libCollapsed) {
-    const valid = new Set(state.folders);
-    for (const p of [...state.libCollapsed]) if (!valid.has(p)) state.libCollapsed.delete(p);
-  }
+  if (state.libFolder && !folderExists(state.libFolder)) state.libFolder = '';
   renderMapList();
+}
+
+function renderLibCrumb(q) {
+  if (!els.libCrumb) return;
+  els.libCrumb.classList.toggle('hidden', Boolean(q));
+  if (q) return;
+  els.libCrumb.innerHTML = '';
+  const segs = state.libFolder ? state.libFolder.split('/') : [];
+  const addSeg = (label, path, isLast, home = false) => {
+    const btn = make('button', 'lc-seg' + (isLast ? ' current' : '') + (home ? ' lc-home' : ''), label);
+    btn.type = 'button';
+    btn.title = home ? '回到库根目录' : '打开「' + path + '」';
+    if (!isLast) btn.addEventListener('click', () => enterLibFolder(path));
+    els.libCrumb.appendChild(btn);
+  };
+  addSeg(segs.length ? '🏠 全部' : '🏠 全部', '', segs.length === 0, true);
+  let acc = '';
+  segs.forEach((seg, i) => {
+    acc = acc ? `${acc}/${seg}` : seg;
+    els.libCrumb.appendChild(make('span', 'lc-sep', '›'));
+    addSeg(seg, acc, i === segs.length - 1);
+  });
+}
+
+function buildFolderRow(path, count, opts = {}) {
+  const row = make('div', 'folder-item explorer' + (opts.up ? ' lib-up-row' : ''));
+  row.dataset.folder = path;
+  row.title = opts.up ? '返回上一级文件夹' : `${path}\n单击打开文件夹 · 可把脑图拖到这里归类`;
+  row.appendChild(make('span', 'fi-caret', opts.up ? '↰' : '›'));
+  row.appendChild(make('span', 'fi-ico', opts.up ? '⬆' : '📁'));
+  row.appendChild(make('span', 'fi-name', opts.up ? '上一级' : folderName(path)));
+  if (!opts.up) {
+    row.appendChild(make('span', 'fi-count', String(count || 0)));
+    const acts = make('span', 'fi-actions');
+    const addBtn = make('button', 'fi-btn', '＋');
+    addBtn.type = 'button';
+    addBtn.title = '在此文件夹下新建子文件夹';
+    addBtn.addEventListener('click', (e) => { e.stopPropagation(); promptNewFolder(path); });
+    const renBtn = make('button', 'fi-btn', '✎');
+    renBtn.type = 'button';
+    renBtn.title = '重命名 / 移动文件夹';
+    renBtn.addEventListener('click', (e) => { e.stopPropagation(); promptRenameFolder(path); });
+    const delBtn = make('button', 'fi-btn fi-del', '×');
+    delBtn.type = 'button';
+    delBtn.title = '删除空文件夹';
+    delBtn.addEventListener('click', (e) => { e.stopPropagation(); deleteFolder(path); });
+    acts.append(addBtn, renBtn, delBtn);
+    row.appendChild(acts);
+  }
+  row.addEventListener('click', () => enterLibFolder(opts.up ? folderParent(path) : path));
+  if (!opts.up) {
+    row.addEventListener('dragover', (e) => {
+      if (!e.dataTransfer?.types?.includes('text/mindlink-map')) return;
+      e.preventDefault();
+      e.dataTransfer.dropEffect = 'move';
+      row.classList.add('drop-target');
+    });
+    row.addEventListener('dragleave', () => row.classList.remove('drop-target'));
+    row.addEventListener('drop', async (e) => {
+      const id = e.dataTransfer?.getData('text/mindlink-map');
+      row.classList.remove('drop-target');
+      if (!id) return;
+      e.preventDefault();
+      e.stopPropagation();
+      await moveMapToFolder(id, path);
+    });
+  }
+  return row;
 }
 
 function renderMapList() {
   els.mapList.innerHTML = '';
+  const q = String(state.libFilterText || '').trim().toLowerCase();
+  renderLibCrumb(q);
   if (!state.maps.length && !(state.folders || []).length) {
     els.mapList.appendChild(make('div', 'map-empty', '还没有 Neuron。点右上角「新建」，或导入一个 XMind 文件。'));
     return;
   }
-  const q = String(state.libFilterText || '').trim().toLowerCase();
-  let maps = state.maps;
+  const frag = document.createDocumentFragment();
+
+  // 搜索 / 筛选模式：跨全库按标题或文件夹路径匹配
   if (q) {
-    maps = state.maps.filter((m) => {
+    const hits = state.maps.filter((m) => {
       const title = String(m.title || '').toLowerCase();
       const folder = String(m.folder || '').toLowerCase();
-      return title.includes(q) || folder.includes(q) || (m.folder || '').toLowerCase().split('/').some((s) => s.includes(q));
+      return title.includes(q) || folder.includes(q) || folder.split('/').some((s) => s.includes(q));
     });
+    hits.sort((a, b) => String(a.title).localeCompare(String(b.title), 'zh-CN', { numeric: true }));
+    frag.appendChild(make('div', 'lib-filter-info', hits.length ? `筛选到 ${hits.length} 张脑图（清空筛选回到文件夹）` : '没有匹配的脑图或文件夹'));
+    for (const meta of hits) frag.appendChild(buildMapItem(meta, 0));
+    els.mapList.appendChild(frag);
+    return;
   }
-  const tree = buildLibTree(maps);
-  const frag = document.createDocumentFragment();
-  // 根目录（未分类）的脑图
-  tree.maps.sort((a, b) => String(a.title).localeCompare(String(b.title), 'zh-CN', { numeric: true }));
-  for (const meta of tree.maps) frag.appendChild(buildMapItem(meta, 0));
-  const renderFolder = (node, depth) => {
-    const folders = [...node.folders.values()].sort((a, b) => a.name.localeCompare(b.name, 'zh-CN', { numeric: true }));
-    for (const f of folders) {
-      const count = folderTotalMaps(f);
-      if (q && count === 0 && !f.name.toLowerCase().includes(q)) continue;
-      const collapsed = q ? false : isFolderCollapsed(f.path);
-      const row = make('div', 'folder-item' + (collapsed ? ' collapsed' : ''));
-      row.dataset.folder = f.path;
-      row.style.setProperty('--depth', String(depth));
-      row.title = f.path + ' · 单击展开/收起 · 可把脑图拖到这里归类';
-      row.appendChild(make('span', 'fi-caret', '▾'));
-      row.appendChild(make('span', 'fi-ico', collapsed ? '📁' : '📂'));
-      row.appendChild(make('span', 'fi-name', f.name));
-      row.appendChild(make('span', 'fi-count', String(count)));
-      const acts = make('span', 'fi-actions');
-      const addBtn = make('button', 'fi-btn', '＋');
-      addBtn.type = 'button';
-      addBtn.title = '在此文件夹下新建子文件夹';
-      addBtn.addEventListener('click', (e) => { e.stopPropagation(); promptNewFolder(f.path); });
-      const renBtn = make('button', 'fi-btn', '✎');
-      renBtn.type = 'button';
-      renBtn.title = '重命名 / 移动文件夹';
-      renBtn.addEventListener('click', (e) => { e.stopPropagation(); promptRenameFolder(f.path); });
-      const delBtn = make('button', 'fi-btn fi-del', '×');
-      delBtn.type = 'button';
-      delBtn.title = '删除空文件夹';
-      delBtn.addEventListener('click', (e) => { e.stopPropagation(); deleteFolder(f.path); });
-      acts.append(addBtn, renBtn, delBtn);
-      row.appendChild(acts);
-      row.addEventListener('click', () => {
-        if (q) return;
-        setFolderCollapsed(f.path, !isFolderCollapsed(f.path));
-        renderMapList();
-      });
-      row.addEventListener('dragover', (e) => {
-        if (!e.dataTransfer?.types?.includes('text/mindlink-map')) return;
-        e.preventDefault();
-        e.dataTransfer.dropEffect = 'move';
-        row.classList.add('drop-target');
-      });
-      row.addEventListener('dragleave', () => row.classList.remove('drop-target'));
-      row.addEventListener('drop', async (e) => {
-        const id = e.dataTransfer?.getData('text/mindlink-map');
-        row.classList.remove('drop-target');
-        if (!id) return;
-        e.preventDefault();
-        e.stopPropagation();
-        await moveMapToFolder(id, f.path);
-      });
-      frag.appendChild(row);
-      if (!collapsed) {
-        f.maps.sort((a, b) => String(a.title).localeCompare(String(b.title), 'zh-CN', { numeric: true }));
-        for (const meta of f.maps) frag.appendChild(buildMapItem(meta, depth + 1));
-        renderFolder(f, depth + 1);
-      }
-    }
-  };
-  renderFolder(tree, 0);
-  if (q) {
-    const info = make('div', 'map-empty', maps.length ? `筛选到 ${maps.length} 张脑图（清空筛选恢复文件夹树）` : '没有匹配的文件夹或脑图');
-    frag.appendChild(info);
+
+  const cur = state.libFolder || '';
+  const counts = folderDescendantCounts();
+  const folders = (state.folders || []).filter((f) => {
+    if (!cur) return !f.includes('/');
+    if (!f.startsWith(cur + '/')) return false;
+    return !f.slice(cur.length + 1).includes('/');
+  }).sort((a, b) => folderName(a).localeCompare(folderName(b), 'zh-CN', { numeric: true }));
+
+  if (cur) frag.appendChild(buildFolderRow(cur, 0, { up: true }));
+  for (const f of folders) frag.appendChild(buildFolderRow(f, counts.get(f) || 0));
+
+  const direct = state.maps.filter((m) => String(m.folder || '') === cur)
+    .sort((a, b) => String(a.title).localeCompare(String(b.title), 'zh-CN', { numeric: true }));
+  const limit = Math.max(LIB_PAGE_SIZE, state.libPageLimit || LIB_PAGE_SIZE);
+  const shown = direct.slice(0, limit);
+  for (const meta of shown) frag.appendChild(buildMapItem(meta, 0));
+  if (direct.length > limit) {
+    const more = make('button', 'lib-more', `显示剩余 ${direct.length - limit} 张（共 ${direct.length} 张）`);
+    more.type = 'button';
+    more.addEventListener('click', () => {
+      state.libPageLimit = limit + LIB_PAGE_SIZE;
+      renderMapList();
+    });
+    frag.appendChild(more);
+  }
+  if (!folders.length && !direct.length) {
+    frag.appendChild(make('div', 'map-empty', cur ? '这个文件夹是空的。\n可以点左上角 📁＋ 新建子文件夹，或把脑图拖到这里。' : '还没有 Neuron。点顶栏「新建」或「导入」开始。'));
   }
   els.mapList.appendChild(frag);
 }
@@ -493,6 +477,7 @@ function buildMapItem(meta, depth = 0) {
     + (meta.fileName ? '（库内文件：' + meta.fileName + '）' : '');
   item.appendChild(make('div', 'mi-title', meta.title));
   item.appendChild(make('div', 'mi-meta', `${meta.nodeCount} 个神经元`));
+  if (state.libFilterText) item.appendChild(make('div', 'mi-path', meta.folder || '根目录'));
   const ren = make('button', 'mi-ren', '✎');
   ren.title = '重命名（改完按 Enter 保存，Esc 取消）';
   ren.type = 'button';
@@ -612,7 +597,6 @@ async function promptNewFolder(parentPath = '') {
   const full = parentPath ? `${parentPath}/${name}` : name;
   try {
     const res = await api('/api/folders', jsonOptions('POST', { path: full }));
-    ensureFolderExpanded(res.folder);
     await loadMaps();
     toast(`已新建文件夹「${res.folder}」`);
   } catch (err) {
@@ -630,11 +614,8 @@ async function promptRenameFolder(from) {
   if (to === null || to === from) return;
   try {
     await api('/api/folders', jsonOptions('PUT', { from, to }));
-    if (state.libCollapsed) {
-      for (const p of [...state.libCollapsed]) if (p === from || p.startsWith(from + '/')) state.libCollapsed.delete(p);
-      saveLibCollapsed();
-    }
-    ensureFolderExpanded(to);
+    if (state.libFolder === from || state.libFolder.startsWith(from + '/')) state.libFolder = to + state.libFolder.slice(from.length);
+    else if (state.libFolder.startsWith(folderParent(from) + '/')) state.libFolder = state.libFolder;
     await loadMaps();
     toast(`已更新为「${to}」`);
   } catch (err) {
@@ -646,7 +627,7 @@ async function deleteFolder(path) {
   if (!confirm(`删除空文件夹「${path}」？\n（只有里面没有脑图和子文件夹时才允许删除，不会删除任何脑图）`)) return;
   try {
     await api('/api/folders?path=' + encodeURIComponent(path), { method: 'DELETE' });
-    if (state.libCollapsed) { state.libCollapsed.delete(path); saveLibCollapsed(); }
+    if (state.libFolder === path || state.libFolder.startsWith(path + '/')) state.libFolder = folderParent(path);
     await loadMaps();
     toast(`已删除文件夹「${path}」`);
   } catch (err) {
@@ -660,10 +641,7 @@ async function moveMapToFolder(mapId, folder) {
   try {
     await flushSave();
     const saved = await api(`/api/maps/${mapId}/move`, jsonOptions('POST', { folder }));
-    state.maps = state.maps.map((m) => (m.id === saved.id ? { ...m, folder: saved.folder } : m));
-    if (saved.folder) ensureFolderExpanded(saved.folder);
-    state.folders = await api('/api/folders').then((r) => r.folders || []).catch(() => state.folders);
-    renderMapList();
+    await loadMaps();
     toast(saved.folder ? `已移动到「${saved.folder}」` : '已移回根目录');
   } catch (err) {
     toast('移动失败：' + (err.message || err));
@@ -1292,7 +1270,7 @@ function expandPath(node, targetId) {
 }
 
 // ---------------- 打开 / 跳转 / 历史 ----------------
-async function openMap(mapId, { nodeId = null, pushHistory = true, focus = false } = {}) {
+async function openMap(mapId, { nodeId = null, pushHistory = true, focus = false, syncLibFolder = true } = {}) {
   try {
     await flushSave();
     const rec = await api(`/api/maps/${mapId}`);
@@ -1304,7 +1282,10 @@ async function openMap(mapId, { nodeId = null, pushHistory = true, focus = false
     state.selectedNodeId = null;
     els.mapTitle.textContent = rec.title;
     els.emptyState.classList.add('hidden');
-    if (rec.folder) ensureFolderExpanded(rec.folder);
+    if (syncLibFolder) {
+      state.libFolder = rec.folder || '';
+      state.libPageLimit = LIB_PAGE_SIZE;
+    }
     if (state.libFilterText) { state.libFilterText = ''; if (els.libFilter) els.libFilter.value = ''; }
     renderMapList();
 
@@ -3706,7 +3687,7 @@ function bindEvents() {
   // 用户开始拖动画布 / 滚轮缩放后，大图的根节点自动居中立即停止，不抢操作
   els.map.addEventListener('pointerdown', () => { state.rootCenterPending = false; }, true);
   els.map.addEventListener('wheel', () => { state.rootCenterPending = false; }, { capture: true, passive: true });
-  els.btnNewFolder?.addEventListener('click', () => promptNewFolder(''));
+  els.btnNewFolder?.addEventListener('click', () => promptNewFolder(state.libFolder || ''));
   els.libFilter?.addEventListener('input', () => {
     state.libFilterText = els.libFilter.value || '';
     renderMapList();
@@ -4582,7 +4563,7 @@ async function boot() {
         try { els.searchInput.focus(); els.searchInput.select(); } catch { /* ignore */ }
       }, 80);
     } else if (state.maps.length) {
-      await openMap(state.maps[0].id, { pushHistory: true });
+      await openMap(state.maps[0].id, { pushHistory: true, syncLibFolder: false });
     } else {
       showInspectorEmpty();
     }

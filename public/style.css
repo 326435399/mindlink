@@ -146,6 +146,29 @@ body.side-collapsed .sidebar-resizer { display: none; }
   background: var(--bg); color: var(--text); font: inherit; font-size: 12px; outline: none;
 }
 .lib-filter input:focus { border-color: var(--accent); background: #fff; box-shadow: 0 0 0 3px var(--accent-soft); }
+.lib-crumb {
+  flex: none; display: flex; align-items: center; gap: 2px; flex-wrap: nowrap; overflow-x: auto; white-space: nowrap;
+  padding: 0 10px 7px; font-size: 11.5px; color: var(--muted); scrollbar-width: thin;
+}
+.lib-crumb.hidden { display: none; }
+.lib-crumb .lc-seg {
+  border: 0; background: transparent; padding: 2px 5px; border-radius: 5px; cursor: pointer;
+  font: inherit; color: var(--muted); max-width: 110px; overflow: hidden; text-overflow: ellipsis; flex: none;
+}
+.lib-crumb .lc-seg:hover { background: var(--bg); color: var(--accent); }
+.lib-crumb .lc-seg.current { color: var(--text); font-weight: 600; cursor: default; }
+.lib-crumb .lc-sep { flex: none; color: #c2c8d2; font-size: 10px; }
+.lib-crumb .lc-home { flex: none; }
+.folder-item.explorer .fi-caret { transform: none; font-size: 14px; color: #a4abb7; }
+.folder-item.explorer .fi-caret { width: 12px; }
+.folder-item.lib-up-row { color: var(--muted); }
+.folder-item.lib-up-row .fi-name { font-weight: 500; }
+.lib-more {
+  display: block; width: calc(100% - 8px); margin: 6px 4px 2px; height: 28px; border: 1px dashed var(--border);
+  border-radius: 7px; background: transparent; color: var(--muted); font: inherit; font-size: 11.5px; cursor: pointer;
+}
+.lib-more:hover { color: var(--accent); border-color: var(--accent); background: var(--accent-soft); }
+.lib-filter-info { padding: 2px 6px 6px; font-size: 11px; color: var(--muted); }
 .folder-item {
   display: flex; align-items: center; gap: 4px; padding: 5px 6px 5px 6px;
   padding-left: calc(6px + var(--depth, 0) * 14px);
