@@ -22,11 +22,9 @@
       </div>
       <div class="actions">
         <span id="saveStatus" class="save-status"></span>
-        <button id="btnDock" class="btn" title="打开 / 收起右侧参考板（可上下叠放多个完整功能的 Neuron 窗格：资料或网络图）">参考板</button>
-        <button id="btnRefWin" class="btn" title="在新窗口打开一份完整工作窗口（可编辑，与主窗口同步；可多开、拖到任意屏幕）">参考窗</button>
+        <button id="btnRefWin" class="btn" title="在新窗口打开一份完整工作窗口（可编辑，与主窗口同步；可多开、拖到任意屏幕）；按住 Shift 点击链接也会新开参考窗">参考窗</button>
         <button id="btnGraphWin" class="btn" title="打开 Neuron 知识网络图（全部节点 + 知识链接，独立窗口可多开、可拖到任意屏幕）">网络图</button>
-        <button id="btnEmbedSide" class="btn hidden" title="展开 / 收起 Neuron 库（左栏）">☰ 库</button>
-        <button id="btnEmbedInsp" class="btn hidden" title="打开 / 收起节点面板（备注 / 链接 / 图片视频文档）">节点</button>
+        <button id="btnEmbedSide" class="btn hidden" title="展开 Neuron 库（左栏）">☰ 库</button>
         <button id="btnNew" class="btn">新建</button>
         <label class="btn" for="fileImport" title="导入 .xmind 文件（每张画布变成一张脑图）">导入</label>
         <input id="fileImport" type="file" accept=".xmind" hidden>
@@ -34,8 +32,6 @@
         <label class="btn" for="backupImport" title="从备份文件恢复全部脑图和附件">恢复</label>
         <input id="backupImport" type="file" accept=".mlpack,.zip,application/zip" hidden>
         <button id="btnRefLinkHost" class="btn hidden" title="把当前查看的节点链接到打开它的窗口里选中的节点">🔗 链到宿主窗</button>
-        <button id="btnRefPop" class="btn hidden" title="把这个参考窗格弹成独立窗口">⤢</button>
-        <button id="btnRefClose" class="btn hidden" title="关闭这个参考窗格">×</button>
       </div>
     </header>
 
@@ -59,21 +55,6 @@
           <div class="empty-sub">左侧选一份 Neuron，或点右上角「新建 / 导入 XMind」</div>
         </div>
       </main>
-
-      <!-- 右侧参考板：竖排多个参考窗格（iframe，同源独立实例） -->
-      <section id="refDock" class="hidden" aria-label="参考板">
-        <div id="refDockResizer" class="dock-resizer" title="先点「解锁调宽」才能拖动这里调整参考板宽度"></div>
-        <div class="dock-head">
-          <span>参考板</span>
-          <span class="dock-tools">
-            <button id="btnDockLock" class="dock-btn" type="button" title="默认锁定宽度，防止想移过去看资料时误拖边框；点一下解锁后才能左右拖动调宽">🔒 调宽</button>
-            <button id="btnRefAddPane" class="dock-btn" type="button" title="再叠一个完整功能的 Neuron 窗格（上下排列，可编辑、可搜索全部 Neuron）">＋ 参考</button>
-            <button id="btnRefAddGraph" class="dock-btn" type="button" title="加一个 Neuron 网络图窗格（上下排列，看全部节点与链接）">＋ 网络</button>
-            <button id="btnRefDockClose" class="dock-btn" type="button" title="收起参考板（不需要参考屏就关掉）">收起</button>
-          </span>
-        </div>
-        <div id="refPanes" class="ref-panes"></div>
-      </section>
 
       <aside id="inspector">
         <div class="side-head"><span>节点</span></div>

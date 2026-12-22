@@ -12,9 +12,8 @@ import {
 } from '/static/rich-runs.js';
 
 const PAGE_PARAMS = new URLSearchParams(location.search);
-// 所有窗口都是完整功能的工作窗口（可编辑、可连主窗）；ref 只标记「从链接/参考窗打开」，embed 表示嵌在参考板窗格里
-const IS_EMBED = PAGE_PARAMS.has('embed');
-const IS_REF = PAGE_PARAMS.has('ref') || IS_EMBED;
+// 所有窗口（主窗口 / 参考窗）都是完整功能的工作窗口（可编辑、可连主窗）；ref 只标记「从链接 / 参考窗打开」
+const IS_REF = PAGE_PARAMS.has('ref');
 // 每个窗口一个客户端标识：保存时随请求带给服务端，用于多窗口实时同步时跳过自己
 const CLIENT_ID = (typeof crypto !== 'undefined' && crypto.randomUUID)
   ? crypto.randomUUID()
@@ -23,24 +22,13 @@ const CLIENT_ID = (typeof crypto !== 'undefined' && crypto.randomUUID)
 const $ = (id) => document.getElementById(id);
 const els = {
   brand: $('brand'),
-  btnDock: $('btnDock'),
   btnRefWin: $('btnRefWin'),
   btnGraphWin: $('btnGraphWin'),
-  btnRefAddGraph: $('btnRefAddGraph'),
-  btnDockLock: $('btnDockLock'),
   btnRefLinkHost: $('btnRefLinkHost'),
-  btnRefPop: $('btnRefPop'),
-  btnRefClose: $('btnRefClose'),
   btnEmbedSide: $('btnEmbedSide'),
-  btnEmbedInsp: $('btnEmbedInsp'),
   sidebar: $('sidebar'),
   sidebarResizer: $('sidebarResizer'),
   btnSideToggle: $('btnSideToggle'),
-  refDock: $('refDock'),
-  refDockResizer: $('refDockResizer'),
-  refPanes: $('refPanes'),
-  btnRefAddPane: $('btnRefAddPane'),
-  btnRefDockClose: $('btnRefDockClose'),
   btnBack: $('btnBack'),
   btnForward: $('btnForward'),
   mapTitle: $('mapTitle'),
@@ -119,8 +107,6 @@ const state = {
   pickerMode: 'node',
   pickerTarget: null,
   inlineDraft: null,
-  dockOpen: false,
-  dockResizeUnlocked: false,
   sideCollapsed: false,
   lastFocus: null, // { nodeId, scale } 用于 F 键在「聚焦选中」与「回到全局」间切换
   pendingExternalMapId: null, // 另一个窗口保存了当前图，等本地空下来再同步
@@ -284,6 +270,82 @@ function destroyMind() {
   mind = null;
 }
 
+// ---------------- 画布视图（缩放 / 平移 / 适配） ----------------
+// MindElixir 自带的 scale() 会把 transform-origin 从「50% 50%」切到「根节点中心」，
+// 大图经过 scaleFit() 后再滚轮放大，整个画布会被甩出屏幕（看起来像不渲染/卡死）。
+// 这里统一用 transform-origin: 0 0，自己接管 scale / scaleFit / toCenter，
+// 其余依赖 move() / scrollIntoView() 的逻辑保持不变。
+const VIEW_ORIGIN = '0 0';
+
+function readCanvasView() {
+  const raw = getMapTransformEl()?.style.transform || '';
+  const t = raw.match(/translate(?:3d)?\(\s*(-?[\d.]+)px,\s*(-?[\d.]+)px/);
+  const s = raw.match(/scale\(\s*([\d.]+)\s*\)/);
+  return {
+    x: t ? Number(t[1]) : 0,
+    y: t ? Number(t[2]) : 0,
+    scale: s ? Number(s[1]) : (mind?.scaleVal || 1),
+  };
+}
+
+function applyCanvasView(x, y, scale) {
+  if (!mind) return;
+  const c = getMapTransformEl();
+  if (!c) return;
+  c.style.transformOrigin = VIEW_ORIGIN;
+  c.style.transform = `translate3d(${x}px, ${y}px, 0) scale(${scale})`;
+  mind.scaleVal = scale;
+}
+
+function zoomCanvasTo(next, pivot) {
+  if (!mind?.container) return false;
+  const cur = mind.scaleVal || 1;
+  const min = Number(mind.scaleMin) || 0.2;
+  const max = Number(mind.scaleMax) || 2.4;
+  const target = Math.min(max, Math.max(min, Number(next)));
+  if (!Number.isFinite(target) || Math.abs(target - cur) < 1e-6) return false;
+  const rect = mind.container.getBoundingClientRect();
+  const { x, y } = readCanvasView();
+  const px = Number.isFinite(pivot?.x) ? pivot.x - rect.left : rect.width / 2;
+  const py = Number.isFinite(pivot?.y) ? pivot.y - rect.top : rect.height / 2;
+  const wx = (px - x) / cur;
+  const wy = (py - y) / cur;
+  applyCanvasView(px - wx * target, py - wy * target, target);
+  try { mind.bus.fire('scale', target); } catch { /* ignore */ }
+  return true;
+}
+
+function fitCanvasView() {
+  if (!mind?.container || !mind.nodes?.isConnected) return;
+  const cw = mind.container.clientWidth || 1;
+  const ch = mind.container.clientHeight || 1;
+  const nw = mind.nodes.offsetWidth || 1;
+  const nh = mind.nodes.offsetHeight || 1;
+  const scale = Math.min(1, cw / nw, ch / nh);
+  applyCanvasView((cw - nw * scale) / 2, (ch - nh * scale) / 2, scale);
+  try { mind.bus.fire('scale', scale); } catch { /* ignore */ }
+}
+
+// 底部工具条的「回到中心」：把根节点移到视野中心（保留当前缩放）
+function centerCanvasView() {
+  if (!mind?.container || !mind.map) return;
+  const root = mind.map.querySelector('.me-root');
+  if (!root) return fitCanvasView();
+  const cr = mind.container.getBoundingClientRect();
+  const rr = root.getBoundingClientRect();
+  const { x, y } = readCanvasView();
+  const dx = cr.left + cr.width / 2 - (rr.left + rr.width / 2);
+  const dy = cr.top + cr.height / 2 - (rr.top + rr.height / 2);
+  applyCanvasView(x + dx, y + dy, mind.scaleVal || 1);
+}
+
+function installCanvasView() {
+  if (!mind) return;
+  mind.scale = (next, pivot) => zoomCanvasTo(next, pivot);
+  mind.scaleFit = () => fitCanvasView();
+  mind.toCenter = () => centerCanvasView();
+}
+
 async function mountMind(data) {
   destroyMind();
   els.map.innerHTML = '';
@@ -313,6 +375,7 @@ async function mountMind(data) {
     scaleMax: 2.4,
     overflowHidden: false,
   });
+  installCanvasView();
   mind.bus.addListener('operation', (op) => {
     // 正在编辑节点文字时，先别用富文本渲染覆盖编辑器
     if (op?.name === 'beginEdit' && op.target?.id) state.editingNodeId = op.target.id;
@@ -486,7 +549,6 @@ async function openMap(mapId, { nodeId = null, pushHistory = true, focus = false
     state.selectedNodeId = null;
     els.mapTitle.textContent = rec.title;
     els.emptyState.classList.add('hidden');
-    if (IS_EMBED) document.body.classList.remove('side-open', 'insp-open');
     renderMapList();
 
     const data = structuredClone(rec.data);
@@ -595,11 +657,11 @@ function computeFocusScale(el) {
   const r = el.getBoundingClientRect();
   const naturalW = Math.max(90, r.width / cur);
   const naturalH = Math.max(36, r.height / cur);
-  const padX = IS_EMBED ? 36 : 110;
-  const padY = IS_EMBED ? 36 : 110;
+  const padX = 110;
+  const padY = 110;
   const fit = Math.min((box.width - padX) / naturalW, (box.height - padY) / naturalH);
   const lo = IS_REF ? 0.95 : 0.85;
-  const hi = IS_EMBED ? 1.6 : 1.5;
+  const hi = 1.5;
   return Math.min(hi, Math.max(lo, fit));
 }
 
@@ -1802,93 +1864,38 @@ async function importBackupFile(file) {
   }
 }
 
-// ---------------- 参考窗口 / 参考板（查资料不打断主窗口） ----------------
-function buildRefUrl(target, embed = false) {
+// ---------------- 参考窗口（在新窗口打开完整 Neuron，不打断主窗口） ----------------
+function buildRefUrl(target) {
   const p = new URLSearchParams({ ref: '1' });
-  if (embed) p.set('embed', '1');
   if (target?.mapId) p.set('mapId', target.mapId);
   if (target?.nodeId) p.set('nodeId', target.nodeId);
   return '/?' + p.toString();
 }
 
-function buildGraphUrl(focusKey = null, embed = false) {
+function buildGraphUrl(focusKey = null) {
   const p = new URLSearchParams();
-  if (embed) p.set('embed', '1');
   if (focusKey) p.set('focus', focusKey);
   const q = p.toString();
   return '/graph' + (q ? '?' + q : '');
 }
 
-function isDockOpen() {
-  return Boolean(state.dockOpen && els.refDock && !els.refDock.classList.contains('hidden'));
-}
-
-function setDockOpen(open) {
-  state.dockOpen = Boolean(open);
-  if (!els.refDock) return;
-  els.refDock.classList.toggle('hidden', !state.dockOpen);
-  document.getElementById('body').classList.toggle('dock-open', state.dockOpen);
-  if (els.btnDock) els.btnDock.classList.toggle('active', state.dockOpen);
-  if (state.dockOpen && !els.refPanes.children.length) addRefPane(null);
-}
-
-function addDockPane(url, title) {
-  const pane = make('div', 'ref-pane');
-  const frame = document.createElement('iframe');
-  frame.className = 'ref-frame';
-  frame.title = title;
-  frame.setAttribute('allow', 'autoplay; fullscreen');
-  frame.src = url;
-  pane.appendChild(frame);
-  els.refPanes.appendChild(pane);
-  return frame;
-}
-
-function addRefPane(target) {
-  return addDockPane(buildRefUrl(target, true), '参考资料');
-}
-
-function addGraphPane() {
-  return addDockPane(buildGraphUrl(null, true), 'Neuron 网络');
-}
-
 // 打开独立的 Neuron 网络图窗口（每点一次开一个独立窗口，可拖到副屏自由摆放）
 function openGraphWindow() {
-  const url = buildGraphUrl(null, false);
+  const url = buildGraphUrl(null);
   let win = null;
   try {
     win = window.open(url, '_blank', 'width=1280,height=860,menubar=no,toolbar=no,location=no,status=no,resizable=yes,scrollbars=yes');
   } catch { /* ignore */ }
   if (!win) {
-    toast('新窗口被浏览器拦截了：请允许本站弹出窗口，或用参考板里的「＋ 网络」');
+    toast('新窗口被浏览器拦截了：请允许本站弹出窗口');
     return null;
   }
   try { win.focus(); } catch { /* ignore */ }
   return win;
 }
 
-function loadRefPane(index, target) {
-  const pane = els.refPanes.querySelectorAll('.ref-pane')[index];
-  const frame = pane?.querySelector('iframe');
-  if (!frame) {
-    addRefPane(target);
-    return;
-  }
-  frame.src = buildRefUrl(target, true);
-}
-
-function openRefTarget(mapId, nodeId) {
-  const target = { mapId, nodeId };
-  if (isDockOpen()) {
-    loadRefPane(0, target);
-    toast('已在参考板打开，当前脑图不被打断');
-    return;
-  }
-  openRefWindow(target);
-}
-
 function openRefWindow(target) {
-  const url = buildRefUrl(target, false);
+  const url = buildRefUrl(target);
   let win = null;
   try {
     win = window.open(
@@ -1898,7 +1905,7 @@ function openRefWindow(target) {
     );
   } catch { /* ignore */ }
   if (!win) {
-    toast('新窗口被浏览器拦截了：请允许本站弹出窗口，或用顶部「参考板」');
+    toast('新窗口被浏览器拦截了：请允许本站弹出窗口');
     return null;
   }
   try { win.focus(); } catch { /* ignore */ }
@@ -1930,12 +1937,11 @@ const SIDEBAR_COLLAPSE_KEY = 'mindlink.sidebarCollapsed';
 
 function applySidebarCollapsed(collapsed, { persist = true } = {}) {
   state.sideCollapsed = Boolean(collapsed);
-  document.body.classList.toggle('side-collapsed', state.sideCollapsed && !IS_EMBED);
+  document.body.classList.toggle('side-collapsed', state.sideCollapsed);
   if (els.btnEmbedSide) {
-    const showBtn = IS_EMBED || state.sideCollapsed;
-    els.btnEmbedSide.classList.toggle('hidden', !showBtn);
+    els.btnEmbedSide.classList.toggle('hidden', !state.sideCollapsed);
     els.btnEmbedSide.textContent = '☰ 库';
-    els.btnEmbedSide.title = IS_EMBED ? '打开 / 收起 Neuron 库（左栏）' : '展开 Neuron 库（左栏）';
+    els.btnEmbedSide.title = '展开 Neuron 库（左栏）';
   }
   if (els.btnSideToggle) els.btnSideToggle.textContent = state.sideCollapsed ? '»' : '«';
   if (persist) {
@@ -1944,7 +1950,6 @@ function applySidebarCollapsed(collapsed, { persist = true } = {}) {
 }
 
 function initSidebarWidth() {
-  if (IS_EMBED) return;
   try {
     const saved = Number(localStorage.getItem(SIDEBAR_W_KEY));
     if (saved >= 160 && saved <= 460) {
@@ -1955,24 +1960,11 @@ function initSidebarWidth() {
 }
 
 function initRefModeUI() {
-  if (IS_EMBED) {
-    document.body.classList.add('ref-embed');
-    document.body.classList.remove('side-collapsed');
-    els.searchInput.placeholder = '搜索全部 Neuron…';
-    document.title = 'Neuron 窗格 · MindLink';
-    els.btnRefPop.classList.remove('hidden');
-    els.btnRefClose.classList.remove('hidden');
-    els.btnEmbedSide?.classList.remove('hidden');
-    els.btnEmbedInsp?.classList.remove('hidden');
-    // 嵌入窗格里不需要再嵌套一层参考板
-    els.btnDock?.classList.add('hidden');
-  } else {
-    let collapsed = false;
-    try { collapsed = localStorage.getItem(SIDEBAR_COLLAPSE_KEY) === '1'; } catch { /* ignore */ }
-    applySidebarCollapsed(collapsed, { persist: false });
-    initSidebarWidth();
-  }
-  // 任何从其它窗口 / 窗格打开的窗口都可以「链到打开它的窗口」
+  let collapsed = false;
+  try { collapsed = localStorage.getItem(SIDEBAR_COLLAPSE_KEY) === '1'; } catch { /* ignore */ }
+  applySidebarCollapsed(collapsed, { persist: false });
+  initSidebarWidth();
+  // 从其它窗口打开的参考窗可以把当前节点「链到宿主窗」
   if (getHostWindow()) els.btnRefLinkHost.classList.remove('hidden');
 }
 
@@ -2010,74 +2002,14 @@ function setupHostBridge() {
   };
 }
 
-function setupDockEvents() {
-  if (IS_EMBED) return; // 嵌入窗格本身不再嵌套参考板
-  els.btnDock.addEventListener('click', () => setDockOpen(!state.dockOpen));
-  els.btnRefDockClose.addEventListener('click', () => setDockOpen(false));
-  els.btnRefAddPane.addEventListener('click', () => {
-    if (!state.dockOpen) setDockOpen(true);
-    else addRefPane(null);
-  });
-  els.btnRefAddGraph.addEventListener('click', () => {
-    if (!state.dockOpen) setDockOpen(true);
-    else addGraphPane();
-  });
+function setupRefWindowEvents() {
   els.btnRefWin.addEventListener('click', () => openRefWindow(null));
   els.btnGraphWin.addEventListener('click', () => openGraphWindow());
-  // 调宽默认锁定（鼠标移过去看资料不会误拖），点「🔒 调宽」解锁后才能拖左边框
-  function updateDockLockUI() {
-    const unlocked = state.dockResizeUnlocked;
-    els.refDockResizer.classList.toggle('unlocked', unlocked);
-    els.btnDockLock.classList.toggle('active', unlocked);
-    els.btnDockLock.classList.toggle('locked', !unlocked);
-    els.btnDockLock.textContent = unlocked ? '🔓 已解锁' : '🔒 调宽';
-    els.btnDockLock.title = unlocked
-      ? '已解锁：可拖动参考板左边框调宽；再点一下重新锁定'
-      : '默认锁定宽度，防止想移过去看资料时误拖边框；点一下解锁后才能左右拖动调宽';
-    els.refDockResizer.title = unlocked ? '拖动调整参考板宽度（已解锁）' : '先点「🔒 调宽」解锁，才能拖动调整宽度';
-  }
-  updateDockLockUI();
-  els.btnDockLock.addEventListener('click', () => {
-    state.dockResizeUnlocked = !state.dockResizeUnlocked;
-    updateDockLockUI();
-    toast(state.dockResizeUnlocked ? '已解锁宽度：可拖动参考板左边框调宽（再点一次锁定）' : '已锁定宽度：不会再误拖参考板');
-  });
-  els.refDockResizer.addEventListener('pointerdown', (e) => {
-    if (!state.dockResizeUnlocked) return;
-    e.preventDefault();
-    els.refDockResizer.classList.add('dragging');
-    const startX = e.clientX;
-    const startW = els.refDock.getBoundingClientRect().width;
-    const onMove = (ev) => {
-      const next = Math.min(Math.max(startW - (ev.clientX - startX), 280), window.innerWidth * 0.72);
-      els.refDock.style.width = Math.round(next) + 'px';
-    };
-    const onUp = () => {
-      els.refDockResizer.classList.remove('dragging');
-      window.removeEventListener('pointermove', onMove);
-      window.removeEventListener('pointerup', onUp);
-    };
-    window.addEventListener('pointermove', onMove);
-    window.addEventListener('pointerup', onUp);
-  });
-  // 参考窗格请求关闭（iframe 内点 ×）
-  window.addEventListener('message', (e) => {
-    if (e.origin !== location.origin || !e.data || typeof e.data !== 'object') return;
-    if (e.data.type === 'mindlink-ref-close') {
-      const frame = [...els.refPanes.querySelectorAll('iframe')].find((f) => f.contentWindow === e.source);
-      const pane = frame?.closest('.ref-pane');
-      if (pane) pane.remove();
-      if (!els.refPanes.children.length) setDockOpen(false);
-    }
-  });
-}
-
-function setupRefWindowEvents() {
-  // 所有窗口（包括主窗口 / 独立参考窗口 / 嵌入窗格）都能把当前节点链到打开它的宿主窗口
+  // 从其它窗口打开的参考窗可以把当前节点链到宿主窗口里选中的节点
   els.btnRefLinkHost?.addEventListener('click', async () => {
     const host = getHostWindow();
     if (!host) {
-      toast('没有找到主窗口：请从主窗口的「参考板 / 参考窗」打开');
+      toast('没有找到主窗口：请从主窗口的「参考窗」打开');
       return;
     }
     if (!state.currentMapId || !state.selectedNodeId) {
@@ -2094,54 +2026,13 @@ function setupRefWindowEvents() {
       toast('链接失败：' + err.message);
     }
   });
-  els.btnRefClose?.addEventListener('click', () => {
-    if (window.parent !== window) window.parent.postMessage({ type: 'mindlink-ref-close' }, location.origin);
-  });
-  els.btnRefPop?.addEventListener('click', () => {
-    try {
-      const p = new URLSearchParams();
-      if (state.currentMapId) p.set('mapId', state.currentMapId);
-      if (state.selectedNodeId) p.set('nodeId', state.selectedNodeId);
-      const q = p.toString();
-      window.open('/' + (q ? '?' + q : ''), '_blank', 'width=1180,height=880,menubar=no,toolbar=no,location=no,status=no,resizable=yes,scrollbars=yes');
-    } catch { /* ignore */ }
-  });
-  // 嵌入窗格尺寸变化后，把当前选中的节点滚回视野，避免内容“跑出窗格”
-  let refResizeTimer = null;
-  window.addEventListener('resize', () => {
-    if (!IS_EMBED || !mind) return;
-    clearTimeout(refResizeTimer);
-    refResizeTimer = setTimeout(() => {
-      try {
-        const el = state.selectedNodeId ? findNodeElement(state.selectedNodeId) : null;
-        if (el) mind.scrollIntoView(el, true);
-        else if (typeof mind.toCenter === 'function') mind.toCenter();
-      } catch { /* ignore */ }
-    }, 180);
-  });
 }
 
-// 左栏：独立窗口可收起 / 展开 / 拖动调宽（160–460px）；嵌入窗格里 ☰ 库 是浮层抽屉
-function setupEmbedUI() {
-  els.btnEmbedSide?.addEventListener('click', () => {
-    if (IS_EMBED) {
-      document.body.classList.toggle('side-open');
-      document.body.classList.remove('insp-open');
-    } else {
-      applySidebarCollapsed(!state.sideCollapsed);
-    }
-  });
-  els.btnEmbedInsp?.addEventListener('click', () => {
-    if (!IS_EMBED) return;
-    document.body.classList.toggle('insp-open');
-    document.body.classList.remove('side-open');
-  });
-  els.btnSideToggle?.addEventListener('click', () => {
-    if (IS_EMBED) document.body.classList.remove('side-open');
-    else applySidebarCollapsed(true);
-  });
+// 左栏：可收起 / 展开 / 拖动调宽（160–460px），双击恢复默认
+function setupSidebarUI() {
+  els.btnEmbedSide?.addEventListener('click', () => applySidebarCollapsed(!state.sideCollapsed));
+  els.btnSideToggle?.addEventListener('click', () => applySidebarCollapsed(true));
   els.sidebarResizer?.addEventListener('pointerdown', (e) => {
-    if (IS_EMBED) return;
     e.preventDefault();
     const startX = e.clientX;
     const startW = els.sidebar.getBoundingClientRect().width;
@@ -2365,11 +2256,6 @@ function bindEvents() {
     if (!e.target.closest('#richMenu')) closeRichMenu();
   });
 
-  // 嵌入窗格：点画布时收起左侧 Neuron 抽屉（节点面板留给「节点」按钮 / 选完手动关）
-  els.map.addEventListener('pointerdown', () => {
-    if (IS_EMBED && document.body.classList.contains('side-open')) document.body.classList.remove('side-open');
-  });
-
   // ---------- 节点内文字：选中、双击编辑、局部格式右键菜单、行内链接 ----------
   els.map.addEventListener('pointerdown', (e) => {
     const tpc = e.target.closest?.('.me-tpc');
@@ -2580,6 +2466,7 @@ async function reloadCurrentMapFromServer(mapId, { preserveView = true, reason =
     if (preserveView && oldTransform && mapEl) {
       const m = /scale\(([\d.]+)\)/.exec(oldTransform);
       if (m && mind) mind.scaleVal = Number(m[1]);
+      mapEl.style.transformOrigin = VIEW_ORIGIN;
       mapEl.style.transform = oldTransform;
     }
     await nextFrame();
@@ -2679,9 +2566,8 @@ async function boot() {
   initRefModeUI();
   bindEvents();
   setupHostBridge();
-  setupDockEvents();
   setupRefWindowEvents();
-  setupEmbedUI();
+  setupSidebarUI();
   try {
     await loadMaps();
     const paramMapId = PAGE_PARAMS.get('mapId');

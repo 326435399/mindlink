@@ -25,7 +25,6 @@ html, body.graph-body { height: 100%; margin: 0; overflow: hidden; background: #
 .g-check { font-size: 12px; color: var(--muted); display: inline-flex; align-items: center; gap: 4px; white-space: nowrap; cursor: pointer; user-select: none; }
 .g-actions { display: flex; align-items: center; gap: 6px; }
 .g-actions .btn { height: 30px; padding: 0 10px; font-size: 12px; }
-#gClose:hover { color: var(--danger); border-color: var(--danger); background: #fdebec; }
 
 /* ---------- 主体：画布 + 详情 ---------- */
 #gBody { flex: 1; min-height: 0; display: flex; position: relative; }
@@ -104,27 +103,7 @@ html, body.graph-body { height: 100%; margin: 0; overflow: hidden; background: #
 .gd-rel-row .mp { flex: none; font-size: 10px; color: var(--muted); max-width: 76px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .gd-rel-empty { font-size: 11px; color: #9aa2ad; padding: 2px 0; }
 
-/* ---------- 窗格 / 嵌入模式（参考板里的网络窗格） ---------- */
-body.embed #gTop { padding: 6px 8px; gap: 5px 6px; }
-body.embed .g-brand { font-size: 12px; }
-body.embed .g-search { order: 5; flex-basis: 100%; }
-body.embed #gSearch { height: 28px; font-size: 11px; }
-body.embed .g-check { font-size: 11px; }
-body.embed .g-actions { margin-left: auto; }
-body.embed .g-actions .btn { height: 26px; padding: 0 7px; font-size: 10.5px; }
-body.embed #gSide {
-  position: absolute; z-index: 7; top: 8px; right: 8px; bottom: 8px; width: min(268px, 82%);
-  border: 1px solid var(--border); border-radius: 10px; box-shadow: 0 14px 40px rgba(15, 25, 45, .22);
-  display: none; padding: 10px 10px 16px;
-}
-body.embed #graphApp.has-sel #gSide { display: block; }
-body.embed #gSideToggle { display: inline-flex; }
-body.embed #graphApp.has-sel #gSideToggle { display: none; }
-body.embed .g-legend { left: 6px; bottom: 26px; gap: 4px; }
-body.embed .gl-item { height: 21px; padding: 0 6px; font-size: 10px; max-width: 150px; }
-body.embed .g-stats { left: 8px; bottom: 6px; font-size: 10px; }
-
-/* 窄屏（独立窗口被拖窄）也让详情浮在画布上，不压死画布 */
+/* ---------- 窄屏（独立窗口被拖窄）：详情浮在画布上，不压死画布 ---------- */
 body.narrow #gSide {
   position: absolute; z-index: 7; top: 8px; right: 8px; bottom: 8px; width: min(280px, 84%);
   border: 1px solid var(--border); border-radius: 10px; box-shadow: 0 14px 40px rgba(15, 25, 45, .22);

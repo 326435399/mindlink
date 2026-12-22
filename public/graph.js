@@ -1,6 +1,5 @@
 // Neuron 网络图：全部 Neuron 的节点 + 层级边 + 知识链接边，铺成一张可缩放、可拖动、可跳转的网络
 const PAGE_PARAMS = new URLSearchParams(location.search);
-const IS_EMBED = PAGE_PARAMS.has('embed');
 const FOCUS_KEY = PAGE_PARAMS.get('focus') || '';
 const COLORS = ['#2f6fed', '#e8813a', '#1f9d63', '#7c4dff', '#d93025', '#0e9aa7', '#b7791f', '#c2185b', '#5b8c5a', '#5f6b7a'];
 
@@ -18,8 +17,6 @@ const els = {
   tree: $('gTree'),
   fit: $('gFit'),
   refresh: $('gRefresh'),
-  pop: $('gPop'),
-  close: $('gClose'),
   stats: $('gStats'),
   toast: $('gToast'),
 };
@@ -79,9 +76,8 @@ function getHost() {
   return null;
 }
 
-function graphUrl(focusKey, embed) {
+function graphUrl(focusKey) {
   const p = new URLSearchParams();
-  if (embed) p.set('embed', '1');
   if (focusKey) p.set('focus', focusKey);
   const q = p.toString();
   return '/graph' + (q ? '?' + q : '');
@@ -273,7 +269,7 @@ function fitSideIfOverlay() {
 }
 
 function isOverlaySide() {
-  return document.body.classList.contains('embed') || document.body.classList.contains('narrow');
+  return document.body.classList.contains('narrow');
 }
 
 function renderDetail() {
@@ -363,7 +359,7 @@ function renderDetail() {
   actions.appendChild(openRef);
   els.detail.appendChild(actions);
   if (!host) {
-    els.detail.appendChild(make('div', 'gd-hint', '当前网络窗没有挂在主窗口上：从主窗口「网络图 / 参考板」打开后，可直接把节点链回主窗口。'));
+    els.detail.appendChild(make('div', 'gd-hint', '当前网络图没有挂在主窗口上：从主窗口「网络图」打开后，可直接把节点链回主窗口。'));
   }
 
   els.detail.appendChild(make('div', 'gd-section', `知识连接 ${rel.length ? '（点一下跳过去）' : ''}`));
@@ -899,22 +895,6 @@ function bindEvents() {
     toast('点一个神经元查看详情');
   });
 
-  if (IS_EMBED) {
-    els.pop.classList.remove('hidden');
-    els.close.classList.remove('hidden');
-    els.pop.addEventListener('click', () => {
-      const focus = state.selectedKey || '';
-      try {
-        const win = window.open(graphUrl(focus, false), '_blank', 'width=1180,height=860,menubar=no,toolbar=no,location=no,status=no,resizable=yes,scrollbars=yes');
-        if (!win) toast('新窗口被浏览器拦截了：请允许本站弹出窗口');
-        else try { win.focus(); } catch { /* ignore */ }
-      } catch { toast('新窗口被浏览器拦截了'); }
-    });
-    els.close.addEventListener('click', () => {
-      if (window.parent !== window) window.parent.postMessage({ type: 'mindlink-ref-close' }, location.origin);
-    });
-  }
-
   document.addEventListener('keydown', (e) => {
     if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'k') {
       e.preventDefault();
@@ -965,9 +945,7 @@ function bindEvents() {
 }
 
 function updateNarrow() {
-  document.body.classList.toggle('narrow', !IS_EMBED && window.innerWidth < 760);
-  if (IS_EMBED) document.body.classList.add('embed');
-  else document.body.classList.remove('embed');
+  document.body.classList.toggle('narrow', window.innerWidth < 760);
 }
 
 // ---------------- 与唯一数据源实时同步：任一窗口改了 Neuron，网络图自动更新（保留现有布局位置） ----------------
@@ -1012,7 +990,6 @@ async function loadGraph({ preserve = false, notify = false, silent = false } = 
 function boot() {
   updateNarrow();
   bindEvents();
-  if (IS_EMBED) els.close.classList.remove('hidden');
   loadGraph();
   setupLiveSync();
   // 供浏览器端测试与调试读取位置
