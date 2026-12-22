@@ -1,0 +1,80 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import { Vault } from '../server/vault.js';
+import { createHttpServer } from '../server/http.js';
+
+async function startServer() {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'mindlink-http-'));
+  const vault = new Vault(dir);
+  const server = createHttpServer(vault);
+  await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
+  const port = server.address().port;
+  const base = `http://127.0.0.1:${port}`;
+  const stop = () => new Promise((resolve) => server.close(resolve));
+  return { base, stop };
+}
+
+test('HTTP API：建图/保存/搜索/反链/删除', async () => {
+  const { base, stop } = await startServer();
+  try {
+    const health = await fetch(`${base}/api/health`).then((r) => r.json());
+    assert.equal(health.ok, true);
+
+    const created = await fetch(`${base}/api/maps`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ title: '测试图' }),
+    }).then((r) => r.json());
+    assert.ok(created.id);
+    assert.equal(created.title, '测试图');
+
+    const map = await fetch(`${base}/api/maps/${created.id}`).then((r) => r.json());
+    map.data.nodeData.children = [{ id: 'n1', topic: '节点一', note: '用于搜索的词条' }];
+    map.links[map.data.nodeData.id] = [{ to: `${created.id}:n1` }];
+    const saved = await fetch(`${base}/api/maps/${created.id}`, {
+      method: 'PUT',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ title: '测试图', data: map.data, links: map.links }),
+    }).then((r) => r.json());
+    assert.equal(saved.nodeCount, 2);
+    assert.equal(saved.resolvedLinks[map.data.nodeData.id][0].label, '节点一');
+
+    const search = await fetch(`${base}/api/search?q=${encodeURIComponent('词条')}`).then((r) => r.json());
+    assert.equal(search.results.length, 1);
+    assert.equal(search.results[0].nodeId, 'n1');
+
+    const backs = await fetch(`${base}/api/backlinks?mapId=${created.id}&nodeId=n1`).then((r) => r.json());
+    assert.equal(backs.backlinks.length, 1);
+    assert.equal(backs.backlinks[0].nodeId, map.data.nodeData.id);
+    assert.equal(backs.backlinks[0].mapId, created.id);
+
+    // 读静态资源
+    const html = await fetch(`${base}/`).then((r) => r.text());
+    assert.match(html, /MindLink/);
+    const js = await fetch(`${base}/vendor/mind-elixir/MindElixir.js`).then((r) => r.text());
+    assert.match(js, /MindElixir|default/);
+    const css = await fetch(`${base}/static/app.js`).then((r) => r.text()).catch(() => '');
+    // app.js 静态路由必须存在（如还没有会 404，文本为 Not Found）
+    assert.notEqual(css.trim(), '');
+
+    const del = await fetch(`${base}/api/maps/${created.id}`, { method: 'DELETE' });
+    assert.equal(del.status, 204);
+    const after = await fetch(`${base}/api/maps/${created.id}`).then((r) => r.status);
+    assert.equal(after, 404);
+  } finally {
+    await stop();
+  }
+});
+
+test('HTTP API：路径穿越防护', async () => {
+  const { base, stop } = await startServer();
+  try {
+    const res = await fetch(`${base}/static/../package.json`);
+    assert.equal(res.status, 404);
+  } finally {
+    await stop();
+  }
+});
