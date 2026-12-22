@@ -107,23 +107,29 @@ body.side-collapsed .sidebar-resizer { display: none; }
 }
 .map-list { flex: 1; overflow-y: auto; padding: 0 8px 12px; }
 .map-item {
-  position: relative; padding: 8px 26px 8px 10px; border-radius: 8px; cursor: pointer;
+  position: relative; padding: 8px 52px 8px 10px; border-radius: 8px; cursor: pointer;
   border: 1px solid transparent; margin-bottom: 2px;
 }
 .map-item:hover { background: var(--bg); }
 .map-item.active { background: var(--accent-soft); border-color: #c9dbfd; }
 .map-item .mi-title { font-weight: 500; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .map-item .mi-meta { font-size: 11px; color: var(--muted); margin-top: 2px; }
-.map-item .mi-del, .map-item .mi-exp {
+.map-item .mi-del, .map-item .mi-exp, .map-item .mi-ren {
   position: absolute; top: 50%; transform: translateY(-50%);
   border: 0; background: transparent; cursor: pointer; color: #b8bec7; font-size: 13px;
   width: 22px; height: 22px; border-radius: 6px; display: none; align-items: center; justify-content: center;
 }
 .map-item .mi-del { right: 4px; font-size: 15px; }
 .map-item .mi-exp { right: 24px; font-size: 12px; }
-.map-item:hover .mi-del, .map-item:hover .mi-exp { display: inline-flex; }
-.map-item .mi-exp:hover { background: var(--accent-soft); color: var(--accent); }
+.map-item .mi-ren { right: 44px; font-size: 12px; }
+.map-item:hover .mi-del, .map-item:hover .mi-exp, .map-item:hover .mi-ren { display: inline-flex; }
+.map-item .mi-exp:hover, .map-item .mi-ren:hover { background: var(--accent-soft); color: var(--accent); }
 .map-item .mi-del:hover { background: #fdebec; color: var(--danger); }
+.map-item .mi-rename-input {
+  width: 100%; height: 24px; padding: 0 6px; border: 1px solid var(--accent); border-radius: 5px;
+  font: inherit; font-weight: 500; color: var(--text); outline: none; background: #fff;
+  box-shadow: 0 0 0 3px var(--accent-soft);
+}
 .map-empty { padding: 16px 10px; color: var(--muted); font-size: 12px; line-height: 1.7; }
 
 #workspace { flex: 1; min-width: 0; position: relative; background: #fbfbfc; }
@@ -301,6 +307,34 @@ body.side-collapsed .sidebar-resizer { display: none; }
   width: auto; height: 22px; border-radius: 6px; background: #f3f5f8; color: #555; font-size: 11px; padding: 0 7px;
 }
 .rich-menu .rm-tip { font-size: 10px; color: #9aa2ad; padding: 4px 10px 2px; border-top: 1px solid var(--border); margin-top: 3px; }
+
+/* ---------- 图片右键菜单 + 节点图片缩放手柄 ---------- */
+.img-menu {
+  position: fixed; z-index: 400; min-width: 190px; padding: 6px; border-radius: 10px;
+  background: #fff; border: 1px solid var(--border); box-shadow: 0 14px 40px rgba(15, 25, 45, .22);
+  display: flex; flex-direction: column; gap: 2px; user-select: none;
+}
+.img-menu .im-item {
+  border: 0; background: transparent; text-align: left; padding: 7px 10px; border-radius: 7px; cursor: pointer;
+  font-size: 13px; color: var(--text); white-space: nowrap; display: block; width: 100%;
+}
+.img-menu .im-item:hover { background: var(--accent-soft); color: var(--accent); }
+.img-menu .im-tip { font-size: 10px; color: #9aa2ad; padding: 4px 8px 2px; border-top: 1px solid var(--border); margin-top: 3px; line-height: 1.5; }
+
+.map-container .me-tpc { position: relative; }
+.map-container .me-tpc.selected > img { outline: 2px solid #2f6fed; outline-offset: 2px; }
+.map-container .me-tpc > .img-resizer {
+  position: absolute; width: 16px; height: 16px; border-radius: 4px; background: #fff; border: 2px solid #2f6fed;
+  box-shadow: 0 1px 4px rgba(15, 25, 45, .28); cursor: nwse-resize; z-index: 30; pointer-events: auto; touch-action: none;
+}
+.map-container .me-tpc > .img-resizer::after {
+  content: ''; position: absolute; right: 2px; bottom: 2px; width: 6px; height: 6px;
+  border-right: 1.5px solid #2f6fed; border-bottom: 1.5px solid #2f6fed;
+}
+.map-container .me-tpc > .img-resizer:hover,
+.map-container .me-tpc > .img-resizer.dragging { background: #2f6fed; }
+.map-container .me-tpc > .img-resizer:hover::after,
+.map-container .me-tpc > .img-resizer.dragging::after { border-color: #fff; }
 
 /* ---------- 图片灯箱 ---------- */
 .lightbox {

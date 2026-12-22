@@ -8,6 +8,7 @@ const els = {
   app: $('graphApp'),
   canvas: $('gCanvas'),
   tip: $('gTip'),
+  linkBar: $('gLinkBar'),
   legend: $('gLegend'),
   empty: $('gEmpty'),
   side: $('gSide'),
@@ -34,6 +35,8 @@ const state = {
   matches: null, // Set | null
   selectedKey: null,
   hoverKey: null,
+  linkFrom: null, // 建链接模式：已选中的源节点 key（再点另一个节点即建立 源 → 目标）
+  linkBusy: false,
   tr: { x: 0, y: 0, k: 1 },
   cssW: 0,
   cssH: 0,
@@ -103,6 +106,120 @@ function openRefForNode(node) {
   }
 }
 
+// 没有宿主窗口（网络图是独立打开的）时：新开一个主视图窗口并直达、聚焦这个节点
+function openMainForNode(node) {
+  const p = new URLSearchParams({ mapId: node.mapId, nodeId: node.nodeId });
+  try {
+    const win = window.open(
+      '/?' + p.toString(),
+      '_blank',
+      'width=1280,height=880,menubar=no,toolbar=no,location=no,status=no,resizable=yes,scrollbars=yes'
+    );
+    if (!win) {
+      toast('新窗口被浏览器拦截了：请允许本站弹出窗口');
+      return null;
+    }
+    try { win.focus(); } catch { /* ignore */ }
+    return win;
+  } catch {
+    toast('新窗口被浏览器拦截了');
+    return null;
+  }
+}
+
+function shortTopic(text, max = 16) {
+  const s = String(text || '（空主题）').replace(/\s+/g, ' ').trim() || '（空主题）';
+  return s.length > max ? s.slice(0, max) + '…' : s;
+}
+
+// ---------------- 网络图建链接：先选源节点，再点目标节点 ----------------
+function renderLinkBar() {
+  const bar = els.linkBar;
+  if (!bar) return;
+  const src = state.linkFrom ? state.byKey.get(state.linkFrom) : null;
+  bar.textContent = '';
+  els.canvas.classList.toggle('linking', Boolean(src));
+  if (!src) {
+    bar.classList.add('hidden');
+    return;
+  }
+  bar.classList.remove('hidden');
+  const label = make('span');
+  label.appendChild(document.createTextNode('🔗 建立链接：从 '));
+  label.appendChild(make('b', '', shortTopic(src.topic, 20)));
+  label.appendChild(document.createTextNode(' → 点击画布上的目标节点'));
+  bar.appendChild(label);
+  const cancel = make('button', 'btn lb-cancel', '取消 (Esc)');
+  cancel.type = 'button';
+  cancel.addEventListener('click', (e) => {
+    e.stopPropagation();
+    cancelLinkMode(true);
+  });
+  bar.appendChild(cancel);
+}
+
+function cancelLinkMode(showToast = false) {
+  if (!state.linkFrom) return;
+  state.linkFrom = null;
+  renderLinkBar();
+  renderDetail();
+  kick(0);
+  if (showToast) toast('已取消建立链接');
+}
+
+function startLinkMode(key) {
+  if (!state.byKey.has(key)) return;
+  if (state.linkFrom === key) {
+    cancelLinkMode(true);
+    return;
+  }
+  state.linkFrom = key;
+  setSelected(key, { keepLink: true });
+  renderLinkBar();
+  kick(0);
+  toast('已进入链接模式：点击另一个节点作为目标（Esc 取消）');
+}
+
+async function createLinkBetween(fromKey, toKey) {
+  if (state.linkBusy) return;
+  const from = state.byKey.get(fromKey);
+  const to = state.byKey.get(toKey);
+  if (!from || !to) {
+    cancelLinkMode();
+    return;
+  }
+  if (fromKey === toKey) {
+    cancelLinkMode(true);
+    return;
+  }
+  state.linkBusy = true;
+  try {
+    const res = await fetch('/api/links', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        from: { mapId: from.mapId, nodeId: from.nodeId },
+        to: { mapId: to.mapId, nodeId: to.nodeId },
+      }),
+    });
+    let data = null;
+    try { data = await res.json(); } catch { /* ignore */ }
+    if (!res.ok) throw new Error(data?.error || `HTTP ${res.status}`);
+    const existed = data?.created === false;
+    state.linkFrom = null;
+    renderLinkBar();
+    renderDetail();
+    const pair = `${shortTopic(from.topic)} → ${shortTopic(to.topic)}`;
+    toast(existed ? `这两个节点之间已经有链接了：${pair}` : `已建立链接：${pair}`);
+    await loadGraph({ preserve: true, silent: true });
+  } catch (err) {
+    toast('建立链接失败：' + (err.message || err));
+  } finally {
+    state.linkBusy = false;
+    renderLinkBar();
+  }
+}
+
 // ---------------- 数据 → 布局模型 ----------------
 function buildModel(data, { preserve = false } = {}) {
   const prev = preserve ? state.byKey : new Map();
@@ -162,12 +279,14 @@ function buildModel(data, { preserve = false } = {}) {
     state.linkAdj.get(e.target).in.add(e.source);
   }
   if (state.selectedKey && !byKey.has(state.selectedKey)) state.selectedKey = null;
+  if (state.linkFrom && !byKey.has(state.linkFrom)) state.linkFrom = null;
   state.hoverKey = null;
   if (prevTr) state.tr = { ...prevTr };
   recomputeMatches();
   renderLegend();
   renderStats();
   renderDetail();
+  renderLinkBar();
   els.empty.classList.toggle('hidden', nodes.length > 0);
 }
 
@@ -243,8 +362,12 @@ function relatedNodes(key) {
   return out;
 }
 
-function setSelected(key, { center = false, zoom = null } = {}) {
+function setSelected(key, { center = false, zoom = null, keepLink = false } = {}) {
   if (key && !state.byKey.has(key)) key = null;
+  if (state.linkFrom && !keepLink && key !== state.linkFrom) {
+    state.linkFrom = null;
+    renderLinkBar();
+  }
   state.selectedKey = key;
   els.app.classList.toggle('has-sel', Boolean(key));
   renderDetail();
@@ -284,6 +407,7 @@ function renderDetail() {
       '拖动圆点：手动摆位置',
       '拖空白 / 滚轮：平移与缩放',
       '单击圆点：在这里看详情与连接',
+      '选中节点后点「链接到另一个节点」，再点目标圆点：直接建立知识链接',
       '按 F：聚焦选中的神经元（再按一次适配全部）',
       '双击圆点：在新参考窗打开这条资料',
       '点左下角图例：显示 / 隐藏某张 Neuron',
@@ -324,20 +448,43 @@ function renderDetail() {
 
   const actions = make('div', 'gd-actions');
   const host = getHost();
-  if (host) {
-    const openMain = make('button', 'btn primary', '在打开本图的窗口定位这个节点');
-    openMain.type = 'button';
-    openMain.addEventListener('click', async () => {
+  const inLinkMode = state.linkFrom === node.id;
+
+  // 主视图显示并聚焦：有宿主窗口（从主窗口「网络图」打开）→ 让主窗口跳转并聚焦；否则新开主视图窗口直达聚焦
+  const openMain = make('button', 'btn primary', host ? '在主视图显示并聚焦' : '在主视图显示（新窗口）');
+  openMain.type = 'button';
+  openMain.title = '主视图跳到这个节点并自动聚焦（等价按一次 F）';
+  openMain.addEventListener('click', async () => {
+    if (host) {
       try {
         const res = await host.openNode({ mapId: node.mapId, nodeId: node.nodeId });
-        if (res && res.ok === false) toast(res.error || '宿主窗口打开失败');
-        else toast('已让宿主窗口跳转过去');
+        if (res && res.ok === false) {
+          toast(res.error || '主视图打开失败');
+          return;
+        }
+        try { host.focus?.(); } catch { /* ignore */ }
+        toast('主视图已跳到并聚焦这个节点');
       } catch (err) {
-        toast('宿主窗口打开失败：' + (err.message || err));
+        toast('主视图打开失败：' + (err.message || err));
       }
-    });
-    actions.appendChild(openMain);
+    } else {
+      const win = openMainForNode(node);
+      if (win) toast('已在新主视图窗口打开并聚焦这个节点');
+    }
+  });
+  actions.appendChild(openMain);
 
+  // 建链接：当前节点作为源（→），再点画布上另一个节点作为目标
+  const buildLink = make('button', 'btn' + (inLinkMode ? ' active' : ''), inLinkMode ? '✕ 取消建立链接' : '🔗 链接到另一个节点…');
+  buildLink.type = 'button';
+  buildLink.title = '以当前节点为源，再点画布上的另一个节点作为目标，直接建立知识链接';
+  buildLink.addEventListener('click', () => {
+    if (state.linkFrom === node.id) cancelLinkMode(true);
+    else startLinkMode(node.id);
+  });
+  actions.appendChild(buildLink);
+
+  if (host) {
     const linkBtn = make('button', 'btn', '🔗 链到宿主窗选中的节点');
     linkBtn.type = 'button';
     linkBtn.addEventListener('click', async () => {
@@ -358,8 +505,10 @@ function renderDetail() {
   openRef.addEventListener('click', () => openRefForNode(node));
   actions.appendChild(openRef);
   els.detail.appendChild(actions);
-  if (!host) {
-    els.detail.appendChild(make('div', 'gd-hint', '当前网络图没有挂在主窗口上：从主窗口「网络图」打开后，可直接把节点链回主窗口。'));
+  if (inLinkMode) {
+    els.detail.appendChild(make('div', 'gd-hint', `链接模式：点击画布上另一个节点，建立「${shortTopic(node.topic, 16)} → 目标」的链接；按 Esc 取消。`));
+  } else if (!host) {
+    els.detail.appendChild(make('div', 'gd-hint', '当前网络图是独立打开的：点「在主视图显示」会新开一个主视图窗口并聚焦这个节点。'));
   }
 
   els.detail.appendChild(make('div', 'gd-section', `知识连接 ${rel.length ? '（点一下跳过去）' : ''}`));
@@ -585,6 +734,21 @@ function draw() {
   const matches = state.matches;
 
   // ---- 边 ----
+  const linkSrcNode = state.linkFrom ? state.byKey.get(state.linkFrom) : null;
+  const linkHoverNode = linkSrcNode && state.hoverKey && state.hoverKey !== state.linkFrom ? state.byKey.get(state.hoverKey) : null;
+  if (linkSrcNode && linkHoverNode && !state.hiddenMaps.has(linkHoverNode.mapId) && !state.hiddenMaps.has(linkSrcNode.mapId)) {
+    const a = worldToScreen(linkSrcNode.x, linkSrcNode.y);
+    const b = worldToScreen(linkHoverNode.x, linkHoverNode.y);
+    ctx.save();
+    ctx.strokeStyle = 'rgba(245, 158, 11, .92)';
+    ctx.lineWidth = 2;
+    ctx.setLineDash([6, 5]);
+    ctx.beginPath();
+    ctx.moveTo(a.x, a.y);
+    ctx.lineTo(b.x, b.y);
+    ctx.stroke();
+    ctx.restore();
+  }
   for (const e of state.edges) {
     if (e.kind === 'tree' && !state.showTree) continue;
     const s = state.byKey.get(e.source);
@@ -651,6 +815,8 @@ function draw() {
         ring = '#f59e0b';
       } else if (!focusKey) alpha = 0.15;
     }
+    if (state.linkFrom && (n.id === state.linkFrom || n.id === state.hoverKey)) alpha = 1;
+    if (state.linkFrom && n.id === state.hoverKey && n.id !== state.linkFrom) ring = '#f59e0b';
     const r = Math.max(2.5, n.r * k);
     ctx.save();
     ctx.globalAlpha = alpha;
@@ -659,6 +825,16 @@ function draw() {
       ctx.arc(p.x, p.y, r + 5, 0, Math.PI * 2);
       ctx.fillStyle = 'rgba(47, 111, 237, .18)';
       ctx.fill();
+    }
+    if (n.id === state.linkFrom) {
+      // 建链接模式的源节点：虚线圈提示「正在从它出发」
+      ctx.beginPath();
+      ctx.arc(p.x, p.y, r + 8, 0, Math.PI * 2);
+      ctx.strokeStyle = 'rgba(245, 158, 11, .95)';
+      ctx.lineWidth = 2.2;
+      ctx.setLineDash([4, 3]);
+      ctx.stroke();
+      ctx.setLineDash([]);
     }
     // 神经元：实心圆 + 白边 + 内核亮点
     ctx.beginPath();
@@ -683,7 +859,7 @@ function draw() {
     }
     ctx.restore();
 
-    const wantLabel = n.id === focusKey || n.id === state.selectedKey || matches?.has(n.id) || showAllLabels || (n.degree >= 4 && k >= 0.65);
+    const wantLabel = n.id === focusKey || n.id === state.selectedKey || matches?.has(n.id) || showAllLabels || (n.degree >= 4 && k >= 0.65) || (Boolean(state.linkFrom) && (n.id === state.linkFrom || n.id === state.hoverKey));
     if (wantLabel && k >= 0.42) {
       const label = n.topic.length > 14 ? n.topic.slice(0, 13) + '…' : n.topic;
       const fontSize = clamp(11.5 * Math.sqrt(k), 9, 14);
@@ -799,7 +975,12 @@ function onPointerUp() {
   if (!drag) return;
   if (drag.kind === 'node') {
     if (!drag.moved) {
-      setSelected(drag.key);
+      if (state.linkFrom) {
+        if (drag.key === state.linkFrom) cancelLinkMode(true);
+        else createLinkBetween(state.linkFrom, drag.key);
+      } else {
+        setSelected(drag.key);
+      }
     } else {
       const n = state.byKey.get(drag.key);
       if (n) { n.vx = 0; n.vy = 0; }
@@ -835,7 +1016,15 @@ function onWheel(e) {
 function showTip(node, sx, sy) {
   els.tip.innerHTML = '';
   els.tip.appendChild(document.createTextNode(node.topic.length > 42 ? node.topic.slice(0, 41) + '…' : node.topic));
-  const small = make('small', '', `${node.mapTitle} · ${relatedNodes(node.id).length} 条知识链接`);
+  let hint = `${node.mapTitle} · ${relatedNodes(node.id).length} 条知识链接`;
+  if (state.linkFrom) {
+    if (state.linkFrom === node.id) hint = '链接源：点击另一个节点作为目标（Esc 取消）';
+    else {
+      const src = state.byKey.get(state.linkFrom);
+      hint = `点击建立链接：${shortTopic(src?.topic, 12)} → ${shortTopic(node.topic, 12)}`;
+    }
+  }
+  const small = make('small', '', hint);
   els.tip.appendChild(small);
   els.tip.classList.remove('hidden');
   const tipW = els.tip.offsetWidth;
@@ -916,6 +1105,12 @@ function bindEvents() {
       return;
     }
     if (e.key === 'Escape') {
+      const ae = document.activeElement;
+      if (ae && (ae.tagName === 'INPUT' || ae.tagName === 'TEXTAREA')) return;
+      if (state.linkFrom) {
+        cancelLinkMode(true);
+        return;
+      }
       if (state.selectedKey) setSelected(null);
       else hideTip();
     }

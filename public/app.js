@@ -72,12 +72,15 @@ const els = {
   rmLink: $('rmLink'),
   rmUnlink: $('rmUnlink'),
   rmClear: $('rmClear'),
-  // 灯箱 / 查看器 / 外链弹窗
+  // 灯箱 / 查看器 / 外链弹窗 / 图片右键菜单
   lightbox: $('lightbox'),
   lbClose: $('lbClose'),
   lbStage: $('lbStage'),
   lbImg: $('lbImg'),
   lbCaption: $('lbCaption'),
+  imgMenu: $('imgMenu'),
+  imView: $('imView'),
+  imCopy: $('imCopy'),
   mediaModal: $('mediaModal'),
   mediaModalTitle: $('mediaModalTitle'),
   mediaModalBody: $('mediaModalBody'),
@@ -107,6 +110,7 @@ const state = {
   pickerMode: 'node',
   pickerTarget: null,
   inlineDraft: null,
+  imgMenuCtx: null,
   sideCollapsed: false,
   lastFocus: null, // { nodeId, scale } 用于 F 键在「聚焦选中」与「回到全局」间切换
   pendingExternalMapId: null, // 另一个窗口保存了当前图，等本地空下来再同步
@@ -178,6 +182,14 @@ function renderMapList() {
     item.title = '打开这张脑图';
     item.appendChild(make('div', 'mi-title', meta.title));
     item.appendChild(make('div', 'mi-meta', `${meta.nodeCount} 个神经元`));
+    const ren = make('button', 'mi-ren', '✎');
+    ren.title = '重命名（改完按 Enter 保存，Esc 取消）';
+    ren.type = 'button';
+    ren.addEventListener('click', (e) => {
+      e.stopPropagation();
+      startRenameMap(meta, item);
+    });
+    item.appendChild(ren);
     const exp = make('button', 'mi-exp', '⬇');
     exp.title = '导出这张脑图（含图片 / 视频 / 文档附件）';
     exp.type = 'button';
@@ -197,6 +209,68 @@ function renderMapList() {
     item.addEventListener('click', () => openMap(meta.id, { pushHistory: true }));
     els.mapList.appendChild(item);
   }
+}
+
+// 库内重命名：悬停条目点 ✎ → 原地输入，Enter / 失焦保存，Esc 取消
+function startRenameMap(meta, item) {
+  if (!item || item.querySelector('.mi-rename-input')) return;
+  const titleEl = item.querySelector('.mi-title');
+  if (!titleEl) return;
+  const input = make('input', 'mi-rename-input');
+  input.type = 'text';
+  input.value = meta.title;
+  input.maxLength = 80;
+  input.title = 'Enter 保存 · Esc 取消';
+  item.classList.add('renaming');
+  titleEl.replaceWith(input);
+  input.focus();
+  input.select();
+  for (const ev of ['click', 'dblclick', 'pointerdown']) input.addEventListener(ev, (e) => e.stopPropagation());
+  let done = false;
+  const restore = () => {
+    item.classList.remove('renaming');
+    if (input.isConnected) input.replaceWith(titleEl);
+  };
+  const finish = async (save) => {
+    if (done) return;
+    done = true;
+    const next = input.value.trim();
+    if (!save || !next || next === meta.title) {
+      restore();
+      return;
+    }
+    input.disabled = true;
+    try {
+      // 先落盘当前窗口未保存的修改，避免它随后保存时用旧标题把新名字盖回去
+      await flushSave();
+      const saved = await api(`/api/maps/${meta.id}`, jsonOptions('PUT', { title: next }));
+      state.maps = state.maps.map((m) => (m.id === meta.id ? { ...m, title: saved.title } : m));
+      if (state.currentMapId === meta.id) {
+        state.title = saved.title;
+        els.mapTitle.textContent = saved.title;
+      }
+      renderMapList();
+      toast(`已重命名为「${saved.title}」`);
+    } catch (err) {
+      done = false;
+      if (input.isConnected) {
+        input.disabled = false;
+        input.focus();
+      }
+      toast('重命名失败：' + err.message);
+    }
+  };
+  input.addEventListener('keydown', (e) => {
+    e.stopPropagation();
+    if (e.key === 'Enter') {
+      e.preventDefault();
+      finish(true);
+    } else if (e.key === 'Escape') {
+      e.preventDefault();
+      finish(false);
+    }
+  });
+  input.addEventListener('blur', () => finish(true));
 }
 
 async function deleteMap(meta) {
@@ -346,6 +420,19 @@ function installCanvasView() {
   mind.toCenter = () => centerCanvasView();
 }
 
+// MindElixir 原生右键菜单（容器内 .context-menu）；自定义菜单项执行后需手动收起，Esc 也能关
+function getMindMenuEl() {
+  return els.map?.querySelector('.context-menu') || null;
+}
+function isMindMenuOpen() {
+  const m = getMindMenuEl();
+  return Boolean(m && !m.hidden);
+}
+function closeMindMenu() {
+  const m = getMindMenuEl();
+  if (m) m.hidden = true;
+}
+
 async function mountMind(data) {
   destroyMind();
   els.map.innerHTML = '';
@@ -354,10 +441,10 @@ async function mountMind(data) {
     // 去掉用不上的「连接 / 双向连接」，追加四个折叠 / 展开命令
     link: false,
     extend: [
-      { name: '折叠细分主题', key: 'Ctrl + /', onclick: () => collapseSubtree() },
-      { name: '展开细分主题', key: 'Ctrl + Shift + /', onclick: () => expandSubtree() },
-      { name: '折叠所有次级分支', key: 'Alt + Ctrl + /', onclick: () => collapseAllSecondary() },
-      { name: '展开所有次级分支', key: 'Alt + Ctrl + Shift + /', onclick: () => expandAllSecondary() },
+      { name: '折叠细分主题', key: 'Ctrl + /', onclick: () => { collapseSubtree(); closeMindMenu(); } },
+      { name: '展开细分主题', key: 'Ctrl + Shift + /', onclick: () => { expandSubtree(); closeMindMenu(); } },
+      { name: '折叠所有次级分支', key: 'Alt + Ctrl + /', onclick: () => { collapseAllSecondary(); closeMindMenu(); } },
+      { name: '展开所有次级分支', key: 'Alt + Ctrl + Shift + /', onclick: () => { expandAllSecondary(); closeMindMenu(); } },
     ],
   };
   const initData = structuredClone(data);
@@ -395,6 +482,7 @@ async function mountMind(data) {
       renderInspector();
     }
     scheduleApply();
+    syncImageResizer();
   });
   const err = await mind.init(structuredClone(initData));
   if (err) throw err;
@@ -603,7 +691,7 @@ async function goHistory(delta) {
   state.histIndex = target;
   const entry = state.history[target];
   updateNavButtons();
-  await openMap(entry.mapId, { nodeId: entry.nodeId, pushHistory: false });
+  await openMap(entry.mapId, { nodeId: entry.nodeId, pushHistory: false, focus: Boolean(entry.nodeId) });
   updateNavButtons();
 }
 
@@ -619,11 +707,12 @@ function rememberHistoryNode(nodeId) {
   if (entry && entry.mapId === state.currentMapId && nodeId) entry.nodeId = nodeId;
 }
 
+// 链接跳转：无论同图还是跨图，都自动聚焦目标节点（居中 + 放大，等价按一次 F）
 async function jumpTo(mapId, nodeId) {
   if (!mapId || !nodeId) return false;
   syncHistoryCurrent();
   if (mapId !== state.currentMapId) {
-    await openMap(mapId, { nodeId, pushHistory: true });
+    await openMap(mapId, { nodeId, pushHistory: true, focus: true });
     return true;
   }
   // 同一张图：目标可能在折叠的分支里，先展开再定位
@@ -640,8 +729,7 @@ async function jumpTo(mapId, nodeId) {
   }
   state.selectedNodeId = nodeId;
   mind.selectNode(el);
-  if (IS_REF) focusNodeElement(el, { silent: true });
-  else mind.scrollIntoView(el, true);
+  focusNodeElement(el, { silent: true });
   el.classList.add('pulse');
   setTimeout(() => el.classList.remove('pulse'), 1800);
   renderInspector();
@@ -1115,12 +1203,150 @@ function openLightbox(src, { caption } = {}) {
   els.lbStage.scrollTop = 0;
   els.lbStage.scrollLeft = 0;
   closeRichMenu();
+  closeImgMenu();
 }
 
 function closeLightbox() {
   els.lightbox.classList.add('hidden');
   els.lightbox.classList.remove('actual');
   els.lbImg.removeAttribute('src');
+}
+
+// ---------------- 节点图片：左键选中 + 拖拽缩放；右键查看大图 / 复制 ----------------
+const IMG_MIN_W = 48;
+const IMG_MAX_W = 440;
+const IMG_MAX_H = 680;
+
+function openImgMenu(ctx, x, y) {
+  if (!els.imgMenu) return;
+  state.imgMenuCtx = ctx;
+  els.imgMenu.classList.remove('hidden');
+  const rect = els.imgMenu.getBoundingClientRect();
+  const left = Math.max(8, Math.min(x, window.innerWidth - rect.width - 8));
+  const top = Math.max(8, Math.min(y, window.innerHeight - rect.height - 8));
+  els.imgMenu.style.left = left + 'px';
+  els.imgMenu.style.top = top + 'px';
+}
+
+function closeImgMenu() {
+  if (!els.imgMenu) return;
+  els.imgMenu.classList.add('hidden');
+  state.imgMenuCtx = null;
+}
+
+async function copyImageToClipboard(ctx) {
+  if (!ctx?.src) return;
+  if (!navigator.clipboard || typeof navigator.clipboard.write !== 'function' || typeof ClipboardItem === 'undefined') {
+    toast('当前浏览器不支持直接复制图片：可先「查看大图」再右键另存');
+    return;
+  }
+  try {
+    const res = await fetch(ctx.src);
+    if (!res.ok) throw new Error('读取图片失败');
+    const blob = await res.blob();
+    let png = blob;
+    if (blob.type !== 'image/png') {
+      png = await new Promise((resolve, reject) => {
+        const canvas = document.createElement('canvas');
+        const img = new Image();
+        img.onload = () => {
+          try {
+            canvas.width = img.naturalWidth || 1;
+            canvas.height = img.naturalHeight || 1;
+            canvas.getContext('2d').drawImage(img, 0, 0);
+            canvas.toBlob((b) => (b ? resolve(b) : reject(new Error('转换成 PNG 失败'))), 'image/png');
+          } catch (err) { reject(err); }
+        };
+        img.onerror = () => reject(new Error('图片加载失败'));
+        img.src = ctx.src;
+      });
+    }
+    await navigator.clipboard.write([new ClipboardItem({ 'image/png': png })]);
+    toast('已复制图片，可直接粘贴到其它软件');
+  } catch (err) {
+    toast('复制图片失败：' + (err?.message || err));
+  }
+}
+
+function placeImageResizer(tpc, img, handle) {
+  const scale = mind?.scaleVal || 1;
+  const tr = tpc.getBoundingClientRect();
+  const ir = img.getBoundingClientRect();
+  handle.style.left = Math.max(0, (ir.right - tr.left) / scale - 9) + 'px';
+  handle.style.top = Math.max(0, (ir.bottom - tr.top) / scale - 9) + 'px';
+}
+
+// 只有「当前选中的节点」的图片右下角出现缩放手柄；换选 / 取消选中 / 节点重建后自动同步
+function syncImageResizer() {
+  if (!mind || !els.map) return;
+  const selected = els.map.querySelector('.me-tpc.selected');
+  const img = selected?.querySelector(':scope > img') || null;
+  for (const h of els.map.querySelectorAll('.img-resizer')) {
+    if (!img || h.parentElement !== selected) h.remove();
+  }
+  if (!img) return;
+  let handle = selected.querySelector(':scope > .img-resizer');
+  if (!handle) {
+    handle = make('div', 'img-resizer');
+    handle.title = '拖动调整图片大小（等比缩放）';
+    handle.addEventListener('pointerdown', (e) => startImageResize(e, selected, handle));
+    selected.appendChild(handle);
+  }
+  placeImageResizer(selected, img, handle);
+}
+
+function startImageResize(e, tpc, handle) {
+  if (e.button !== 0 || !mind || !tpc.nodeObj?.image) return;
+  const img = tpc.querySelector(':scope > img');
+  if (!img) return;
+  e.preventDefault();
+  e.stopPropagation();
+  const cur = tpc.nodeObj.image;
+  const startW = Math.max(IMG_MIN_W, Number(cur.width) || img.offsetWidth || 240);
+  const startH = Math.max(16, Number(cur.height) || img.offsetHeight || 160);
+  const ratio = img.naturalWidth && img.naturalHeight ? img.naturalWidth / img.naturalHeight : startW / startH;
+  const scale = mind.scaleVal || 1;
+  const startX = e.clientX;
+  let nextW = startW;
+  let nextH = startH;
+  handle.classList.add('dragging');
+  try { handle.setPointerCapture(e.pointerId); } catch { /* ignore */ }
+  const onMove = (ev) => {
+    if (ev.pointerId !== e.pointerId) return;
+    const dx = (ev.clientX - startX) / scale;
+    let w = Math.min(IMG_MAX_W, Math.max(IMG_MIN_W, Math.round(startW + dx)));
+    let h = Math.max(16, Math.round(w / ratio));
+    if (h > IMG_MAX_H) {
+      h = IMG_MAX_H;
+      w = Math.max(IMG_MIN_W, Math.round(h * ratio));
+    }
+    nextW = w;
+    nextH = h;
+    img.style.width = w + 'px';
+    img.style.height = h + 'px';
+    placeImageResizer(tpc, img, handle);
+  };
+  const onUp = (ev) => {
+    if (ev.pointerId !== e.pointerId) return;
+    handle.classList.remove('dragging');
+    handle.removeEventListener('pointermove', onMove);
+    handle.removeEventListener('pointerup', onUp);
+    handle.removeEventListener('pointercancel', onUp);
+    if (nextW === startW && nextH === startH) return;
+    try {
+      const el = findNodeElement(tpc.nodeObj.id) || tpc;
+      if (!el?.nodeObj?.image) return;
+      mind.reshapeNode(el, { image: { ...el.nodeObj.image, width: nextW, height: nextH } });
+      applyNodeEnhancements();
+      renderInspector();
+      toast(`图片已调整为 ${nextW}×${nextH}`);
+    } catch (err) {
+      toast('调整图片大小失败：' + err.message);
+    }
+  };
+  handle.addEventListener('pointermove', onMove);
+  handle.addEventListener('pointerup', onUp);
+  handle.addEventListener('pointercancel', onUp);
 }
 
 // ---------------- 节点 DOM 增强：富文本 + 视频/文档 ----------------
@@ -1260,6 +1486,7 @@ function applyNodeEnhancements() {
       if (textEl && node.id !== state.editingNodeId) renderRichInto(textEl, node);
       renderNodeMedia(el, node);
     }
+    syncImageResizer();
   } finally {
     if (richObserver) richObserver.takeRecords();
     state.applying = false;
@@ -1272,6 +1499,7 @@ function selectTpc(tpc) {
   state.selectedNodeId = tpc.nodeObj.id;
   try { mind.selectNode(tpc); } catch { /* ignore */ }
   renderInspector();
+  syncImageResizer();
 }
 
 // ---------------- 节点内富文本：选区 / 右键菜单 / 局部链接 ----------------
@@ -1996,6 +2224,8 @@ function setupHostBridge() {
     },
     async openNode(target) {
       if (!target?.mapId || !target?.nodeId) return { ok: false, error: '目标节点无效' };
+      // 网络图等其它窗口让主视图「显示」某个节点：跳到它并自动聚焦（jumpTo 内部已等价按 F）
+      try { window.focus(); } catch { /* ignore */ }
       const ok = await jumpTo(target.mapId, target.nodeId);
       return ok === false ? { ok: false, error: '目标节点已不存在（可能已被删除）' } : { ok: true };
     },
@@ -2158,6 +2388,22 @@ function bindEvents() {
   els.mediaModalClose.addEventListener('click', closeMediaModal);
   els.mediaModal.addEventListener('mousedown', (e) => { if (e.target === els.mediaModal) closeMediaModal(); });
 
+  // ---------- 图片右键菜单：查看大图 / 复制图片 ----------
+  els.imgMenu?.addEventListener('mousedown', (e) => {
+    e.preventDefault();
+    e.stopPropagation();
+  });
+  els.imView?.addEventListener('click', () => {
+    const ctx = state.imgMenuCtx;
+    closeImgMenu();
+    if (ctx) openLightbox(ctx.src, { caption: ctx.caption || '' });
+  });
+  els.imCopy?.addEventListener('click', () => {
+    const ctx = state.imgMenuCtx;
+    closeImgMenu();
+    if (ctx) copyImageToClipboard(ctx);
+  });
+
   // ---------- 节点局部文字右键菜单 ----------
   els.richMenu.addEventListener('mousedown', (e) => {
     e.preventDefault(); // 避免点击菜单时把文字选区清掉
@@ -2254,9 +2500,10 @@ function bindEvents() {
   document.addEventListener('mousedown', (e) => {
     if (!e.target.closest('.search-wrap')) hideSearchResults();
     if (!e.target.closest('#richMenu')) closeRichMenu();
+    if (!e.target.closest('#imgMenu')) closeImgMenu();
   });
 
-  // ---------- 节点内文字：选中、双击编辑、局部格式右键菜单、行内链接 ----------
+  // 左键点图片只选中节点（拖右下角手柄可等比缩放）；右键图片弹「查看大图 / 复制图片」
   els.map.addEventListener('pointerdown', (e) => {
     const tpc = e.target.closest?.('.me-tpc');
     if (!tpc) return;
@@ -2264,13 +2511,16 @@ function bindEvents() {
     const inText = text && text.parentElement === tpc;
     const media = e.target.closest?.('.ml-media');
     const inMedia = media && media.parentElement === tpc;
-    if (!inText && !inMedia) return;
-    // 不让画布的拖拽 / 平移逻辑抢走文字选区、视频控制条和附件点击
+    const imgEl = e.target.closest?.('.me-tpc > img');
+    const inImg = imgEl && imgEl.parentElement === tpc;
+    if (!inText && !inMedia && !inImg) return;
+    // 不让画布的拖拽 / 平移逻辑抢走文字选区、图片点击、视频控制条和附件点击
     e.stopPropagation();
-    if (e.button === 0 && inText && tpc.nodeObj && !e.target.closest('.ml-ilink')) {
+    if (e.button === 0 && tpc.nodeObj && !e.target.closest('.ml-ilink')) {
       if (state.selectedNodeId !== tpc.nodeObj.id) selectTpc(tpc);
     }
   }, false);
+  document.addEventListener('pointerup', () => { setTimeout(syncImageResizer, 0); }, true);
 
   els.map.addEventListener('click', (e) => {
     const tpc = e.target.closest?.('.me-tpc');
@@ -2291,13 +2541,28 @@ function bindEvents() {
     }
   }, false);
 
-  // 右键：文字有选区时弹富文本菜单；否则弹 Mind Elixir 原生菜单（含四个折叠 / 展开命令）
+  // 右键：图片 → 图片菜单（查看大图 / 复制）；文字有选区 → 富文本菜单；否则节点菜单
   document.addEventListener('contextmenu', (e) => {
+    if (e.__mlInternal) return; // 下面自己转发的节点菜单事件，放行给 MindElixir
     const targetEl = e.target;
     const textEl = targetEl.closest?.('.text');
     const tpcFromText = textEl && textEl.parentElement?.classList.contains('me-tpc') ? textEl.parentElement : null;
     const tpc = tpcFromText || targetEl.closest?.('.me-tpc');
     if (!tpc?.nodeObj) return;
+    const imgEl = targetEl.closest?.('.me-tpc > img');
+    if (imgEl && imgEl.parentElement === tpc) {
+      e.preventDefault();
+      e.stopPropagation();
+      e.stopImmediatePropagation();
+      if (state.selectedNodeId !== tpc.nodeObj.id) {
+        state.selectedNodeId = tpc.nodeObj.id;
+        try { mind?.selectNode(tpc); } catch { /* ignore */ }
+        renderInspector();
+      }
+      closeRichMenu();
+      openImgMenu({ nodeId: tpc.nodeObj.id, src: imgEl.currentSrc || imgEl.src, caption: tpc.nodeObj.topic || '' }, e.clientX, e.clientY);
+      return;
+    }
     if (state.selectedNodeId !== tpc.nodeObj.id) {
       // 右键的节点先成为选中节点，折叠 / 展开命令作用于它
       state.selectedNodeId = tpc.nodeObj.id;
@@ -2321,25 +2586,29 @@ function bindEvents() {
         }
       }
     }
-    // 2) 点在文字 span / 图片 / 附件上时，库只认 .me-tpc 本身，转发一个事件到节点上
-    if (targetEl !== tpc) {
-      e.preventDefault();
-      e.stopPropagation();
-      e.stopImmediatePropagation();
-      tpc.dispatchEvent(new MouseEvent('contextmenu', {
-        bubbles: true, cancelable: true, view: window, button: 2, buttons: 2, clientX: e.clientX, clientY: e.clientY,
-      }));
-    }
+    // 2) 节点菜单：统一由这里转发到 .me-tpc（库的菜单只认节点本身）
+    //    自己 preventDefault + 转发，避免点在文字 span / 图片 / 附件上时受浏览器原生菜单或冒泡差异影响
+    e.preventDefault();
+    e.stopPropagation();
+    e.stopImmediatePropagation();
+    const synth = new MouseEvent('contextmenu', {
+      bubbles: true, cancelable: true, view: window, button: 2, buttons: 2, clientX: e.clientX, clientY: e.clientY,
+    });
+    synth.__mlInternal = true;
+    tpc.dispatchEvent(synth);
   }, true);
 
-  // 点击节点内图片 → 放大灯箱；点击行内链接 → 跳转
+  // 点击节点内图片：左键只选中节点（放大用右键「查看大图」）；点击行内链接 → 跳转
   document.addEventListener('click', (e) => {
     const img = e.target.closest?.('.me-tpc > img');
     if (img) {
       e.preventDefault();
       e.stopPropagation();
       const tpc = img.parentElement;
-      openLightbox(img.currentSrc || img.src, { caption: tpc?.nodeObj?.topic || '' });
+      if (tpc?.nodeObj) {
+        if (state.selectedNodeId !== tpc.nodeObj.id) selectTpc(tpc);
+        syncImageResizer();
+      }
       return;
     }
     const a = e.target.closest?.('.ml-ilink');
@@ -2396,6 +2665,8 @@ function bindEvents() {
       else if (!els.mediaModal.classList.contains('hidden')) closeMediaModal();
       else if (!els.urlModal.classList.contains('hidden')) closeUrlModal();
       else if (!els.richMenu.classList.contains('hidden')) closeRichMenu();
+      else if (!els.imgMenu.classList.contains('hidden')) closeImgMenu();
+      else if (isMindMenuOpen()) closeMindMenu();
       else if (!els.linkPicker.classList.contains('hidden')) closeLinkPicker();
       hideSearchResults();
     }
