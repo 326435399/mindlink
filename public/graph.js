@@ -1,4 +1,6 @@
 // Neuron 网络图：全部 Neuron 的节点 + 层级边 + 知识链接边，铺成一张可缩放、可拖动、可跳转的网络
+import { openWithSystemApp } from '/static/open-utils.js';
+
 const PAGE_PARAMS = new URLSearchParams(location.search);
 const FOCUS_KEY = PAGE_PARAMS.get('focus') || '';
 const COLORS = ['#2f6fed', '#e8813a', '#1f9d63', '#7c4dff', '#d93025', '#0e9aa7', '#b7791f', '#c2185b', '#5b8c5a', '#5f6b7a'];
@@ -26,6 +28,16 @@ const els = {
   refresh: $('gRefresh'),
   stats: $('gStats'),
   toast: $('gToast'),
+  lightbox: $('gLightbox'),
+  lbImg: $('gLbImg'),
+  lbCaption: $('gLbCaption'),
+  lbClose: $('gLbClose'),
+  lbOpen: $('gLbOpen'),
+  mediaModal: $('gMediaModal'),
+  mediaModalTitle: $('gMediaTitle'),
+  mediaModalBody: $('gMediaBody'),
+  mediaModalExternal: $('gMediaExternal'),
+  mediaModalClose: $('gMediaClose'),
 };
 
 const state = {
@@ -63,6 +75,8 @@ const state = {
   hoverSx: 0,
   hoverSy: 0,
   menuKey: null,
+  lightboxSrc: '',
+  mediaModalItem: null,
 };
 
 // ---------------- 小工具 ----------------
@@ -84,6 +98,152 @@ function toast(message, ms = 2400) {
 
 function clamp(v, lo, hi) {
   return Math.min(hi, Math.max(lo, v));
+}
+
+// 统一打开约定：单击 = 内置查看；Shift+单击 = 用系统默认程序打开（本地附件）/ 浏览器打开（网页）；右键 = 菜单
+async function openExternally(url, title = '') {
+  if (!url) return;
+  try {
+    const r = await openWithSystemApp(url, { title });
+    if (r.kind === 'asset') toast(`已用系统默认程序打开${title ? '「' + title + '」' : '附件'}`, 2600);
+  } catch (err) {
+    toast('用系统默认程序打开失败：' + (err?.message || err));
+  }
+}
+
+function openGraphLightbox(src, caption = '') {
+  if (!src || !els.lightbox) return;
+  state.lightboxSrc = src;
+  els.lbImg.src = src;
+  els.lbCaption.textContent = caption || '';
+  els.lightbox.classList.remove('hidden');
+  hideHoverCard();
+}
+
+function closeGraphLightbox() {
+  if (!els.lightbox) return;
+  els.lightbox.classList.add('hidden');
+  els.lbImg.removeAttribute('src');
+  state.lightboxSrc = '';
+}
+
+function embedForUrl(item) {
+  const url = item?.url || '';
+  const prov = item?.provider || '';
+  if (prov === 'bilibili' || /bilibili\.com/i.test(url)) {
+    const bv = url.match(/\b(BV[0-9A-Za-z]{10})\b/);
+    if (bv) return { type: 'iframe', src: `https://player.bilibili.com/player.html?bvid=${bv[1]}&autoplay=1&high_quality=1` };
+  }
+  if (prov === 'youtube' || /youtube\.com|youtu\.be/i.test(url)) {
+    const m = url.match(/(?:[?&]v=|youtu\.be\/|shorts\/)([A-Za-z0-9_-]{6,})/);
+    if (m) return { type: 'iframe', src: `https://www.youtube.com/embed/${m[1]}?autoplay=1` };
+  }
+  if (/\.(mp4|webm|ogv|m4v)([?#]|$)/i.test(url)) return { type: 'video', src: url };
+  return null;
+}
+
+function openGraphModal(title, item) {
+  state.mediaModalItem = item;
+  els.mediaModalTitle.textContent = title || '预览';
+  els.mediaModalBody.innerHTML = '';
+  if (els.mediaModalExternal) {
+    els.mediaModalExternal.classList.toggle('hidden', !item);
+    els.mediaModalExternal.textContent = item?.kind === 'url' ? '↗ 用浏览器打开' : '↗ 用系统默认程序打开';
+    els.mediaModalExternal.title = item?.kind === 'url'
+      ? '在浏览器打开这个视频网页（等同 Shift+单击）'
+      : '用系统默认程序打开原文件（等同 Shift+单击）';
+  }
+  els.mediaModal.classList.remove('hidden');
+}
+
+function closeGraphModal() {
+  if (!els.mediaModal) return;
+  els.mediaModal.classList.add('hidden');
+  els.mediaModalBody?.querySelectorAll('video').forEach((v) => { try { v.pause(); } catch { /* ignore */ } });
+  if (els.mediaModalBody) els.mediaModalBody.innerHTML = '';
+  state.mediaModalItem = null;
+}
+
+// 视频 / 视频链接：单击内置播放器播放，Shift+单击在浏览器打开网页
+function openGraphMedia(item) {
+  if (!item) return;
+  if (item.kind === 'video') {
+    openGraphModal(item.name || '视频', item);
+    const video = document.createElement('video');
+    video.className = 'g-mv-video';
+    video.controls = true;
+    video.autoplay = true;
+    video.playsInline = true;
+    video.src = item.url;
+    els.mediaModalBody.appendChild(video);
+    return;
+  }
+  if (item.kind === 'url' || /^https?:\/\//i.test(item.url)) {
+    const embed = embedForUrl(item);
+    if (!embed) { window.open(item.url, '_blank', 'noopener'); return; }
+    openGraphModal(item.title || '视频链接', item);
+    if (embed.type === 'iframe') {
+      const frame = document.createElement('iframe');
+      frame.className = 'g-frame';
+      frame.src = embed.src;
+      frame.setAttribute('allow', 'autoplay; fullscreen; encrypted-media; picture-in-picture');
+      frame.setAttribute('allowfullscreen', '');
+      frame.referrerPolicy = 'no-referrer';
+      els.mediaModalBody.appendChild(frame);
+    } else {
+      const video = document.createElement('video');
+      video.className = 'g-mv-video';
+      video.controls = true;
+      video.autoplay = true;
+      video.playsInline = true;
+      video.src = embed.src;
+      els.mediaModalBody.appendChild(video);
+    }
+    return;
+  }
+  openGraphDoc(item);
+}
+
+// 文档：单击在内置查看器阅读（Markdown/Word 渲染成 HTML、TXT、PDF），Shift+单击用系统默认程序打开
+async function openGraphDoc(item) {
+  const fileName = String(item.url || '').split('/').pop();
+  const title = item.name || (() => { try { return decodeURIComponent(fileName); } catch { return fileName; } })() || '文档';
+  openGraphModal(title, item);
+  els.mediaModalBody.appendChild(make('div', 'g-modal-loading', '正在打开文档…'));
+  try {
+    const res = await fetch('/api/asset-preview?file=' + encodeURIComponent(fileName));
+    const data = await res.json();
+    if (!res.ok) throw new Error(data?.error || `打开失败 (${res.status})`);
+    if (state.mediaModalItem !== item || els.mediaModal.classList.contains('hidden')) return;
+    els.mediaModalBody.innerHTML = '';
+    if (data.kind === 'html') {
+      const frame = document.createElement('iframe');
+      frame.className = 'g-frame';
+      frame.setAttribute('sandbox', '');
+      frame.srcdoc = data.html || '';
+      els.mediaModalBody.appendChild(frame);
+    } else if (data.kind === 'text') {
+      els.mediaModalBody.appendChild(make('pre', 'g-doc-text', data.text || ''));
+    } else if (data.kind === 'pdf') {
+      const frame = document.createElement('iframe');
+      frame.className = 'g-frame';
+      frame.src = data.url || item.url;
+      els.mediaModalBody.appendChild(frame);
+    } else {
+      const msg = make('div', 'g-modal-msg');
+      msg.appendChild(make('div', '', data.message || '该类型不支持在线预览'));
+      const link = make('a', '', '下载 / 用系统默认程序打开原文件');
+      link.href = item.url;
+      link.target = '_blank';
+      link.rel = 'noopener';
+      msg.appendChild(link);
+      els.mediaModalBody.appendChild(msg);
+    }
+  } catch (err) {
+    if (state.mediaModalItem !== item) return;
+    els.mediaModalBody.innerHTML = '';
+    els.mediaModalBody.appendChild(make('div', 'g-modal-msg', err.message || '打开失败'));
+  }
 }
 
 function getHost() {
@@ -666,6 +826,7 @@ function richRunsForNode(node) {
 }
 
 // 复刻画布节点（.me-tpc）：图片在上文字在下、换行保留、富文本加粗 / 颜色、附件芯片
+// interactive=true（右侧预览）时：单击 = 内置查看 / 播放；Shift+单击 = 用系统默认程序打开（本地附件）/ 浏览器打开（网页）
 function buildNodeCard(full, { interactive = false } = {}) {
   const card = make('div', 'np-node');
   const image = full.image;
@@ -678,10 +839,12 @@ function buildNodeCard(full, { interactive = false } = {}) {
     const w = Number(image.width);
     if (w > 0) img.style.width = w + 'px';
     if (interactive) {
-      img.title = '点击在新标签页查看图片';
+      img.title = '单击：内置放大查看 · Shift+单击：用系统默认程序打开';
       img.addEventListener('click', (e) => {
+        e.preventDefault();
         e.stopPropagation();
-        window.open(image.url, '_blank', 'noopener');
+        if (e.shiftKey) openExternally(image.url, full.topic || '图片');
+        else openGraphLightbox(image.url, full.topic || '');
       });
     }
     card.appendChild(img);
@@ -712,6 +875,7 @@ function buildNodeCard(full, { interactive = false } = {}) {
       if (!item || typeof item.url !== 'string' || !item.url) continue;
       if (item.kind === 'video') {
         const wrap = make('div', 'np-video-wrap');
+        if (interactive) wrap.title = '单击视频播放 / 暂停 · Shift+单击：用系统默认播放器打开';
         const video = document.createElement('video');
         video.src = item.url;
         video.controls = interactive;
@@ -730,15 +894,33 @@ function buildNodeCard(full, { interactive = false } = {}) {
           video.style.display = 'none';
           fb.classList.remove('hidden');
         });
+        if (interactive) {
+          wrap.addEventListener('click', (e) => {
+            if (!e.shiftKey) return;
+            e.preventDefault();
+            e.stopPropagation();
+            openExternally(item.url, item.name || '视频');
+          }, true);
+        }
         wrap.appendChild(video);
         wrap.appendChild(fb);
         box.appendChild(wrap);
       } else if (item.kind === 'url' || /^https?:\/\//i.test(item.url)) {
         const a = make('a', 'np-chip np-link', '▶ ' + (item.title || item.url));
         a.href = item.url;
-        a.target = '_blank';
         a.rel = 'noopener';
-        a.title = '在新标签页打开链接';
+        if (interactive) {
+          a.title = '单击：用内置播放器播放 · Shift+单击：用浏览器打开网页';
+          a.addEventListener('click', (e) => {
+            e.preventDefault();
+            e.stopPropagation();
+            if (e.shiftKey) window.open(item.url, '_blank', 'noopener');
+            else openGraphMedia(item);
+          });
+        } else {
+          a.target = '_blank';
+          a.title = '在新标签页打开链接';
+        }
         box.appendChild(a);
       } else if (item.kind === 'image' || /\.(png|jpe?g|gif|webp|svg|bmp)$/i.test(item.url)) {
         const img = document.createElement('img');
@@ -746,6 +928,15 @@ function buildNodeCard(full, { interactive = false } = {}) {
         img.src = item.url;
         img.alt = item.name || '';
         img.loading = 'lazy';
+        if (interactive) {
+          img.title = '单击：内置放大查看 · Shift+单击：用系统默认程序打开';
+          img.addEventListener('click', (e) => {
+            e.preventDefault();
+            e.stopPropagation();
+            if (e.shiftKey) openExternally(item.url, item.name || '图片');
+            else openGraphLightbox(item.url, item.name || full.topic || '');
+          });
+        }
         box.appendChild(img);
       } else {
         const fn = String(item.url).split('/').pop() || '';
@@ -753,9 +944,19 @@ function buildNodeCard(full, { interactive = false } = {}) {
         const ico = item.kind === 'pdf' ? '📕' : item.kind === 'markdown' || item.kind === 'txt' ? '📝' : '📄';
         const a = make('a', 'np-chip', `${ico} ${name}`);
         a.href = '/api/asset-preview?file=' + encodeURIComponent(fn);
-        a.target = '_blank';
         a.rel = 'noopener';
-        a.title = '新标签页打开文档预览';
+        if (interactive) {
+          a.title = '单击：内置阅读 · Shift+单击：用系统默认程序打开';
+          a.addEventListener('click', (e) => {
+            e.preventDefault();
+            e.stopPropagation();
+            if (e.shiftKey) openExternally(item.url, item.name || name);
+            else openGraphDoc(item);
+          });
+        } else {
+          a.target = '_blank';
+          a.title = '新标签页打开文档预览';
+        }
         box.appendChild(a);
       }
     }
@@ -882,7 +1083,7 @@ async function showHoverCard(key) {
   els.hover.innerHTML = '';
   const head = make('div', 'gh-head');
   head.appendChild(make('span', 'gh-map', node.mapTitle || ''));
-  head.appendChild(make('em', 'gh-hint', '节点预览 · 左键看详情 · 右键菜单'));
+  head.appendChild(make('em', 'gh-hint', '节点预览 · 单击看详情 · 双击新窗口 · 右键菜单'));
   els.hover.appendChild(head);
   const body = make('div', 'gh-body');
   els.hover.appendChild(body);
@@ -942,6 +1143,7 @@ function renderDetail() {
       '按住鼠标中键拖动：平移画布；滚轮：缩放',
       '单击圆点：在这里看详情，下方预览这个节点的内容',
       '鼠标移到圆点上：鼠标右下角跟随显示这个节点的内容预览',
+      '右侧预览里的图片 / 视频 / 文档：单击内置查看 · Shift+单击用系统默认程序打开',
       '右键圆点：打开节点菜单（主视图聚焦 / 新窗口打开 / 建链接 / 聚焦此节点）',
       '选中节点后点「链接到另一个节点」，再点目标圆点：直接建立双向知识链接',
       '顶栏「聚焦」：只看选中节点沿知识链接跳 N 层的链条网络（层数可调；状态条里可勾「允许点选换根」）',
@@ -1729,6 +1931,25 @@ function bindEvents() {
     renderStats();
     kick(0);
   });
+  // ---------- 预览卡片的内置灯箱 / 查看器：单击内置打开，Shift+单击用系统默认程序；头部按钮外部打开 ----------
+  els.lbClose?.addEventListener('click', (e) => { e.stopPropagation(); closeGraphLightbox(); });
+  els.lbOpen?.addEventListener('click', (e) => {
+    e.stopPropagation();
+    if (state.lightboxSrc) openExternally(state.lightboxSrc, els.lbCaption.textContent || '图片');
+  });
+  els.lightbox?.addEventListener('click', (e) => {
+    if (e.target === els.lightbox || e.target.id === 'gLbClose') { closeGraphLightbox(); return; }
+    if (e.shiftKey && state.lightboxSrc) openExternally(state.lightboxSrc, els.lbCaption.textContent || '图片');
+  });
+  els.mediaModalClose?.addEventListener('click', closeGraphModal);
+  els.mediaModalExternal?.addEventListener('click', () => {
+    const item = state.mediaModalItem;
+    if (!item) return;
+    if (item.kind === 'url') window.open(item.url, '_blank', 'noopener');
+    else openExternally(item.url, item.name || item.title || els.mediaModalTitle.textContent || '附件');
+  });
+  els.mediaModal?.addEventListener('mousedown', (e) => { if (e.target === els.mediaModal) closeGraphModal(); });
+
   els.search.addEventListener('keydown', (e) => {
     if (e.key === 'Enter') { e.preventDefault(); focusFirstMatch(); }
     if (e.key === 'Escape') { els.search.value = ''; state.search = ''; recomputeMatches(); renderStats(); els.search.blur(); kick(0); }
@@ -1793,6 +2014,8 @@ function bindEvents() {
         hideNodeMenu();
         return;
       }
+      if (els.lightbox && !els.lightbox.classList.contains('hidden')) { closeGraphLightbox(); return; }
+      if (els.mediaModal && !els.mediaModal.classList.contains('hidden')) { closeGraphModal(); return; }
       if (state.linkFrom) {
         cancelLinkMode(true);
         return;

@@ -239,3 +239,50 @@ body.narrow #graphApp.has-sel #gSideToggle { display: none; }
 .g-modebar .mode-exit:hover { border-color: #e09a2a; color: #7a4b00; }
 .g-node-menu .gn-rel-mp { margin-left: auto; flex: none; font-size: 10px; color: #9aa2ad; max-width: 82px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 #gCanvas.panning { cursor: grabbing; }
+
+/* ---------- 预览卡片的内置灯箱 / 视频与文档查看器（单击内置，Shift+单击用系统默认程序） ---------- */
+.g-lightbox {
+  position: fixed; inset: 0; z-index: 80; background: rgba(8, 12, 20, .88);
+  display: flex; flex-direction: column; align-items: center; justify-content: center; padding: 30px; gap: 10px;
+}
+.g-lightbox.hidden { display: none; }
+.g-lightbox img { max-width: 92vw; max-height: 80vh; object-fit: contain; border-radius: 8px; background: #fff; }
+.g-lb-close {
+  position: absolute; top: 14px; right: 18px; width: 34px; height: 34px; border-radius: 50%;
+  border: 0; background: rgba(255, 255, 255, .16); color: #fff; font-size: 20px; cursor: pointer;
+}
+.g-lb-close:hover { background: rgba(255, 255, 255, .3); }
+.g-lb-bar { display: flex; align-items: center; gap: 14px; flex-wrap: wrap; justify-content: center; color: rgba(255, 255, 255, .88); font-size: 12px; }
+.g-lb-open {
+  height: 26px; padding: 0 10px; border-radius: 7px; cursor: pointer; font-size: 11px;
+  background: rgba(255, 255, 255, .14); border: 1px solid rgba(255, 255, 255, .38); color: #fff;
+}
+.g-lb-open:hover { background: rgba(255, 255, 255, .28); }
+.g-lb-hint { color: rgba(255, 255, 255, .55); font-size: 11px; }
+.g-modal {
+  position: fixed; inset: 0; z-index: 90; background: rgba(15, 23, 42, .45);
+  display: flex; align-items: center; justify-content: center; padding: 20px;
+}
+.g-modal.hidden { display: none; }
+.g-modal-box {
+  width: min(1000px, 94vw); max-height: 90vh; background: #fff; border-radius: 12px; padding: 12px 14px 14px;
+  display: flex; flex-direction: column; gap: 10px; box-shadow: 0 24px 70px rgba(8, 15, 30, .35);
+}
+.g-modal-head { display: flex; align-items: center; justify-content: space-between; gap: 10px; font-weight: 600; font-size: 14px; }
+.g-modal-tools { display: flex; align-items: center; gap: 8px; flex: none; }
+.g-mm-open {
+  flex: none; height: 26px; padding: 0 10px; border-radius: 7px; cursor: pointer; white-space: nowrap;
+  background: var(--panel-2); border: 1px solid var(--border); color: var(--text); font-size: 11px;
+}
+.g-mm-open:hover { border-color: var(--accent); color: var(--accent); background: var(--accent-soft); }
+.g-mm-close { width: 28px; height: 28px; border-radius: 8px; border: 1px solid var(--border); background: #fff; cursor: pointer; font-size: 16px; line-height: 1; }
+.g-mm-close:hover { background: var(--bg); }
+.g-modal-body { min-height: 160px; max-height: calc(90vh - 74px); overflow: auto; border-radius: 8px; background: var(--panel-2); }
+.g-modal-body iframe.g-frame { width: 100%; height: 68vh; border: 0; background: #fff; border-radius: 8px; display: block; }
+.g-modal-body video.g-mv-video { display: block; width: 100%; max-height: 70vh; background: #000; border-radius: 8px; }
+.g-modal-body pre.g-doc-text {
+  margin: 0; padding: 18px 20px; white-space: pre-wrap; word-break: break-word;
+  font-family: Consolas, "Microsoft YaHei", monospace; font-size: 13px; line-height: 1.75; max-height: 68vh; overflow: auto;
+}
+.g-modal-loading, .g-modal-msg { padding: 26px 20px; text-align: center; color: var(--muted); font-size: 13px; line-height: 1.7; }
+.g-modal-msg a { color: var(--accent); }
