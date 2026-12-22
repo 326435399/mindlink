@@ -596,3 +596,61 @@ test('HTTP API：附件定位 /api/reveal、/api/asset-path 与独立播放页 /
     await stop();
   }
 });
+
+test('HTTP API：分类文件夹的增删改、移动脑图、列表与 404/409 语义', async () => {
+  const { base, stop } = await startServer();
+  try {
+    const mk = (path) => fetch(`${base}/api/folders`, {
+      method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ path }),
+    });
+    const created = await mk('5_学习文件/1_code');
+    assert.equal(created.status, 201);
+    assert.equal((await created.json()).folder, '5_学习文件/1_code');
+    assert.equal((await mk('5_学习文件/1_code')).status, 200);
+    assert.equal((await mk('')).status, 400);
+
+    let list = await fetch(`${base}/api/folders`).then((r) => r.json());
+    assert.deepEqual(list.folders, ['5_学习文件', '5_学习文件/1_code']);
+
+    const map = await fetch(`${base}/api/maps`, {
+      method: 'POST', headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ title: '带分类的新图', folder: '5_学习文件/1_code' }),
+    }).then((r) => r.json());
+    assert.equal(map.folder, '5_学习文件/1_code');
+
+    const mapsRes = await fetch(`${base}/api/maps`).then((r) => r.json());
+    assert.equal(mapsRes.maps.find((m) => m.id === map.id).folder, '5_学习文件/1_code');
+    assert.ok(mapsRes.folders.includes('5_学习文件'));
+
+    const moved = await fetch(`${base}/api/maps/${map.id}/move`, {
+      method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ folder: '新目录/子目录' }),
+    }).then((r) => r.json());
+    assert.equal(moved.folder, '新目录/子目录');
+
+    const renamed = await fetch(`${base}/api/folders`, {
+      method: 'PUT', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ from: '新目录', to: '旧目录' }),
+    }).then((r) => r.json());
+    assert.equal(renamed.maps, 1);
+    assert.equal((await fetch(`${base}/api/maps/${map.id}`).then((r) => r.json())).folder, '旧目录/子目录');
+
+    const delNonEmpty = await fetch(`${base}/api/folders?path=${encodeURIComponent('旧目录')}`, { method: 'DELETE' });
+    assert.equal(delNonEmpty.status, 409);
+    const delLeaf = await fetch(`${base}/api/folders?path=${encodeURIComponent('旧目录/子目录')}`, { method: 'DELETE' });
+    assert.equal(delLeaf.status, 409);
+    // 移回根目录后可删除空文件夹
+    await fetch(`${base}/api/maps/${map.id}/move`, {
+      method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ folder: '' }),
+    });
+    assert.equal((await fetch(`${base}/api/folders?path=${encodeURIComponent('旧目录/子目录')}`, { method: 'DELETE' })).status, 200);
+    assert.equal((await fetch(`${base}/api/folders?path=${encodeURIComponent('旧目录')}`, { method: 'DELETE' })).status, 200);
+    assert.equal((await fetch(`${base}/api/folders?path=${encodeURIComponent('不存在')}`, { method: 'DELETE' })).status, 404);
+    assert.equal((await fetch(`${base}/api/maps/${map.id}/move`, {
+      method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ folder: '5_学习文件' }),
+    })).status, 200);
+    assert.equal((await fetch(`${base}/api/maps/nope/move`, {
+      method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ folder: '' }),
+    })).status, 404);
+  } finally {
+    await stop();
+  }
+});

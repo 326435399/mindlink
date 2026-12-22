@@ -42,9 +42,13 @@
         <div class="side-head">
           <span>Neuron 库</span>
           <span class="side-head-tools">
+            <button id="btnNewFolder" class="icon-btn small" title="新建分类文件夹（整理 Neuron 库）">📁＋</button>
             <button id="btnRefresh" class="icon-btn small" title="刷新列表">⟳</button>
             <button id="btnSideToggle" class="icon-btn small" title="收起 Neuron 库（腾出更多编辑空间）">«</button>
           </span>
+        </div>
+        <div class="lib-filter">
+          <input id="libFilter" type="search" placeholder="筛选文件夹 / 脑图…" autocomplete="off" spellcheck="false">
         </div>
         <div id="mapList" class="map-list"></div>
         <div id="vaultFoot" class="vault-foot" title="每个 Neuron 都是这个文件夹里的一个单独文件（.mind.json）；图片 / 视频 / 文档在旁边的 assets 子文件夹">
@@ -233,6 +237,21 @@
         </span>
       </div>
       <div id="fpBody" class="fp-body"></div>
+    </div>
+
+    <!-- 分类文件夹对话框（新建 / 重命名 / 移动脑图） -->
+    <div id="libModal" class="modal hidden">
+      <div class="modal-box lib-modal-box">
+        <div class="modal-head">
+          <span id="libModalTitle">文件夹</span>
+          <button id="libModalClose" class="icon-btn" type="button" title="关闭">×</button>
+        </div>
+        <div id="libModalBody" class="lib-modal-body"></div>
+        <div class="url-actions">
+          <button id="libModalCancel" class="btn" type="button">取消</button>
+          <button id="libModalOk" class="btn primary" type="button">确定</button>
+        </div>
+      </div>
     </div>
 
     <div id="toast" class="toast hidden"></div>

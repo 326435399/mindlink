@@ -317,14 +317,58 @@ export function createHttpServer(vault) {
       }
 
       if (pathname === '/api/maps') {
-        if (method === 'GET') return sendJson(res, 200, { maps: vault.list() });
+        if (method === 'GET') return sendJson(res, 200, { maps: vault.list(), folders: vault.listFolders() });
         if (method === 'POST') {
           const body = await readJson(req);
-          const created = vault.create(body.title);
+          const created = vault.create(body.title, body.folder || '');
           broadcast({ type: 'map-created', id: created.id }, clientOf(req));
           return sendJson(res, 201, created);
         }
         return sendJson(res, 405, { error: 'Method Not Allowed' });
+      }
+
+      if (pathname === '/api/folders') {
+        try {
+          if (method === 'GET') return sendJson(res, 200, { folders: vault.listFolders() });
+          if (method === 'POST') {
+            const body = await readJson(req);
+            const created = vault.createFolder(body.path);
+            broadcast({ type: 'maps-reloaded', reason: 'folders' }, clientOf(req));
+            return sendJson(res, created.existed ? 200 : 201, created);
+          }
+          if (method === 'PUT' || method === 'PATCH') {
+            const body = await readJson(req);
+            const renamed = vault.renameFolder(body.from, body.to);
+            broadcast({ type: 'maps-reloaded', reason: 'folders' }, clientOf(req));
+            return sendJson(res, 200, renamed);
+          }
+          if (method === 'DELETE') {
+            let pathParam = '';
+            try { pathParam = new URL(req.url, 'http://localhost').searchParams.get('path') || ''; } catch { /* ignore */ }
+            if (!pathParam) {
+              const body = await readJson(req).catch(() => ({}));
+              pathParam = body?.path || '';
+            }
+            const deleted = vault.deleteFolder(pathParam);
+            broadcast({ type: 'maps-reloaded', reason: 'folders' }, clientOf(req));
+            return sendJson(res, 200, deleted);
+          }
+          return sendJson(res, 405, { error: 'Method Not Allowed' });
+        } catch (err) {
+          return sendJson(res, err.status || 400, { error: err.message || '文件夹操作失败' });
+        }
+      }
+
+      const moveMatch = pathname.match(/^\/api\/maps\/([\w-]+)\/move$/);
+      if (moveMatch && method === 'POST') {
+        try {
+          const body = await readJson(req);
+          const moved = vault.moveMap(moveMatch[1], body.folder || '');
+          broadcast({ type: 'maps-reloaded', reason: 'move' }, clientOf(req));
+          return sendJson(res, 200, moved);
+        } catch (err) {
+          return sendJson(res, err.status || 400, { error: err.message || '移动失败' });
+        }
       }
 
       const mapMatch = pathname.match(/^\/api\/maps\/([\w-]+)$/);
@@ -497,7 +541,7 @@ export function createHttpServer(vault) {
         if (type.includes('application/json')) {
           const body = await readJson(req);
           if (!body.path) return sendJson(res, 400, { error: '缺少 path' });
-          created = vault.importXmindPath(body.path);
+          created = vault.importXmindPath(body.path, { folder: body.folder || '' });
         } else {
           const buf = await readBody(req);
           if (!buf.length) return sendJson(res, 400, { error: '空文件' });

@@ -7,7 +7,22 @@ import os from 'node:os';
 import { unzipSync, zipSync, strToU8, strFromU8 } from 'fflate';
 
 export const MAP_EXT = '.mind.json';
+export const FOLDERS_FILE = 'folders.json';
 const BACKUP_MANIFEST = 'mindlink-backup.json';
+
+/** 归一化分类文件夹路径：统一用 / 分隔、去空段、去掉控制字符，禁止相对跳转；根目录返回 '' */
+export function normalizeFolderPath(input) {
+  const raw = String(input ?? '').replace(/\\/g, '/').trim();
+  if (!raw) return '';
+  const segs = [];
+  for (const part of raw.split('/')) {
+    const s = part.replace(/[\u0000-\u001f\u007f]/g, '').trim();
+    if (!s || s === '.') continue;
+    if (s === '..') { segs.pop(); continue; }
+    segs.push(s.slice(0, 80));
+  }
+  return segs.join('/');
+}
 const ASSET_EXT_BY_MIME = {
   'image/png': 'png',
   'image/jpeg': 'jpg',
@@ -575,6 +590,7 @@ export class Vault {
     fs.mkdirSync(this.dir, { recursive: true });
     this.assetsDir = path.join(this.dir, 'assets');
     this.maps = new Map(); // id -> record (含内存字段 fileName)
+    this.folders = new Set(); // 分类文件夹路径（"学习/Unity" 形式，已展开所有上级）
     this.loadAll();
   }
 
@@ -783,6 +799,18 @@ export class Vault {
 
   loadAll() {
     this.maps.clear();
+    this.folders.clear();
+    const foldersPath = path.join(this.dir, FOLDERS_FILE);
+    if (fs.existsSync(foldersPath)) {
+      try {
+        const arr = JSON.parse(fs.readFileSync(foldersPath, 'utf8'));
+        if (Array.isArray(arr)) {
+          for (const p of arr) this.addFolderPrefixes(normalizeFolderPath(p));
+        }
+      } catch (err) {
+        console.warn(`[vault] 读取分类文件夹失败: ${err.message}`);
+      }
+    }
     for (const name of fs.readdirSync(this.dir)) {
       if (!name.endsWith(MAP_EXT)) continue;
       const full = path.join(this.dir, name);
@@ -793,12 +821,103 @@ export class Vault {
         rec.title = String(rec.title || '未命名');
         rec.createdAt = rec.createdAt || new Date().toISOString();
         rec.updatedAt = rec.updatedAt || rec.createdAt;
+        rec.folder = normalizeFolderPath(rec.folder || '');
         rec.fileName = name;
         this.maps.set(rec.id, rec);
+        if (rec.folder) this.addFolderPrefixes(rec.folder);
       } catch (err) {
         console.warn(`[vault] 跳过损坏的文件 ${name}: ${err.message}`);
       }
     }
+  }
+
+  addFolderPrefixes(folder) {
+    if (!folder) return;
+    const segs = folder.split('/');
+    for (let i = 1; i <= segs.length; i++) this.folders.add(segs.slice(0, i).join('/'));
+  }
+
+  writeFolders() {
+    const full = path.join(this.dir, FOLDERS_FILE);
+    const tmp = `${full}.tmp-${process.pid}-${Date.now()}`;
+    fs.writeFileSync(tmp, JSON.stringify([...this.folders].sort((a, b) => a.localeCompare(b, 'zh-CN')), null, 2) + '\n', 'utf8');
+    fs.renameSync(tmp, full);
+  }
+
+  listFolders() {
+    return [...this.folders].sort((a, b) => a.localeCompare(b, 'zh-CN', { numeric: true }));
+  }
+
+  createFolder(input) {
+    const folder = normalizeFolderPath(input);
+    if (!folder) throw Object.assign(new Error('文件夹名不能为空'), { status: 400 });
+    if (this.folders.has(folder)) return { folder, existed: true };
+    this.addFolderPrefixes(folder);
+    this.writeFolders();
+    return { folder, existed: false };
+  }
+
+  renameFolder(fromInput, toInput) {
+    const from = normalizeFolderPath(fromInput);
+    const to = normalizeFolderPath(toInput);
+    if (!from) throw Object.assign(new Error('不能重命名根目录'), { status: 400 });
+    if (!to) throw Object.assign(new Error('新文件夹名不能为空'), { status: 400 });
+    if (!this.folders.has(from)) throw Object.assign(new Error('文件夹不存在'), { status: 404 });
+    if (to === from) return { from, to, maps: 0, folders: 0 };
+    if (to.startsWith(`${from}/`)) throw Object.assign(new Error('不能把文件夹移动到它自己的子文件夹里'), { status: 400 });
+    if (this.folders.has(to)) throw Object.assign(new Error('目标位置已有同名文件夹'), { status: 409 });
+
+    let folderCount = 0;
+    const next = new Set();
+    for (const f of this.folders) {
+      if (f === from || f.startsWith(`${from}/`)) {
+        next.add(to + f.slice(from.length));
+        folderCount++;
+      } else {
+        next.add(f);
+      }
+    }
+    for (const p of [...next]) this.addFolderPrefixesTo(next, p);
+    this.folders = next;
+
+    let mapCount = 0;
+    for (const rec of this.maps.values()) {
+      if (!rec.folder || (rec.folder !== from && !rec.folder.startsWith(`${from}/`))) continue;
+      rec.folder = to + rec.folder.slice(from.length);
+      this.write(rec);
+      mapCount++;
+    }
+    this.writeFolders();
+    return { from, to, maps: mapCount, folders: folderCount };
+  }
+
+  addFolderPrefixesTo(set, folder) {
+    const segs = folder.split('/');
+    for (let i = 1; i <= segs.length; i++) set.add(segs.slice(0, i).join('/'));
+  }
+
+  deleteFolder(input) {
+    const folder = normalizeFolderPath(input);
+    if (!folder) throw Object.assign(new Error('不能删除根目录'), { status: 400 });
+    if (!this.folders.has(folder)) throw Object.assign(new Error('文件夹不存在'), { status: 404 });
+    const childFolder = [...this.folders].find((f) => f.startsWith(`${folder}/`));
+    if (childFolder) throw Object.assign(new Error('文件夹里还有子文件夹，请先删除或移走子文件夹'), { status: 409 });
+    const childMap = [...this.maps.values()].find((m) => m.folder === folder || m.folder?.startsWith(`${folder}/`));
+    if (childMap) throw Object.assign(new Error(`文件夹里还有 ${childMap.folder === folder ? 1 : '多'} 张脑图，请先移走再删除`), { status: 409 });
+    this.folders.delete(folder);
+    this.writeFolders();
+    return { folder };
+  }
+
+  moveMap(mapId, folderInput) {
+    const rec = this.maps.get(mapId);
+    if (!rec) throw Object.assign(new Error('脑图不存在'), { status: 404 });
+    const folder = normalizeFolderPath(folderInput);
+    if (folder) this.addFolderPrefixes(folder);
+    rec.folder = folder;
+    this.write(rec);
+    if (folder) this.writeFolders();
+    return this.summary(rec);
   }
 
   /** 某张脑图在磁盘上的完整路径（用于在文件管理器中定位）；不存在返回 null */
@@ -812,6 +931,7 @@ export class Vault {
     return {
       id: rec.id,
       title: rec.title,
+      folder: rec.folder || '',
       fileName: rec.fileName,
       createdAt: rec.createdAt,
       updatedAt: rec.updatedAt,
@@ -832,6 +952,7 @@ export class Vault {
           version: 1,
           id: rec.id,
           title: rec.title,
+          folder: rec.folder || '',
           createdAt: rec.createdAt,
           updatedAt: rec.updatedAt,
           data: rec.data,
@@ -860,13 +981,19 @@ export class Vault {
     return candidate;
   }
 
-  createRecord(title, rootNode) {
+  createRecord(title, rootNode, opts = {}) {
     const cleanTitle = String(title || '未命名脑图').trim() || '未命名脑图';
     const id = 'm_' + randomHex(4);
     const now = new Date().toISOString();
+    const folder = normalizeFolderPath(opts?.folder || '');
+    if (folder) {
+      this.addFolderPrefixes(folder);
+      this.writeFolders();
+    }
     const rec = {
       id,
       title: cleanTitle,
+      folder,
       fileName: this.uniqueFileName(cleanTitle, id),
       createdAt: now,
       updatedAt: now,
@@ -878,8 +1005,8 @@ export class Vault {
     return rec;
   }
 
-  create(title) {
-    return this.summary(this.createRecord(title));
+  create(title, folder = '') {
+    return this.summary(this.createRecord(title, null, { folder }));
   }
 
   get(id) {
@@ -1414,6 +1541,7 @@ export class Vault {
 
   importXmindBuffer(buffer, opts = {}) {
     const filename = typeof opts === 'string' ? opts : String(opts?.filename || '');
+    const folder = typeof opts === 'object' ? normalizeFolderPath(opts?.folder || '') : '';
     let zipEntries = null;
     try {
       zipEntries = unzipSync(new Uint8Array(buffer));
@@ -1427,16 +1555,17 @@ export class Vault {
     sheets.forEach((sheet, index) => {
       // 画布名是 XMind 默认的「画布 1」时不要拿来当标题：按导入的文件名命名
       const title = pickXmindImportTitle(sheet.sheetTitle ?? sheet.title, sheet.rootNode?.topic, fileBase, index, total);
-      const rec = this.createRecord(title, sheet.rootNode);
+      const rec = this.createRecord(title, sheet.rootNode, { folder });
       created.push(this.summary(rec));
     });
     return created;
   }
 
-  importXmindPath(filePath) {
+  importXmindPath(filePath, opts = {}) {
     const full = path.resolve(String(filePath || ''));
     if (!fs.existsSync(full)) throw new Error(`文件不存在：${full}`);
-    return this.importXmindBuffer(fs.readFileSync(full), { filename: path.basename(full) });
+    const folder = typeof opts === 'object' ? opts.folder : opts;
+    return this.importXmindBuffer(fs.readFileSync(full), { filename: path.basename(full), folder });
   }
 
   /** 导出备份包（.mlpack = zip）：全部或单张脑图 + 所需附件，换电脑可完整恢复 */
@@ -1450,6 +1579,7 @@ export class Vault {
       maps: maps.map((m) => ({
         id: m.id,
         title: m.title,
+        folder: m.folder || '',
         createdAt: m.createdAt,
         updatedAt: m.updatedAt,
         data: structuredClone(m.data),
@@ -1529,6 +1659,7 @@ export class Vault {
       const rec = {
         id: raw.id,
         title,
+        folder: normalizeFolderPath(raw.folder || ''),
         fileName: existing ? existing.fileName : this.uniqueFileName(title, raw.id),
         createdAt: raw.createdAt || now,
         updatedAt: raw.updatedAt || now,
@@ -1543,9 +1674,11 @@ export class Vault {
     for (const rec of restored) {
       rec.data = this.pruneRichLinks(rec.id, rec.data);
       rec.links = this.pruneLinks(rec.id, rec.data, rec.links);
+      if (rec.folder) this.addFolderPrefixes(rec.folder);
       this.write(rec);
       out.push(this.summary(rec));
     }
+    if (restored.some((r) => r.folder)) this.writeFolders();
     return out;
   }
 }

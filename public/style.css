@@ -139,6 +139,61 @@ body.side-collapsed .sidebar-resizer { display: none; }
 }
 .map-empty { padding: 16px 10px; color: var(--muted); font-size: 12px; line-height: 1.7; }
 
+/* ---------- 库分类文件夹 ---------- */
+.lib-filter { padding: 0 10px 8px; }
+.lib-filter input {
+  width: 100%; height: 28px; padding: 0 9px; border: 1px solid var(--border); border-radius: 7px;
+  background: var(--bg); color: var(--text); font: inherit; font-size: 12px; outline: none;
+}
+.lib-filter input:focus { border-color: var(--accent); background: #fff; box-shadow: 0 0 0 3px var(--accent-soft); }
+.folder-item {
+  display: flex; align-items: center; gap: 4px; padding: 5px 6px 5px 6px;
+  padding-left: calc(6px + var(--depth, 0) * 14px);
+  border-radius: 7px; cursor: pointer; user-select: none; color: #3c4350; font-size: 12.5px;
+  border: 1px solid transparent; margin-bottom: 1px;
+}
+.folder-item:hover { background: var(--bg); }
+.folder-item.drop-target { background: var(--accent-soft); border-color: var(--accent); }
+.folder-item .fi-caret { width: 14px; flex: none; text-align: center; color: #9aa3b0; font-size: 10px; transition: transform .12s; }
+.folder-item.collapsed .fi-caret { transform: rotate(-90deg); }
+.folder-item .fi-ico { flex: none; font-size: 13px; }
+.folder-item .fi-name { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-weight: 500; }
+.folder-item .fi-count { flex: none; font-size: 10px; color: var(--muted); background: var(--bg); border-radius: 8px; padding: 0 5px; line-height: 16px; }
+.folder-item .fi-actions { flex: none; display: none; gap: 1px; }
+.folder-item:hover .fi-actions { display: inline-flex; }
+.folder-item:hover .fi-count { display: none; }
+.folder-item .fi-btn {
+  width: 20px; height: 20px; border: 0; background: transparent; cursor: pointer; color: #9aa3b0;
+  border-radius: 5px; font-size: 11px; display: inline-flex; align-items: center; justify-content: center; padding: 0;
+}
+.folder-item .fi-btn:hover { background: var(--accent-soft); color: var(--accent); }
+.folder-item .fi-btn.fi-del:hover { background: #fdebec; color: var(--danger); }
+.folder-item .fi-rename-input {
+  flex: 1; min-width: 0; height: 22px; padding: 0 5px; border: 1px solid var(--accent); border-radius: 5px;
+  font: inherit; font-size: 12px; outline: none; background: #fff; box-shadow: 0 0 0 3px var(--accent-soft);
+}
+.map-item[draggable="true"] { cursor: pointer; }
+.map-item.dragging { opacity: .45; }
+.map-item .mi-folder-btn {
+  position: absolute; top: 50%; transform: translateY(-50%); right: 64px;
+  border: 0; background: transparent; cursor: pointer; color: #b8bec7; font-size: 12px;
+  width: 22px; height: 22px; border-radius: 6px; display: none; align-items: center; justify-content: center;
+}
+.map-item:hover .mi-folder-btn { display: inline-flex; }
+.map-item .mi-folder-btn:hover { background: var(--accent-soft); color: var(--accent); }
+.map-item { padding-right: 86px; }
+.map-item .mi-path { font-size: 10px; color: var(--muted); margin-top: 2px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.lib-modal-box { width: 440px; max-width: calc(100vw - 32px); }
+.lib-modal-body { padding: 4px 0 2px; display: flex; flex-direction: column; gap: 8px; }
+.lib-modal-body label { font-size: 12px; color: var(--muted); }
+.lib-modal-body input, .lib-modal-body select {
+  width: 100%; height: 34px; padding: 0 10px; border: 1px solid var(--border); border-radius: 8px;
+  font: inherit; font-size: 13px; background: #fff; color: var(--text); outline: none;
+}
+.lib-modal-body input:focus, .lib-modal-body select:focus { border-color: var(--accent); box-shadow: 0 0 0 3px var(--accent-soft); }
+.lib-modal-body .lib-hint { font-size: 11px; color: var(--muted); line-height: 1.6; }
+.lib-modal-body .lib-err { font-size: 12px; color: var(--danger); min-height: 16px; }
+
 #workspace { flex: 1; min-width: 0; position: relative; background: #fbfbfc; }
 /* MindElixir 初始化时会给容器写 inline position:relative，所以这里用宽高撑满而不是 inset */
 #map { position: relative; width: 100%; height: 100%; }

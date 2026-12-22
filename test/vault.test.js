@@ -650,3 +650,65 @@ test('视频扩展格式：mkv / ts / avi / mov 等按视频资源接收；转�
   assert.match(mp4.url, /\.mp4$/);
   assert.equal(mp4.converted, undefined);
 });
+
+test('分类文件夹：创建多级、移动脑图、重命名子树、删除限制与持久化', () => {
+  const { dir, vault } = tempVault();
+  const a = vault.create('学习图', '学习/Unity');
+  const b = vault.create('工作图', '工作');
+  assert.equal(a.folder, '学习/Unity');
+  assert.deepEqual([...vault.listFolders()].sort(), ['学习', '学习/Unity', '工作'].sort());
+  assert.equal(vault.get(a.id).folder, '学习/Unity');
+
+  // 移动到新路径会自动补出父文件夹
+  const moved = vault.moveMap(b.id, '学习/业务');
+  assert.equal(moved.folder, '学习/业务');
+  assert.equal(vault.moveMap(a.id, '学习/Unity').folder, '学习/Unity');
+  assert.equal(vault.moveMap(a.id, '').folder, '');
+
+  // 重命名父文件夹：子文件夹和脑图一起改路径
+  vault.moveMap(a.id, '学习/Unity');
+  const renamed = vault.renameFolder('学习', '知识体系');
+  assert.equal(renamed.maps, 2);
+  assert.deepEqual([...vault.listFolders()].sort(), ['工作', '知识体系', '知识体系/Unity', '知识体系/业务'].sort());
+  assert.equal(vault.get(a.id).folder, '知识体系/Unity');
+  assert.equal(vault.get(b.id).folder, '知识体系/业务');
+  // 不能移动到自身子文件夹、不能与已有文件夹冲突
+  assert.throws(() => vault.renameFolder('知识体系', '知识体系/子'), /子文件夹/);
+  vault.createFolder('工作/子');
+  assert.throws(() => vault.renameFolder('知识体系', '工作'), /同名文件夹/);
+
+  // 删除限制：非空文件夹拒绝删除；空文件夹可删
+  assert.throws(() => vault.deleteFolder('知识体系'), /还有/);
+  assert.throws(() => vault.deleteFolder('工作'), /还有/);
+  assert.equal(vault.deleteFolder('工作/子').folder, '工作/子');
+  assert.throws(() => vault.deleteFolder('知识体系/Unity'), /还有/);
+  vault.moveMap(a.id, '');
+  vault.moveMap(b.id, '');
+  assert.equal(vault.deleteFolder('知识体系/Unity').folder, '知识体系/Unity');
+  assert.equal(vault.deleteFolder('知识体系/业务').folder, '知识体系/业务');
+  assert.equal(vault.deleteFolder('知识体系').folder, '知识体系');
+  assert.deepEqual(vault.listFolders(), ['工作']);
+
+  // 重新加载后文件夹与归属保留（含显式创建的空文件夹）
+  vault.createFolder('归档/2026');
+  const reloaded = new Vault(dir);
+  assert.deepEqual([...reloaded.listFolders()].sort(), ['工作', '归档', '归档/2026'].sort());
+  assert.equal(reloaded.get(a.id).folder, '');
+  assert.equal(reloaded.moveMap(a.id, '归档/2026').folder, '归档/2026');
+  // 归一化路径：反斜杠、首尾斜杠、.. 被清理
+  assert.equal(reloaded.moveMap(a.id, '/归档/./2026/../2026//').folder, '归档/2026');
+});
+
+test('导入 xmind 可指定分类文件夹；导出备份保留 folder', () => {
+  const { vault } = tempVault();
+  if (!fs.existsSync(SAMPLE_XMIND)) return;
+  const created = vault.importXmindPath(SAMPLE_XMIND, { folder: '导入/示范' });
+  assert.ok(created.length >= 1);
+  assert.equal(created[0].folder, '导入/示范');
+  const buf = vault.exportBuffer();
+  const { vault: v2 } = tempVault();
+  const restored = v2.importBackupBuffer(buf);
+  assert.equal(restored.find((m) => m.id === created[0].id).folder, '导入/示范');
+  assert.ok('导入/示范' in Object.fromEntries(v2.listFolders().map((p) => [p, 1])));
+  assert.ok(v2.listFolders().includes('导入'));
+});

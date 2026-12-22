@@ -46,7 +46,15 @@ const els = {
   vaultPath: $('vaultPath'),
   btnOpenVault: $('btnOpenVault'),
   btnRefresh: $('btnRefresh'),
+  btnNewFolder: $('btnNewFolder'),
+  libFilter: $('libFilter'),
   mapList: $('mapList'),
+  libModal: $('libModal'),
+  libModalTitle: $('libModalTitle'),
+  libModalBody: $('libModalBody'),
+  libModalOk: $('libModalOk'),
+  libModalCancel: $('libModalCancel'),
+  libModalClose: $('libModalClose'),
   map: $('map'),
   emptyState: $('emptyState'),
   inspectorEmpty: $('inspectorEmpty'),
@@ -126,6 +134,9 @@ const els = {
 
 const state = {
   maps: [],
+  folders: [],
+  libFilterText: '',
+  libCollapsed: null,
   currentMapId: null,
   title: '',
   links: {},
@@ -286,55 +297,392 @@ async function revealAssetFile(url) {
   }
 }
 
-// ---------------- 图库 ----------------
+// ---------------- 图库 + 分类文件夹 ----------------
+const LIB_COLLAPSED_KEY = 'mindlink.libCollapsed';
+const libTreeRoot = () => ({ name: '', path: '', folders: new Map(), maps: [] });
+
+function ensureFolderMap(parent, segs, fullPath) {
+  let cur = parent;
+  let acc = '';
+  for (const seg of segs) {
+    acc = acc ? `${acc}/${seg}` : seg;
+    if (!cur.folders.has(seg)) cur.folders.set(seg, { name: seg, path: acc, folders: new Map(), maps: [] });
+    cur = cur.folders.get(seg);
+  }
+  return cur;
+}
+
+function getLibCollapsedSet() {
+  if (state.libCollapsed) return state.libCollapsed;
+  try {
+    const raw = localStorage.getItem(LIB_COLLAPSED_KEY);
+    if (raw) {
+      const arr = JSON.parse(raw);
+      if (Array.isArray(arr)) { state.libCollapsed = new Set(arr.map(String)); return state.libCollapsed; }
+    }
+  } catch { /* ignore */ }
+  state.libCollapsed = null;
+  return null;
+}
+
+function saveLibCollapsed() {
+  try { localStorage.setItem(LIB_COLLAPSED_KEY, JSON.stringify([...state.libCollapsed])); } catch { /* ignore */ }
+}
+
+// 默认：一级分类展开，更深层级折叠（首次使用）
+function materializeCollapsed() {
+  if (state.libCollapsed) return state.libCollapsed;
+  const set = new Set();
+  for (const p of state.folders || []) if (p.split('/').length > 1) set.add(p);
+  state.libCollapsed = set;
+  return set;
+}
+
+function isFolderCollapsed(path) {
+  const set = getLibCollapsedSet();
+  if (!set) return path.split('/').length > 1;
+  return set.has(path);
+}
+
+function setFolderCollapsed(path, collapsed) {
+  const set = materializeCollapsed();
+  if (collapsed) set.add(path); else set.delete(path);
+  saveLibCollapsed();
+}
+
+function ensureFolderExpanded(path) {
+  if (!path) return;
+  const set = materializeCollapsed();
+  let acc = '';
+  for (const seg of path.split('/')) {
+    acc = acc ? `${acc}/${seg}` : seg;
+    set.delete(acc);
+  }
+  saveLibCollapsed();
+}
+
+function expandFolderTree(path) {
+  ensureFolderExpanded(path);
+  renderMapList();
+}
+
+function folderTotalMaps(node) {
+  let n = node.maps.length;
+  for (const ch of node.folders.values()) n += folderTotalMaps(ch);
+  return n;
+}
+
+function buildLibTree(maps) {
+  const root = libTreeRoot();
+  for (const f of state.folders || []) {
+    if (!f) continue;
+    ensureFolderMap(root, f.split('/'), f);
+  }
+  for (const m of maps) {
+    const folder = String(m.folder || '');
+    const node = folder ? ensureFolderMap(root, folder.split('/'), folder) : root;
+    node.maps.push(m);
+  }
+  return root;
+}
+
 async function loadMaps() {
-  const { maps } = await api('/api/maps');
-  state.maps = maps;
+  const res = await api('/api/maps');
+  state.maps = res.maps || [];
+  state.folders = Array.isArray(res.folders) ? res.folders : (await api('/api/folders').then((r) => r.folders || []).catch(() => []));
+  // 清理已不存在的折叠记录（保留未知路径也无妨，但避免无限增长）
+  if (state.libCollapsed) {
+    const valid = new Set(state.folders);
+    for (const p of [...state.libCollapsed]) if (!valid.has(p)) state.libCollapsed.delete(p);
+  }
   renderMapList();
 }
 
 function renderMapList() {
   els.mapList.innerHTML = '';
-  if (!state.maps.length) {
+  if (!state.maps.length && !(state.folders || []).length) {
     els.mapList.appendChild(make('div', 'map-empty', '还没有 Neuron。点右上角「新建」，或导入一个 XMind 文件。'));
     return;
   }
-  for (const meta of state.maps) {
-    const item = make('div', 'map-item' + (meta.id === state.currentMapId ? ' active' : ''));
-    item.title = '单击打开这张脑图 · Shift+单击在新窗口打开（参考窗）' + (meta.fileName ? '（库内文件：' + meta.fileName + '）' : '');
-    item.appendChild(make('div', 'mi-title', meta.title));
-    item.appendChild(make('div', 'mi-meta', `${meta.nodeCount} 个神经元`));
-    const ren = make('button', 'mi-ren', '✎');
-    ren.title = '重命名（改完按 Enter 保存，Esc 取消）';
-    ren.type = 'button';
-    ren.addEventListener('click', (e) => {
-      e.stopPropagation();
-      startRenameMap(meta, item);
+  const q = String(state.libFilterText || '').trim().toLowerCase();
+  let maps = state.maps;
+  if (q) {
+    maps = state.maps.filter((m) => {
+      const title = String(m.title || '').toLowerCase();
+      const folder = String(m.folder || '').toLowerCase();
+      return title.includes(q) || folder.includes(q) || (m.folder || '').toLowerCase().split('/').some((s) => s.includes(q));
     });
-    item.appendChild(ren);
-    const exp = make('button', 'mi-exp', '⬇');
-    exp.title = '另存为 .neuron 单文件（自己选保存位置，含图片 / 视频 / 文档附件；以后用顶栏「打开」即可载入）';
-    exp.type = 'button';
-    exp.addEventListener('click', (e) => {
-      e.stopPropagation();
-      saveMapAsFile(meta.id);
-    });
-    item.appendChild(exp);
-    const del = make('button', 'mi-del', '×');
-    del.title = '删除脑图';
-    del.type = 'button';
-    del.addEventListener('click', (e) => {
-      e.stopPropagation();
-      deleteMap(meta);
-    });
-    item.appendChild(del);
-    item.addEventListener('click', (e) => {
-      // 统一约定：Shift+单击 = 新窗口打开（这里是参考窗）；单击 = 在当前窗口打开
-      if (e.shiftKey) openRefWindow({ mapId: meta.id });
-      else openMap(meta.id, { pushHistory: true });
-    });
-    els.mapList.appendChild(item);
   }
+  const tree = buildLibTree(maps);
+  const frag = document.createDocumentFragment();
+  // 根目录（未分类）的脑图
+  tree.maps.sort((a, b) => String(a.title).localeCompare(String(b.title), 'zh-CN', { numeric: true }));
+  for (const meta of tree.maps) frag.appendChild(buildMapItem(meta, 0));
+  const renderFolder = (node, depth) => {
+    const folders = [...node.folders.values()].sort((a, b) => a.name.localeCompare(b.name, 'zh-CN', { numeric: true }));
+    for (const f of folders) {
+      const count = folderTotalMaps(f);
+      if (q && count === 0 && !f.name.toLowerCase().includes(q)) continue;
+      const collapsed = q ? false : isFolderCollapsed(f.path);
+      const row = make('div', 'folder-item' + (collapsed ? ' collapsed' : ''));
+      row.dataset.folder = f.path;
+      row.style.setProperty('--depth', String(depth));
+      row.title = f.path + ' · 单击展开/收起 · 可把脑图拖到这里归类';
+      row.appendChild(make('span', 'fi-caret', '▾'));
+      row.appendChild(make('span', 'fi-ico', collapsed ? '📁' : '📂'));
+      row.appendChild(make('span', 'fi-name', f.name));
+      row.appendChild(make('span', 'fi-count', String(count)));
+      const acts = make('span', 'fi-actions');
+      const addBtn = make('button', 'fi-btn', '＋');
+      addBtn.type = 'button';
+      addBtn.title = '在此文件夹下新建子文件夹';
+      addBtn.addEventListener('click', (e) => { e.stopPropagation(); promptNewFolder(f.path); });
+      const renBtn = make('button', 'fi-btn', '✎');
+      renBtn.type = 'button';
+      renBtn.title = '重命名 / 移动文件夹';
+      renBtn.addEventListener('click', (e) => { e.stopPropagation(); promptRenameFolder(f.path); });
+      const delBtn = make('button', 'fi-btn fi-del', '×');
+      delBtn.type = 'button';
+      delBtn.title = '删除空文件夹';
+      delBtn.addEventListener('click', (e) => { e.stopPropagation(); deleteFolder(f.path); });
+      acts.append(addBtn, renBtn, delBtn);
+      row.appendChild(acts);
+      row.addEventListener('click', () => {
+        if (q) return;
+        setFolderCollapsed(f.path, !isFolderCollapsed(f.path));
+        renderMapList();
+      });
+      row.addEventListener('dragover', (e) => {
+        if (!e.dataTransfer?.types?.includes('text/mindlink-map')) return;
+        e.preventDefault();
+        e.dataTransfer.dropEffect = 'move';
+        row.classList.add('drop-target');
+      });
+      row.addEventListener('dragleave', () => row.classList.remove('drop-target'));
+      row.addEventListener('drop', async (e) => {
+        const id = e.dataTransfer?.getData('text/mindlink-map');
+        row.classList.remove('drop-target');
+        if (!id) return;
+        e.preventDefault();
+        e.stopPropagation();
+        await moveMapToFolder(id, f.path);
+      });
+      frag.appendChild(row);
+      if (!collapsed) {
+        f.maps.sort((a, b) => String(a.title).localeCompare(String(b.title), 'zh-CN', { numeric: true }));
+        for (const meta of f.maps) frag.appendChild(buildMapItem(meta, depth + 1));
+        renderFolder(f, depth + 1);
+      }
+    }
+  };
+  renderFolder(tree, 0);
+  if (q) {
+    const info = make('div', 'map-empty', maps.length ? `筛选到 ${maps.length} 张脑图（清空筛选恢复文件夹树）` : '没有匹配的文件夹或脑图');
+    frag.appendChild(info);
+  }
+  els.mapList.appendChild(frag);
+}
+
+function buildMapItem(meta, depth = 0) {
+  const item = make('div', 'map-item' + (meta.id === state.currentMapId ? ' active' : ''));
+  item.dataset.mapId = meta.id;
+  item.style.paddingLeft = `${10 + depth * 14}px`;
+  item.title = '单击打开这张脑图 · Shift+单击在新窗口打开（参考窗）'
+    + (meta.folder ? ' · 文件夹：' + meta.folder : '')
+    + (meta.fileName ? '（库内文件：' + meta.fileName + '）' : '');
+  item.appendChild(make('div', 'mi-title', meta.title));
+  item.appendChild(make('div', 'mi-meta', `${meta.nodeCount} 个神经元`));
+  const ren = make('button', 'mi-ren', '✎');
+  ren.title = '重命名（改完按 Enter 保存，Esc 取消）';
+  ren.type = 'button';
+  ren.addEventListener('click', (e) => {
+    e.stopPropagation();
+    startRenameMap(meta, item);
+  });
+  item.appendChild(ren);
+  const move = make('button', 'mi-folder-btn', '⇄');
+  move.title = '移动到分类文件夹…（也可以直接把脑图拖到左侧文件夹上）';
+  move.type = 'button';
+  move.addEventListener('click', (e) => {
+    e.stopPropagation();
+    promptMoveMap(meta);
+  });
+  item.appendChild(move);
+  const exp = make('button', 'mi-exp', '⬇');
+  exp.title = '另存为 .neuron 单文件（自己选保存位置，含图片 / 视频 / 文档附件；以后用顶栏「打开」即可载入）';
+  exp.type = 'button';
+  exp.addEventListener('click', (e) => {
+    e.stopPropagation();
+    saveMapAsFile(meta.id);
+  });
+  item.appendChild(exp);
+  const del = make('button', 'mi-del', '×');
+  del.title = '删除脑图';
+  del.type = 'button';
+  del.addEventListener('click', (e) => {
+    e.stopPropagation();
+    deleteMap(meta);
+  });
+  item.appendChild(del);
+  item.draggable = true;
+  item.addEventListener('dragstart', (e) => {
+    e.dataTransfer.setData('text/mindlink-map', meta.id);
+    e.dataTransfer.effectAllowed = 'move';
+    item.classList.add('dragging');
+  });
+  item.addEventListener('dragend', () => item.classList.remove('dragging'));
+  item.addEventListener('click', (e) => {
+    // 统一约定：Shift+单击 = 新窗口打开（这里是参考窗）；单击 = 在当前窗口打开
+    if (e.shiftKey) openRefWindow({ mapId: meta.id });
+    else openMap(meta.id, { pushHistory: true });
+  });
+  return item;
+}
+
+// ---------- 分类文件夹对话框 ----------
+let libModalResolve = null;
+let libModalRequired = false;
+
+function closeLibModal(value = null) {
+  if (els.libModal) els.libModal.classList.add('hidden');
+  const resolve = libModalResolve;
+  libModalResolve = null;
+  libModalRequired = false;
+  if (resolve) resolve(value);
+}
+
+function libAskText({ title, label, value = '', placeholder = '', hint = '', list = null, required = true, okText = '确定' }) {
+  if (!els.libModal) return Promise.resolve(null);
+  els.libModalTitle.textContent = title;
+  els.libModalOk.textContent = okText;
+  els.libModalBody.innerHTML = '';
+  if (label) els.libModalBody.appendChild(make('label', '', label));
+  const input = document.createElement('input');
+  input.type = 'text';
+  input.value = value;
+  input.placeholder = placeholder;
+  input.autocomplete = 'off';
+  input.spellcheck = false;
+  if (list) {
+    const dlId = 'libList_' + Math.random().toString(36).slice(2, 8);
+    const dl = document.createElement('datalist');
+    dl.id = dlId;
+    for (const opt of list) {
+      const o = document.createElement('option');
+      o.value = opt;
+      dl.appendChild(o);
+    }
+    els.libModalBody.appendChild(dl);
+    input.setAttribute('list', dlId);
+  }
+  els.libModalBody.appendChild(input);
+  const err = make('div', 'lib-err');
+  els.libModalBody.appendChild(err);
+  if (hint) els.libModalBody.appendChild(make('div', 'lib-hint', hint));
+  libModalRequired = required;
+  els.libModal.classList.remove('hidden');
+  setTimeout(() => { input.focus(); input.select(); }, 0);
+  return new Promise((resolve) => {
+    libModalResolve = resolve;
+    const submit = () => {
+      const val = input.value.trim();
+      if (required && !val) { err.textContent = '不能为空'; input.focus(); return; }
+      closeLibModal(val);
+    };
+    input.addEventListener('keydown', (e) => {
+      e.stopPropagation();
+      if (e.key === 'Enter') { e.preventDefault(); submit(); }
+      else if (e.key === 'Escape') { e.preventDefault(); closeLibModal(null); }
+    });
+    els.libModalOk.onclick = submit;
+    els.libModalCancel.onclick = () => closeLibModal(null);
+    els.libModalClose.onclick = () => closeLibModal(null);
+  });
+}
+
+async function promptNewFolder(parentPath = '') {
+  const name = await libAskText({
+    title: '新建分类文件夹',
+    label: parentPath ? `在「${parentPath}」下新建` : '新建文件夹（可用 / 建多级，例如 学习/Unity）',
+    placeholder: '文件夹名',
+    hint: '文件夹只影响 Neuron 库侧栏的归类，不会改变脑图内容；可以随时重命名或把脑图拖进拖出。',
+  });
+  if (name === null) return;
+  const full = parentPath ? `${parentPath}/${name}` : name;
+  try {
+    const res = await api('/api/folders', jsonOptions('POST', { path: full }));
+    ensureFolderExpanded(res.folder);
+    await loadMaps();
+    toast(`已新建文件夹「${res.folder}」`);
+  } catch (err) {
+    toast('新建文件夹失败：' + (err.message || err));
+  }
+}
+
+async function promptRenameFolder(from) {
+  const to = await libAskText({
+    title: '重命名 / 移动文件夹',
+    label: '文件夹完整路径（修改后，里面所有子文件夹和脑图都会一起移动）',
+    value: from,
+    hint: '例如把「学习文件/1_code」改成「编程/代码」。目标父文件夹会自动创建。',
+  });
+  if (to === null || to === from) return;
+  try {
+    await api('/api/folders', jsonOptions('PUT', { from, to }));
+    if (state.libCollapsed) {
+      for (const p of [...state.libCollapsed]) if (p === from || p.startsWith(from + '/')) state.libCollapsed.delete(p);
+      saveLibCollapsed();
+    }
+    ensureFolderExpanded(to);
+    await loadMaps();
+    toast(`已更新为「${to}」`);
+  } catch (err) {
+    toast('重命名失败：' + (err.message || err));
+  }
+}
+
+async function deleteFolder(path) {
+  if (!confirm(`删除空文件夹「${path}」？\n（只有里面没有脑图和子文件夹时才允许删除，不会删除任何脑图）`)) return;
+  try {
+    await api('/api/folders?path=' + encodeURIComponent(path), { method: 'DELETE' });
+    if (state.libCollapsed) { state.libCollapsed.delete(path); saveLibCollapsed(); }
+    await loadMaps();
+    toast(`已删除文件夹「${path}」`);
+  } catch (err) {
+    toast('删除失败：' + (err.message || err));
+  }
+}
+
+async function moveMapToFolder(mapId, folder) {
+  const meta = state.maps.find((m) => m.id === mapId);
+  if (!meta) return;
+  try {
+    await flushSave();
+    const saved = await api(`/api/maps/${mapId}/move`, jsonOptions('POST', { folder }));
+    state.maps = state.maps.map((m) => (m.id === saved.id ? { ...m, folder: saved.folder } : m));
+    if (saved.folder) ensureFolderExpanded(saved.folder);
+    state.folders = await api('/api/folders').then((r) => r.folders || []).catch(() => state.folders);
+    renderMapList();
+    toast(saved.folder ? `已移动到「${saved.folder}」` : '已移回根目录');
+  } catch (err) {
+    toast('移动失败：' + (err.message || err));
+  }
+}
+
+async function promptMoveMap(meta) {
+  const list = ['', ...(state.folders || [])];
+  const folder = await libAskText({
+    title: `移动「${meta.title}」到文件夹`,
+    label: '目标文件夹路径（留空 = 根目录；可直接输入新路径，会自动创建）',
+    value: meta.folder || '',
+    placeholder: '例如 学习文件/Unity',
+    list,
+    required: false,
+    hint: '也可以直接把这个脑图拖到左侧任意文件夹行上。',
+    okText: '移动',
+  });
+  if (folder === null) return;
+  await moveMapToFolder(meta.id, folder);
 }
 
 // 库内重命名：悬停条目点 ✎ → 原地输入，Enter / 失焦保存，Esc 取消
@@ -935,6 +1283,8 @@ async function openMap(mapId, { nodeId = null, pushHistory = true, focus = false
     state.selectedNodeId = null;
     els.mapTitle.textContent = rec.title;
     els.emptyState.classList.add('hidden');
+    if (rec.folder) ensureFolderExpanded(rec.folder);
+    if (state.libFilterText) { state.libFilterText = ''; if (els.libFilter) els.libFilter.value = ''; }
     renderMapList();
 
     const data = structuredClone(rec.data);
@@ -1112,7 +1462,7 @@ async function saveNow() {
     state.resolvedLinks = saved.resolvedLinks || {};
     state.incomingLinks = saved.incomingLinks || {};
     const summary = {
-      id: saved.id, title: saved.title, fileName: saved.fileName,
+      id: saved.id, title: saved.title, folder: saved.folder || '', fileName: saved.fileName,
       createdAt: saved.createdAt, updatedAt: saved.updatedAt, nodeCount: saved.nodeCount,
     };
     state.maps = state.maps.map((m) => (m.id === saved.id ? summary : m));
@@ -3329,6 +3679,17 @@ function bindEvents() {
   }, true);
   els.btnNew.addEventListener('click', createNewMap);
   els.btnRefresh.addEventListener('click', () => loadMaps().catch((err) => toast(err.message)));
+  els.btnNewFolder?.addEventListener('click', () => promptNewFolder(''));
+  els.libFilter?.addEventListener('input', () => {
+    state.libFilterText = els.libFilter.value || '';
+    renderMapList();
+  });
+  document.addEventListener('keydown', (e) => {
+    if (e.key === 'Escape' && els.libModal && !els.libModal.classList.contains('hidden')) {
+      e.stopPropagation();
+      closeLibModal(null);
+    }
+  }, true);
   els.btnBack.addEventListener('click', () => goHistory(-1));
   els.btnForward.addEventListener('click', () => goHistory(1));
   els.fileImport.addEventListener('change', (e) => {
