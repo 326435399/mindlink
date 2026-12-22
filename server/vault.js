@@ -2,6 +2,8 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import crypto from 'node:crypto';
+import { spawn, spawnSync } from 'node:child_process';
+import os from 'node:os';
 import { unzipSync, zipSync, strToU8, strFromU8 } from 'fflate';
 
 export const MAP_EXT = '.mind.json';
@@ -16,6 +18,18 @@ const ASSET_EXT_BY_MIME = {
   'image/bmp': 'bmp',
   'video/mp4': 'mp4',
   'video/webm': 'webm',
+  'video/ogg': 'ogv',
+  'video/3gpp': '3gp',
+  'video/quicktime': 'mov',
+  'video/x-matroska': 'mkv',
+  'video/matroska': 'mkv',
+  'video/mp2t': 'ts',
+  'video/mpeg': 'mpg',
+  'video/x-msvideo': 'avi',
+  'video/avi': 'avi',
+  'video/x-ms-wmv': 'wmv',
+  'video/x-flv': 'flv',
+  'video/x-m4v': 'm4v',
   'text/markdown': 'md',
   'text/x-markdown': 'md',
   'text/plain': 'txt',
@@ -33,6 +47,20 @@ const ASSET_MIME_BY_EXT = {
   bmp: 'image/bmp',
   mp4: 'video/mp4',
   webm: 'video/webm',
+  m4v: 'video/x-m4v',
+  mov: 'video/quicktime',
+  mkv: 'video/x-matroska',
+  ts: 'video/mp2t',
+  m2ts: 'video/mp2t',
+  mts: 'video/mp2t',
+  avi: 'video/x-msvideo',
+  wmv: 'video/x-ms-wmv',
+  flv: 'video/x-flv',
+  ogv: 'video/ogg',
+  ogg: 'video/ogg',
+  '3gp': 'video/3gpp',
+  mpg: 'video/mpeg',
+  mpeg: 'video/mpeg',
   md: 'text/markdown; charset=utf-8',
   markdown: 'text/markdown; charset=utf-8',
   txt: 'text/plain; charset=utf-8',
@@ -48,8 +76,151 @@ const DOC_KIND_BY_EXT = {
   docx: 'docx',
   doc: 'doc',
 };
+const VIDEO_EXTS = new Set([
+  'mp4', 'webm', 'm4v', 'mov', 'mkv', 'ts', 'm2ts', 'mts', 'avi',
+  'wmv', 'flv', 'ogv', 'ogg', '3gp', 'mpg', 'mpeg',
+]);
+// 浏览器 <video> 原生可播放的容器：其它视频在服务端用 ffmpeg 转成 mp4（H.264 + AAC）
+const BROWSER_VIDEO_EXTS = new Set(['mp4', 'webm', 'ogv', 'ogg', 'm4v', '3gp']);
 const IMAGE_MAX_W = 280;
 const IMAGE_MAX_H = 240;
+
+let ffmpegCache;
+/** 查找可用的 ffmpeg（环境变量 MINDLINK_FFMPEG / PATH / Windows 常见安装位置如 Krita 内置） */
+function findFfmpeg() {
+  if (ffmpegCache !== undefined) return ffmpegCache;
+  const candidates = [];
+  if (process.env.MINDLINK_FFMPEG) candidates.push(process.env.MINDLINK_FFMPEG);
+  candidates.push(process.platform === 'win32' ? 'ffmpeg.exe' : 'ffmpeg');
+  if (process.platform === 'win32') {
+    const roots = [process.env.ProgramFiles || 'C:////Program Files', process.env['ProgramFiles(x86)'] || 'C:////Program Files (x86)'];
+    for (const root of roots) {
+      try {
+        for (const name of fs.readdirSync(root)) {
+          if (/^(krita|ffmpeg|handbrake|shotcut)/i.test(name)) {
+            candidates.push(path.join(root, name, 'bin', 'ffmpeg.exe'));
+            candidates.push(path.join(root, name, 'ffmpeg.exe'));
+          }
+        }
+      } catch { /* ignore */ }
+    }
+  }
+  for (const bin of candidates) {
+    try {
+      const r = spawnSync(bin, ['-version'], { stdio: 'ignore', timeout: 4000, windowsHide: true });
+      if (r.status === 0) { ffmpegCache = bin; return bin; }
+    } catch { /* try next */ }
+  }
+  ffmpegCache = null;
+  return null;
+}
+
+let ffmpegEncodersCache = null;
+function getFfmpegEncoders(bin) {
+  if (ffmpegEncodersCache) return ffmpegEncodersCache;
+  const set = new Set();
+  try {
+    const r = spawnSync(bin, ['-hide_banner', '-encoders'], { encoding: 'utf8', timeout: 6000, windowsHide: true });
+    for (const line of String(r.stdout || '').split(/\r?\n/)) {
+      const m = /^\s*[VAS][.A-Z]{5}\s+([A-Za-z0-9_]+)/.exec(line);
+      if (m) set.add(m[1]);
+    }
+  } catch { /* ignore */ }
+  ffmpegEncodersCache = set;
+  return set;
+}
+
+function runFfmpeg(bin, args, timeoutMs = 15 * 60 * 1000) {
+  return new Promise((resolve, reject) => {
+    let stderr = '';
+    let child;
+    try {
+      child = spawn(bin, args, { windowsHide: true, stdio: ['ignore', 'ignore', 'pipe'] });
+    } catch (err) {
+      reject(err);
+      return;
+    }
+    const timer = setTimeout(() => {
+      try { child.kill('SIGKILL'); } catch { /* ignore */ }
+      reject(new Error('视频转码超时'));
+    }, timeoutMs);
+    child.stderr.on('data', (d) => {
+      stderr += String(d);
+      if (stderr.length > 6000) stderr = stderr.slice(-3000);
+    });
+    child.on('error', (err) => { clearTimeout(timer); reject(err); });
+    child.on('close', (code) => {
+      clearTimeout(timer);
+      if (code === 0) resolve();
+      else reject(new Error(`ffmpeg 退出码 ${code}：${stderr.trim().slice(-260)}`));
+    });
+  });
+}
+
+/** 读原始视频的视频 / 音频编码名，判断是否可以直接无损换封装成浏览器可播的 MP4（只认 H.264 + AAC/MP3） */
+function probeCodecs(ffmpeg, input) {
+  const ffprobe = path.join(path.dirname(ffmpeg), process.platform === 'win32' ? 'ffprobe.exe' : 'ffprobe');
+  const probeBin = fs.existsSync(ffprobe) ? ffprobe : null;
+  const read = (args) => {
+    const r = spawnSync(probeBin || ffmpeg, args, { encoding: 'utf8', timeout: 10000, windowsHide: true });
+    return String(r.stdout || '') + String(r.stderr || '');
+  };
+  let video = '';
+  let audio = '';
+  try {
+    if (probeBin) {
+      video = read(['-v', 'error', '-select_streams', 'v:0', '-show_entries', 'stream=codec_name', '-of', 'default=nw=1:nk=1', input]).trim().split(/\r?\n/)[0] || '';
+      audio = read(['-v', 'error', '-select_streams', 'a:0', '-show_entries', 'stream=codec_name', '-of', 'default=nw=1:nk=1', input]).trim().split(/\r?\n/)[0] || '';
+    } else {
+      const out = read(['-hide_banner', '-i', input]);
+      const vm = /Stream #[^\n]*Video: ([a-z0-9_]+)/i.exec(out);
+      const am = /Stream #[^\n]*Audio: ([a-z0-9_]+)/i.exec(out);
+      if (vm) video = vm[1].toLowerCase();
+      if (am) audio = am[1].toLowerCase();
+    }
+  } catch { /* ignore */ }
+  return { video: video.toLowerCase(), audio: audio.toLowerCase() };
+}
+
+/** 把浏览器不能直接播放的视频（mkv / ts / avi / mov / flv / wmv …）转成 mp4，返回 mp4 二进制 */
+async function transcodeVideoToMp4(ffmpeg, buffer, ext) {
+  const tmpDir = path.join(os.tmpdir(), 'mindlink-transcode');
+  fs.mkdirSync(tmpDir, { recursive: true });
+  const tag = `${process.pid}-${Date.now()}-${crypto.randomBytes(4).toString('hex')}`;
+  const input = path.join(tmpDir, `in-${tag}.${ext || 'video'}`);
+  const out1 = path.join(tmpDir, `out-${tag}-remux.mp4`);
+  const out2 = path.join(tmpDir, `out-${tag}-enc.mp4`);
+  fs.writeFileSync(input, buffer);
+  try {
+    // 1) 仅当视频已经是 H.264（音频 AAC/MP3/无）时才无损换封装成 MP4，避免把 MPEG-4 Part 2 等浏览器不支持的编码直接塞进 mp4
+    const codecs = probeCodecs(ffmpeg, input);
+    const remuxOk = codecs.video === 'h264' && (!codecs.audio || codecs.audio === 'aac' || codecs.audio === 'mp3');
+    if (remuxOk) {
+      try {
+        await runFfmpeg(ffmpeg, ['-y', '-v', 'error', '-i', input, '-map', '0:v:0?', '-map', '0:a:0?', '-c', 'copy', '-movflags', '+faststart', out1]);
+        if (fs.existsSync(out1) && fs.statSync(out1).size > 0) return fs.readFileSync(out1);
+      } catch { /* 换封装不兼容，走重新编码 */ }
+    }
+    // 2) 兜底重新编码 H.264 + AAC（兼容所有浏览器）；不同 ffmpeg 构建可用编码器不同（如 Krita 自带的是 libopenh264）
+    const enc = getFfmpegEncoders(ffmpeg);
+    let vArgs;
+    if (enc.has('libx264')) vArgs = ['-c:v', 'libx264', '-preset', 'veryfast', '-crf', '23', '-pix_fmt', 'yuv420p'];
+    else if (enc.has('libopenh264')) vArgs = ['-c:v', 'libopenh264', '-b:v', '2500k', '-g', '30', '-pix_fmt', 'yuv420p'];
+    else if (enc.has('mpeg4')) vArgs = ['-c:v', 'mpeg4', '-q:v', '4', '-pix_fmt', 'yuv420p'];
+    else vArgs = ['-c:v', 'mpeg4'];
+    const aArgs = enc.has('aac') ? ['-c:a', 'aac', '-b:a', '160k'] : ['-c:a', 'aac'];
+    await runFfmpeg(ffmpeg, [
+      '-y', '-v', 'error', '-i', input,
+      '-map', '0:v:0?', '-map', '0:a:0?',
+      ...vArgs, ...aArgs,
+      '-movflags', '+faststart', out2,
+    ]);
+    if (!fs.existsSync(out2) || fs.statSync(out2).size === 0) throw new Error('转码输出为空');
+    return fs.readFileSync(out2);
+  } finally {
+    for (const f of [input, out1, out2]) { try { fs.rmSync(f, { force: true }); } catch { /* ignore */ } }
+  }
+}
 
 function extFromName(name) {
   const m = String(name || '').toLowerCase().match(/\.([a-z0-9]+)$/);
@@ -373,7 +544,7 @@ export class Vault {
     if (!ASSET_MIME_BY_EXT[ext]) ext = normalizeExt(ASSET_EXT_BY_MIME[String(mime).toLowerCase()] || '');
     if (!ASSET_MIME_BY_EXT[ext]) {
       throw new Error(
-        `不支持的文件类型：${mime || ext || '未知'}（支持 png / jpg / gif / webp / svg / bmp / mp4 / webm / md / txt / pdf / docx / doc）`
+        `不支持的文件类型：${mime || ext || '未知'}（支持 png / jpg / gif / webp / svg / bmp / mp4 / webm / mkv / ts / avi / mov / flv / wmv 等常见视频 / md / txt / pdf / docx / doc）`
       );
     }
     const hash = crypto.createHash('sha256').update(buffer).digest('hex').slice(0, 20);
@@ -385,7 +556,7 @@ export class Vault {
       fs.writeFileSync(tmp, buffer);
       fs.renameSync(tmp, full);
     }
-    const isVideo = ext === 'mp4' || ext === 'webm';
+    const isVideo = VIDEO_EXTS.has(ext);
     const docKind = DOC_KIND_BY_EXT[ext] || '';
     const result = {
       url: `/assets/${fileName}`,
@@ -395,6 +566,7 @@ export class Vault {
       fileName,
       kind: isVideo ? 'video' : docKind ? 'document' : 'image',
     };
+    if (isVideo) result.playable = BROWSER_VIDEO_EXTS.has(ext);
     if (docKind) result.docKind = docKind;
     if (!isVideo && !docKind) {
       const dims = imageDimensions(buffer, ext) || { width: 240, height: 160 };
@@ -405,6 +577,38 @@ export class Vault {
       result.height = display.height;
     }
     return result;
+  }
+
+  /** 上传入口使用：非浏览器原生视频（mkv / ts / avi / mov …）先保存原件；能转码则转成 mp4 */
+  async saveAssetPlayable(buffer, { mime = '', filename = '' } = {}) {
+    let ext = normalizeExt(extFromName(filename));
+    if (!ASSET_MIME_BY_EXT[ext]) ext = normalizeExt(ASSET_EXT_BY_MIME[String(mime).toLowerCase()] || '');
+    if (!VIDEO_EXTS.has(ext) || BROWSER_VIDEO_EXTS.has(ext)) return this.saveAsset(buffer, { mime, filename });
+    const ffmpeg = findFfmpeg();
+    if (ffmpeg) {
+      try {
+        const mp4 = await transcodeVideoToMp4(ffmpeg, buffer, ext);
+        const base = String(filename || 'video').replace(/\.[^.]+$/, '') || 'video';
+        const saved = this.saveAsset(mp4, { mime: 'video/mp4', filename: `${base}.mp4` });
+        saved.name = filename || saved.name;
+        saved.converted = true;
+        saved.convertedFrom = ext;
+        saved.originalExt = ext;
+        saved.playable = true;
+        return saved;
+      } catch (err) {
+        const saved = this.saveAsset(buffer, { mime, filename });
+        saved.playable = false;
+        saved.needsPlayer = true;
+        saved.convertError = err.message || String(err);
+        return saved;
+      }
+    }
+    const saved = this.saveAsset(buffer, { mime, filename });
+    saved.playable = false;
+    saved.needsPlayer = true;
+    saved.transcodeSkipped = true;
+    return saved;
   }
 
   /** 读取并转换文档附件用于在线预览：Markdown / TXT / PDF / Word(.docx) */

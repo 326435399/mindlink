@@ -18,7 +18,27 @@ const MIME = {
   '.json': 'application/json; charset=utf-8',
   '.svg': 'image/svg+xml',
   '.png': 'image/png',
+  '.gif': 'image/gif',
+  '.jpg': 'image/jpeg',
+  '.jpeg': 'image/jpeg',
+  '.webp': 'image/webp',
   '.ico': 'image/x-icon',
+  '.mp4': 'video/mp4',
+  '.m4v': 'video/x-m4v',
+  '.webm': 'video/webm',
+  '.mkv': 'video/x-matroska',
+  '.ts': 'video/mp2t',
+  '.m2ts': 'video/mp2t',
+  '.mts': 'video/mp2t',
+  '.mov': 'video/quicktime',
+  '.avi': 'video/x-msvideo',
+  '.wmv': 'video/x-ms-wmv',
+  '.flv': 'video/x-flv',
+  '.ogv': 'video/ogg',
+  '.ogg': 'video/ogg',
+  '.3gp': 'video/3gpp',
+  '.mpg': 'video/mpeg',
+  '.mpeg': 'video/mpeg',
 };
 const MAX_BODY = 200 * 1024 * 1024;
 
@@ -276,7 +296,7 @@ export function createHttpServer(vault) {
         const rawName = String(req.headers['x-file-name'] || '');
         let filename = rawName;
         try { filename = decodeURIComponent(rawName); } catch { /* keep raw */ }
-        const saved = vault.saveAsset(buf, { mime, filename });
+        const saved = await vault.saveAssetPlayable(buf, { mime, filename });
         return sendJson(res, 201, saved);
       }
 

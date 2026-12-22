@@ -571,3 +571,30 @@ test('移除双链 unlinkNodes：两边出链一起删，并清掉节点文字�
   assert.equal(vault.unlinkNodes('nope', 'a1', b.id, 'b1').status, 404);
   assert.equal(vault.unlinkNodes(a.id, 'a1', a.id, 'a1').status, 400);
 });
+
+test('视频扩展格式：mkv / ts / avi / mov 等按视频资源接收；转码失败时保留原文件并标记需本地播放器', async () => {
+  const { vault } = tempVault();
+  for (const [name, mime, ext] of [
+    ['录屏.mkv', 'video/x-matroska', 'mkv'],
+    ['直播.ts', 'video/mp2t', 'ts'],
+    ['老视频.avi', 'video/x-msvideo', 'avi'],
+    ['手机.mov', 'video/quicktime', 'mov'],
+    ['动画.flv', 'video/x-flv', 'flv'],
+  ]) {
+    const saved = vault.saveAsset(Buffer.from('fake ' + ext), { mime, filename: name });
+    assert.equal(saved.kind, 'video');
+    assert.equal(saved.mime, mime);
+    assert.match(saved.url, new RegExp('\\.' + ext + '$'));
+  }
+  // 坏数据走上传入口：不能转码时退回原文件并标记 needsPlayer（不抛异常）
+  const broken = await vault.saveAssetPlayable(Buffer.from('not a real video'), { mime: 'video/x-matroska', filename: '损坏.mkv' });
+  assert.equal(broken.kind, 'video');
+  assert.equal(broken.playable, false);
+  assert.equal(broken.needsPlayer, true);
+  assert.equal(broken.name, '损坏.mkv');
+  // 原生 mp4 不转码，直接可用
+  const mp4 = await vault.saveAssetPlayable(Buffer.from('fake mp4'), { mime: 'video/mp4', filename: '直接.mp4' });
+  assert.equal(mp4.kind, 'video');
+  assert.match(mp4.url, /\.mp4$/);
+  assert.equal(mp4.converted, undefined);
+});
