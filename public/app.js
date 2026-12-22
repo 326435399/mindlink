@@ -3208,7 +3208,14 @@ async function runGlobalSearch() {
 
 // ---------------- 新建 / 导入 ----------------
 async function createNewMap() {
-  const title = prompt('新脑图的标题', '未命名脑图');
+  // 用应用内对话框代替 window.prompt：Electron 桌面版不支持 prompt()，会直接抛错导致「新建」没反应
+  const title = await libAskText({
+    title: '新建脑图',
+    label: '新脑图的标题',
+    value: '未命名脑图',
+    placeholder: '脑图标题',
+    okText: '创建',
+  });
   if (title === null) return;
   try {
     await flushSave();
