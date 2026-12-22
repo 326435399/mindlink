@@ -219,7 +219,7 @@ body.narrow #graphApp.has-sel #gSideToggle { display: none; }
 .g-hover .gh-tags { display: flex; flex-wrap: wrap; gap: 4px; }
 .g-hover .np-tag { font-size: 10px; padding: 1px 6px; border-radius: 12px; background: var(--accent-soft); color: var(--accent); }
 
-/* ---------- 聚焦 / 链路模式状态条 ---------- */
+/* ---------- 聚焦状态条（🎯 聚焦：N 层知识链 + 允许点选换根 + 退出） ---------- */
 .g-modebar {
   position: absolute; top: 10px; left: 12px; z-index: 8;
   display: flex; align-items: center; gap: 8px; max-width: calc(100% - 24px);
@@ -228,6 +228,8 @@ body.narrow #graphApp.has-sel #gSideToggle { display: none; }
   box-shadow: 0 8px 24px rgba(15, 25, 45, .12);
 }
 .g-modebar.below { top: 52px; }
+.g-modebar .mode-reroot { flex: none; color: #8a5a00; font-size: 11px; gap: 3px; cursor: pointer; }
+.g-modebar .mode-reroot input { margin: 0; cursor: pointer; }
 .g-modebar b { font-weight: 600; white-space: nowrap; flex: none; }
 .g-modebar span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; min-width: 0; }
 .g-modebar .mode-exit {

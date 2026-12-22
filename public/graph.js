@@ -22,7 +22,6 @@ const els = {
   tree: $('gTree'),
   depth: $('gDepth'),
   focusBtn: $('gFocus'),
-  chainBtn: $('gChain'),
   fit: $('gFit'),
   refresh: $('gRefresh'),
   stats: $('gStats'),
@@ -37,7 +36,6 @@ const state = {
   mapColor: new Map(),
   hiddenMaps: new Set(),
   linkAdj: new Map(), // key -> { out: Set(key), in: Set(key) }（只算显式知识链接，不含层级）
-  childAdj: new Map(), // key -> Set(子节点 key)（层级树的向下边）
   showTree: true,
   search: '',
   matches: null, // Set | null
@@ -45,9 +43,10 @@ const state = {
   hoverKey: null,
   linkFrom: null, // 建链接模式：已选中的源节点 key（再点另一个节点即建立 源 → 目标）
   linkBusy: false,
-  focusMode: null, // null | 'hops'（沿知识链接跳 N 层）| 'chain'（链路模式：节点 + 子节点 + 链接可达部分）
+  focusMode: null, // null | 'hops'（聚焦：沿知识链接跳 N 层，只看这条链条网络）
   focusRoot: null,
-  filter: null, // Set(key) | null：聚焦 / 链路模式下允许显示的节点
+  rerootOnClick: false, // 聚焦模式下点选其它节点是否换根（默认关：点选只看详情，不跳视图）
+  filter: null, // Set(key) | null：聚焦模式下允许显示的节点
   tr: { x: 0, y: 0, k: 1 },
   cssW: 0,
   cssH: 0,
@@ -355,17 +354,11 @@ function buildModel(data, { preserve = false } = {}) {
   state.byKey = byKey;
   state.edges = (data.links || []).filter((e) => byKey.has(e.source) && byKey.has(e.target));
   state.linkAdj = new Map();
-  state.childAdj = new Map();
   const adjOf = (key) => {
     if (!state.linkAdj.has(key)) state.linkAdj.set(key, { out: new Set(), in: new Set() });
     return state.linkAdj.get(key);
   };
   for (const e of state.edges) {
-    if (e.kind === 'tree') {
-      if (!state.childAdj.has(e.source)) state.childAdj.set(e.source, new Set());
-      state.childAdj.get(e.source).add(e.target);
-      continue;
-    }
     if (e.kind !== 'link') continue;
     const a = adjOf(e.source);
     const b = adjOf(e.target);
@@ -410,7 +403,7 @@ function visibleNodes() {
   return out;
 }
 
-// ---------------- 聚焦（沿知识链接跳 N 层）/ 链路模式（节点 + 子节点 + 链接可达部分） ----------------
+// ---------------- 聚焦：从选中节点沿知识链接跳 N 层，只看这条链条网络 ----------------
 function readFocusDepth() {
   const rawText = String(els.depth?.value ?? '').trim();
   const raw = Number(rawText);
@@ -448,42 +441,16 @@ function computeHopSet(rootKey, depth) {
   return set;
 }
 
-// 链路模式：从选中节点出发，向下沿层级（子节点）或沿知识链接（任意方向）可达的全部节点，其余隐藏
-function computeChainSet(rootKey) {
-  const set = new Set();
-  if (!state.byKey.has(rootKey)) return set;
-  const queue = [rootKey];
-  set.add(rootKey);
-  while (queue.length) {
-    const k = queue.pop();
-    const push = (x) => {
-      if (x && state.byKey.has(x) && !set.has(x)) {
-        set.add(x);
-        queue.push(x);
-      }
-    };
-    for (const c of state.childAdj.get(k) || []) push(c);
-    for (const x of linkNeighbors(k)) push(x);
-  }
-  return set;
-}
-
 function computeFocusSet() {
   if (!state.focusMode || !state.focusRoot || !state.byKey.has(state.focusRoot)) return null;
-  return state.focusMode === 'chain' ? computeChainSet(state.focusRoot) : computeHopSet(state.focusRoot, readFocusDepth());
+  return computeHopSet(state.focusRoot, readFocusDepth());
 }
 
 function updateFocusButtons() {
-  const hops = state.focusMode === 'hops';
-  const chain = state.focusMode === 'chain';
-  if (els.focusBtn) {
-    els.focusBtn.classList.toggle('active', hops);
-    els.focusBtn.textContent = hops ? '🎯 退出聚焦' : '🎯 聚焦';
-  }
-  if (els.chainBtn) {
-    els.chainBtn.classList.toggle('active', chain);
-    els.chainBtn.textContent = chain ? '⛓ 退出链路' : '⛓ 链路模式';
-  }
+  const on = Boolean(state.focusMode);
+  if (!els.focusBtn) return;
+  els.focusBtn.classList.toggle('active', on);
+  els.focusBtn.textContent = on ? '🎯 退出聚焦' : '🎯 聚焦';
 }
 
 function renderModeBar() {
@@ -497,9 +464,24 @@ function renderModeBar() {
   }
   bar.textContent = '';
   bar.classList.remove('hidden');
-  const title = state.focusMode === 'chain' ? '⛓ 链路模式' : `🎯 聚焦 ${readFocusDepth()} 层`;
-  bar.appendChild(make('b', '', title));
-  bar.appendChild(make('span', '', `根：${shortTopic(root.topic, 20)} · 显示 ${state.filter?.size || 0} 个节点 · 点其它节点可换根`));
+  bar.appendChild(make('b', '', `🎯 聚焦 ${readFocusDepth()} 层`));
+  bar.appendChild(make('span', '', `根：${shortTopic(root.topic, 20)} · 显示 ${state.filter?.size || 0} 个节点 · ${state.rerootOnClick ? '点其它节点会换根' : '点其它节点只看详情'}`));
+  // 换根默认关闭：点其它节点只查看详情，勾选后才以新节点为根重算链条
+  const reroot = make('label', 'g-check mode-reroot');
+  reroot.title = '默认关闭：点其它节点只查看详情、焦点不跳；勾选后点其它节点会以它为新根重新展开链条（右键菜单「聚焦此节点」始终可以显式换根）';
+  const cb = document.createElement('input');
+  cb.type = 'checkbox';
+  cb.id = 'gReroot';
+  cb.checked = Boolean(state.rerootOnClick);
+  cb.addEventListener('change', () => {
+    state.rerootOnClick = cb.checked;
+    try { localStorage.setItem('mindlink.graphReroot', cb.checked ? '1' : '0'); } catch { /* ignore */ }
+    renderModeBar();
+    toast(cb.checked ? '已开启：聚焦时点其它节点会以它为新根' : '已关闭：聚焦时点其它节点只看详情，不换根');
+  });
+  reroot.appendChild(cb);
+  reroot.appendChild(document.createTextNode('允许点选换根'));
+  bar.appendChild(reroot);
   const exit = make('button', 'btn mode-exit', '退出 (Esc)');
   exit.type = 'button';
   exit.addEventListener('click', (e) => { e.stopPropagation(); exitFocus(true); });
@@ -519,11 +501,11 @@ function applyFocusFilter({ fit = false } = {}) {
   if (fit) fitView();
 }
 
-function enterFocus(mode, rootKey) {
+function enterFocus(rootKey) {
   const key = rootKey || state.selectedKey;
   const node = key ? state.byKey.get(key) : null;
   if (!node) {
-    toast('先在画布上选中一个节点，再' + (mode === 'chain' ? '进入链路模式' : '点「聚焦」'));
+    toast('先在画布上选中一个节点，再点「聚焦」');
     return;
   }
   if (state.linkFrom) cancelLinkMode();
@@ -537,20 +519,15 @@ function enterFocus(mode, rootKey) {
     renderDetail();
     refreshPreview();
   }
-  state.focusMode = mode;
+  state.focusMode = 'hops';
   state.focusRoot = key;
   applyFocusFilter({ fit: true });
   const count = state.filter?.size || 0;
-  if (mode === 'chain') {
-    toast(`⛓ 链路模式：${shortTopic(node.topic, 14)} 及其子节点、链接可达部分 · 显示 ${count} 个节点（点其它节点可换根 · Esc 退出）`, 3800);
-  } else {
-    toast(`🎯 已聚焦：${shortTopic(node.topic, 14)} 沿知识链接 ${readFocusDepth()} 层 · 显示 ${count} 个节点（点其它节点可换根 · Esc 退出）`, 3800);
-  }
+  toast(`🎯 已聚焦：${shortTopic(node.topic, 14)} 沿知识链接 ${readFocusDepth()} 层 · 显示 ${count} 个节点（Esc 退出；点其它节点只看详情，勾选「允许点选换根」才会换根）`, 4200);
 }
 
 function exitFocus(showToast = false) {
   if (!state.focusMode) return;
-  const was = state.focusMode;
   state.focusMode = null;
   state.focusRoot = null;
   state.filter = null;
@@ -559,7 +536,7 @@ function exitFocus(showToast = false) {
   renderStats();
   kick(0);
   fitView();
-  if (showToast) toast(was === 'chain' ? '已退出链路模式，显示全部神经元' : '已退出聚焦，显示全部神经元');
+  if (showToast) toast('已退出聚焦，显示全部神经元');
 }
 
 function recomputeMatches() {
@@ -606,7 +583,7 @@ function renderStats() {
   const c = state.data?.counts || { neurons: 0, knowledgeLinks: 0, treeLinks: 0 };
   const visible = visibleNodes().length;
   let text = `${c.neurons} 个神经元 · ${c.knowledgeLinks} 条知识链接 · ${c.treeLinks} 条层级连线`;
-  if (state.focusMode) text += state.focusMode === 'chain' ? ' · ⛓ 链路模式' : ` · 🎯 聚焦 ${readFocusDepth()} 层`;
+  if (state.focusMode) text += ` · 🎯 聚焦 ${readFocusDepth()} 层`;
   if (visible !== c.neurons) text += ` · 当前显示 ${visible}`;
   if (state.matches) text += ` · 匹配 ${state.matches.size}`;
   els.stats.textContent = text;
@@ -645,8 +622,8 @@ function setSelected(key, { center = false, zoom = null, keepLink = false } = {}
   if (key) {
     fitSideIfOverlay();
     if (center) centerOn(key, zoom);
-    // 聚焦 / 链路模式下选中了别的节点：以它为新的根重新计算链条
-    if (state.focusMode && key !== state.focusRoot) {
+    // 聚焦模式：只有勾选了「允许点选换根」才以新选中的节点为根重算；默认只查看详情，视图不动
+    if (state.focusMode && state.rerootOnClick && key !== state.focusRoot) {
       state.focusRoot = key;
       applyFocusFilter({ fit: true });
     }
@@ -965,10 +942,9 @@ function renderDetail() {
       '按住鼠标中键拖动：平移画布；滚轮：缩放',
       '单击圆点：在这里看详情，下方预览这个节点的内容',
       '鼠标移到圆点上：鼠标右下角跟随显示这个节点的内容预览',
-      '右键圆点：打开节点菜单（主视图聚焦 / 新窗口打开 / 建链接 / 聚焦 / 链路模式）',
+      '右键圆点：打开节点菜单（主视图聚焦 / 新窗口打开 / 建链接 / 聚焦此节点）',
       '选中节点后点「链接到另一个节点」，再点目标圆点：直接建立双向知识链接',
-      '顶栏「聚焦」：只看选中节点沿知识链接跳 N 层的链条网络（层数可调）',
-      '顶栏「链路模式」：只看选中节点、它的子节点，以及和它们有链接联系的部分',
+      '顶栏「聚焦」：只看选中节点沿知识链接跳 N 层的链条网络（层数可调；状态条里可勾「允许点选换根」）',
       '按 F：聚焦选中的神经元（再按一次适配全部）',
       '双击圆点：在新窗口打开这条资料',
       '点左下角图例：显示 / 隐藏某张 Neuron',
@@ -1378,6 +1354,16 @@ function draw() {
       ctx.stroke();
       ctx.setLineDash([]);
     }
+    if (state.focusMode && state.focusRoot === n.id) {
+      // 聚焦的根节点：琥珀色虚线圈（换根关闭时点其它节点只看详情，也能一眼认出根）
+      ctx.beginPath();
+      ctx.arc(p.x, p.y, r + 8, 0, Math.PI * 2);
+      ctx.strokeStyle = 'rgba(232, 129, 58, .95)';
+      ctx.lineWidth = 2.2;
+      ctx.setLineDash([4, 3]);
+      ctx.stroke();
+      ctx.setLineDash([]);
+    }
     // 神经元：实心圆 + 白边 + 内核亮点
     ctx.beginPath();
     ctx.arc(p.x, p.y, r, 0, Math.PI * 2);
@@ -1595,16 +1581,9 @@ function openNodeMenu(node, x, y) {
   };
   addItem('🎯 在主视图显示并聚焦', () => { showNodeInMainView(node); }, '让已打开的主视图跳到这个节点并聚焦，不新开窗口（仅找不到主视图时才新开）');
   addItem('🪟 在新窗口打开（双击节点也可）', () => openRefForNode(node), '在新的独立完整窗口中打开这个节点');
-  const hopsOn = state.focusMode === 'hops';
-  const chainOn = state.focusMode === 'chain';
-  addItem(hopsOn ? '✕ 退出聚焦（恢复全部）' : `🎯 聚焦此节点：沿知识链接 ${readFocusDepth()} 层`, () => {
-    if (hopsOn) exitFocus(true);
-    else enterFocus('hops', node.id);
-  }, '只显示从该节点沿知识链接跳转 N 层能到达的链条网络（层数在顶栏调整，选中其它节点可换根）');
-  addItem(chainOn ? '✕ 退出链路模式（恢复全部）' : '⛓ 以此节点进入链路模式', () => {
-    if (chainOn) exitFocus(true);
-    else enterFocus('chain', node.id);
-  }, '链路模式：只显示该节点、它的子节点，以及与它们有链接联系的部分，其余隐藏');
+  const hopsOn = Boolean(state.focusMode);
+  addItem(`🎯 聚焦此节点：沿知识链接 ${readFocusDepth()} 层`, () => enterFocus(node.id), '只显示从该节点沿知识链接跳转 N 层能到达的链条网络（层数在顶栏调整）');
+  if (hopsOn) addItem('✕ 退出聚焦（恢复全部）', () => exitFocus(true), '回到显示全部神经元');
   const inLink = state.linkFrom === node.id;
   addItem(inLink ? '✕ 取消建立链接' : '🔗 链接到另一个节点（双向）…', () => {
     if (inLink) cancelLinkMode(true);
@@ -1762,6 +1741,7 @@ function bindEvents() {
   try {
     const saved = Number(localStorage.getItem('mindlink.graphFocusDepth'));
     if (Number.isFinite(saved) && saved >= 1 && saved <= 6) els.depth.value = String(Math.round(saved));
+    state.rerootOnClick = localStorage.getItem('mindlink.graphReroot') === '1';
   } catch { /* ignore */ }
   els.depth.addEventListener('change', () => {
     const v = readFocusDepth();
@@ -1776,12 +1756,8 @@ function bindEvents() {
     if (e.key === 'Enter') { e.preventDefault(); els.depth.blur(); }
   });
   els.focusBtn.addEventListener('click', () => {
-    if (state.focusMode === 'hops') { exitFocus(true); return; }
-    enterFocus('hops');
-  });
-  els.chainBtn.addEventListener('click', () => {
-    if (state.focusMode === 'chain') { exitFocus(true); return; }
-    enterFocus('chain');
+    if (state.focusMode) { exitFocus(true); return; }
+    enterFocus();
   });
   els.fit.addEventListener('click', () => fitView());
   els.refresh.addEventListener('click', () => loadGraph({ preserve: true, notify: true }));
