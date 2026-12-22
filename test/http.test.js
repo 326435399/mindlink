@@ -465,3 +465,64 @@ test('HTTP API：单文件另存（.neuron）、重新打开、库文件夹信�
     await other.stop();
   }
 });
+
+test('HTTP API：/api/open 用系统默认程序打开附件（只接受 /assets/…，测试中不真正拉起进程）', async () => {
+  const { base, stop } = await startServer();
+  const prev = process.env.MINDLINK_NO_OPEN;
+  process.env.MINDLINK_NO_OPEN = '1';
+  try {
+    const png = Buffer.alloc(33);
+    Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]).copy(png, 0);
+    png.writeUInt32BE(13, 8);
+    png.write('IHDR', 12, 'ascii');
+    png.writeUInt32BE(64, 16);
+    png.writeUInt32BE(32, 20);
+    const uploaded = await fetch(`${base}/api/assets`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'image/png', 'X-File-Name': encodeURIComponent('图片.png') },
+      body: png,
+    }).then((r) => r.json());
+    assert.match(uploaded.url, /^\/assets\/[a-f0-9]{20}\.png$/);
+
+    const opened = await fetch(`${base}/api/open`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ url: uploaded.url }),
+    });
+    assert.equal(opened.status, 200);
+    const data = await opened.json();
+    assert.equal(data.ok, true);
+    assert.equal(data.opened, false); // 测试环境禁止真正弹窗
+    assert.equal(data.file, uploaded.url.split('/').pop());
+
+    // 带查询串也能识别
+    const withQuery = await fetch(`${base}/api/open`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ url: uploaded.url + '?t=1' }),
+    }).then((r) => r.json());
+    assert.equal(withQuery.ok, true);
+
+    // 只允许库里附件，任意路径 / 外部 URL 一律拒绝
+    for (const bad of ['/api/health', 'C:/Windows/win.ini', '../../secret', 'https://example.com/a.png', '/assets/../server.js']) {
+      const res = await fetch(`${base}/api/open`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ url: bad }),
+      });
+      assert.equal(res.status, 400, '应拒绝 ' + bad);
+    }
+
+    // 格式合法但不存在的附件 → 404
+    const missing = await fetch(`${base}/api/open`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ url: '/assets/0123456789abcdef0123.png' }),
+    });
+    assert.equal(missing.status, 404);
+  } finally {
+    if (prev === undefined) delete process.env.MINDLINK_NO_OPEN;
+    else process.env.MINDLINK_NO_OPEN = prev;
+    await stop();
+  }
+});

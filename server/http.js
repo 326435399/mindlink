@@ -79,6 +79,28 @@ function revealInFileManager(dir, filePath, env = process.env) {
   }
 }
 
+// 用系统默认程序打开本地附件（Shift+单击图片 / 视频 / 文档；右键「用系统默认程序打开」）
+// MINDLINK_NO_OPEN=1 时不真正拉起进程（供测试）
+function openWithDefaultApp(filePath, env = process.env) {
+  if (env.MINDLINK_NO_OPEN) return false;
+  try {
+    let child;
+    if (process.platform === 'win32') {
+      // cmd 的 start 第一个带引号参数是窗口标题：留空标题 "" 再跟文件路径，才会按扩展名交给默认关联程序
+      child = spawn('cmd.exe', ['/c', 'start', '', filePath], { detached: true, stdio: 'ignore', windowsHide: true });
+    } else if (process.platform === 'darwin') {
+      child = spawn('open', [filePath], { detached: true, stdio: 'ignore' });
+    } else {
+      child = spawn('xdg-open', [filePath], { detached: true, stdio: 'ignore' });
+    }
+    child.on('error', () => {});
+    child.unref();
+    return true;
+  } catch {
+    return false;
+  }
+}
+
 function sendJson(res, status, data) {
   const body = JSON.stringify(data);
   res.writeHead(status, {
@@ -398,6 +420,19 @@ export function createHttpServer(vault) {
         }
         const opened = revealInFileManager(vault.dir, filePath);
         return sendJson(res, 200, { ok: true, opened, dir: vault.dir, file: filePath });
+      }
+
+      // ---------- 用系统默认程序打开附件（Shift+单击 / 右键菜单） ----------
+      if (method === 'POST' && pathname === '/api/open') {
+        const body = await readJson(req);
+        const raw = String(body?.url || '').trim();
+        // 只允许打开库里 assets 目录的附件（/assets/<hash>.<ext>），不接受任意路径
+        const m = raw.match(/^\/assets\/([^/?#]+)(?:[?#].*)?$/);
+        if (!m) return sendJson(res, 400, { error: '只支持用系统默认程序打开库里的附件（/assets/…）' });
+        const asset = vault.assetPath(m[1]);
+        if (!asset) return sendJson(res, 404, { error: '附件不存在' });
+        const opened = openWithDefaultApp(asset.path);
+        return sendJson(res, 200, { ok: true, opened, file: m[1] });
       }
 
       // ---------- 备份导出 / 单文件另存 / 打开恢复 ----------
