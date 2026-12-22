@@ -15,7 +15,10 @@
         <input id="gSearch" type="search" placeholder="搜索神经元：标题 / 备注 / 标签  Ctrl+K" autocomplete="off">
       </div>
       <label class="g-check" title="显示 / 隐藏同一张 Neuron 内的父子层级连线"><input id="gTree" type="checkbox" checked> 层级线</label>
+      <label class="g-check g-depth" title="聚焦时沿知识链接向外跳转的层数（1–6 层）">聚焦 <input id="gDepth" type="number" min="1" max="6" step="1" value="2"> 层</label>
       <div class="g-actions">
+        <button id="gFocus" class="btn" type="button" title="从选中节点出发，沿知识链接跳转 N 层，只显示这条链条网络">🎯 聚焦</button>
+        <button id="gChain" class="btn" type="button" title="链路模式：只显示选中节点、它的子节点，以及与它们有链接联系的部分，其余隐藏">⛓ 链路模式</button>
         <button id="gFit" class="btn" type="button" title="把全部神经元适配进视野">适应</button>
         <button id="gRefresh" class="btn" type="button" title="重新读取全部 Neuron 的最新内容">刷新</button>
       </div>
@@ -24,6 +27,8 @@
       <div id="gStage">
         <canvas id="gCanvas"></canvas>
         <div id="gTip" class="g-tip hidden"></div>
+        <div id="gHover" class="g-hover hidden" aria-hidden="true"></div>
+        <div id="gModeBar" class="g-modebar hidden" role="status"></div>
         <div id="gLinkBar" class="g-linkbar hidden" role="status"></div>
         <div id="gLegend" class="g-legend"></div>
         <div id="gEmpty" class="g-empty hidden">还没有 Neuron：先在主窗口新建或导入一份资料</div>

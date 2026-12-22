@@ -23,6 +23,12 @@ html, body.graph-body { height: 100%; margin: 0; overflow: hidden; background: #
 }
 #gSearch:focus { border-color: var(--accent); background: #fff; box-shadow: 0 0 0 3px var(--accent-soft); }
 .g-check { font-size: 12px; color: var(--muted); display: inline-flex; align-items: center; gap: 4px; white-space: nowrap; cursor: pointer; user-select: none; }
+.g-depth { gap: 3px; }
+.g-depth input {
+  width: 40px; height: 26px; border: 1px solid var(--border); border-radius: 6px; text-align: center;
+  font-size: 12px; background: var(--panel-2); outline: none; padding: 0 2px; color: var(--text);
+}
+.g-depth input:focus { border-color: var(--accent); background: #fff; box-shadow: 0 0 0 2px var(--accent-soft); }
 .g-actions { display: flex; align-items: center; gap: 6px; }
 .g-actions .btn { height: 30px; padding: 0 10px; font-size: 12px; }
 
@@ -81,7 +87,7 @@ html, body.graph-body { height: 100%; margin: 0; overflow: hidden; background: #
 
 /* ---------- 详情侧栏 ---------- */
 #gSide {
-  flex: none; width: 296px; background: var(--panel); border-left: 1px solid var(--border);
+  flex: none; width: 320px; background: var(--panel); border-left: 1px solid var(--border);
   overflow-y: auto; padding: 12px 12px 20px;
 }
 .gd-placeholder { color: var(--muted); font-size: 12px; line-height: 1.9; padding: 4px 2px; }
@@ -147,31 +153,87 @@ body.narrow #graphApp.has-sel #gSideToggle { display: none; }
 .g-node-menu .gn-rel-dir { flex: none; width: 14px; text-align: center; color: #9aa2ad; font-size: 10px; }
 .g-node-menu .gn-sub { max-height: 190px; overflow-y: auto; display: flex; flex-direction: column; gap: 2px; }
 
-/* ---------- 网络图右侧：节点内容预览（悬停 / 选中节点的底部小窗） ---------- */
+/* ---------- 网络图右侧：节点内容预览（始终显示选中的节点，样式复刻画布节点） ---------- */
 .g-preview {
   margin-top: 14px; padding-top: 10px; border-top: 1px solid var(--border);
   display: flex; flex-direction: column; gap: 8px;
 }
 .g-preview.hidden { display: none; }
 .g-preview .gp-head { font-size: 11px; font-weight: 600; color: var(--muted); display: flex; align-items: center; gap: 6px; }
-.g-preview .gp-head em { font-style: normal; font-weight: 400; color: #9aa2ad; font-size: 10px; }
+.g-preview .gp-head em { font-style: normal; font-weight: 400; color: #9aa2ad; font-size: 10px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .g-preview .gp-card {
-  border: 1px solid var(--border); border-radius: 10px; background: var(--panel-2);
-  padding: 10px; display: flex; flex-direction: column; gap: 8px; min-width: 0;
+  border: 1px solid var(--border); border-radius: 10px; background: #f6f7f9;
+  padding: 8px; display: flex; flex-direction: column; gap: 8px; min-width: 0;
 }
-.g-preview .gp-topic { font-size: 13px; font-weight: 600; line-height: 1.55; word-break: break-word; color: #1f2937; }
-.g-preview .gp-note { font-size: 12px; line-height: 1.65; color: #4b5563; white-space: pre-wrap; word-break: break-word; max-height: 190px; overflow: auto; }
+.g-preview .gp-card .np-node { max-width: 100%; }
+.g-preview .gp-extra { display: flex; flex-direction: column; gap: 4px; }
+.g-preview .gp-sub { font-size: 10px; font-weight: 600; color: var(--muted); letter-spacing: .3px; }
+.g-preview .gp-note {
+  padding: 7px 9px; border-radius: 8px; background: #fff; border: 1px solid var(--border);
+  font-size: 12px; line-height: 1.65; color: #4b5563; white-space: pre-wrap; word-break: break-word; max-height: 170px; overflow: auto;
+}
 .g-preview .gp-tags { display: flex; flex-wrap: wrap; gap: 4px; }
 .g-preview .gp-tag { font-size: 10px; padding: 1px 6px; border-radius: 12px; background: var(--accent-soft); color: var(--accent); }
-.g-preview .gp-img { max-width: 100%; max-height: 210px; object-fit: contain; border-radius: 6px; border: 1px solid var(--border); background: #fff; cursor: pointer; align-self: flex-start; }
-.g-preview .gp-media-item { display: flex; flex-direction: column; gap: 4px; }
-.g-preview .gp-video { width: 100%; max-height: 190px; border-radius: 6px; background: #000; }
-.g-preview .gp-video-fallback { font-size: 11px; color: #9a3412; background: #fff7ed; border: 1px dashed #fdba74; border-radius: 6px; padding: 6px 8px; line-height: 1.5; }
-.g-preview .gp-video-fallback a, .g-preview .gp-doc-link { color: var(--accent); font-size: 11px; word-break: break-all; }
-.g-preview .gp-doc-link { display: flex; align-items: center; gap: 5px; padding: 5px 7px; border: 1px solid var(--border); border-radius: 7px; background: #fff; text-decoration: none; }
-.g-preview .gp-doc-link:hover { border-color: var(--accent); background: var(--accent-soft); }
 .g-preview .gp-empty { font-size: 11px; color: #9aa2ad; line-height: 1.6; }
 .g-preview .gp-open { align-self: flex-start; font-size: 11px; color: var(--accent); background: transparent; border: 0; cursor: pointer; padding: 0; }
 .g-preview .gp-open:hover { text-decoration: underline; }
+.g-preview .gp-card .np-img { cursor: zoom-in; }
+
+/* ---------- 节点卡片：与画布里的节点（.me-tpc）同一套观感 ---------- */
+.np-node {
+  border: 1px solid #c9ced6; background: #fff; border-radius: 8px; padding: 7px 12px;
+  color: #374151; font-size: 14px; line-height: 1.5; white-space: pre-wrap; word-break: break-word;
+  max-width: 35em; box-sizing: border-box; text-align: left; font-weight: 400;
+}
+.np-node .np-text { display: inline-block; max-width: 100%; vertical-align: top; }
+.np-img { display: block; max-width: 100%; height: auto; object-fit: cover; border-radius: 4px; margin-bottom: 8px; background: #fff; }
+.np-media { display: flex; flex-direction: column; gap: 6px; margin-top: 8px; max-width: 280px; }
+.np-video-wrap { border-radius: 7px; overflow: hidden; background: #0f141c; border: 1px solid #d7dce3; }
+.np-video-wrap video { display: block; width: 100%; max-width: 280px; max-height: 200px; background: #000; }
+.np-video-fallback { font-size: 11px; color: #9a3412; background: #fff7ed; border: 1px dashed #fdba74; border-radius: 6px; padding: 6px 8px; line-height: 1.5; white-space: normal; }
+.np-video-fallback a { color: var(--accent); }
+.np-chip {
+  display: flex; align-items: center; gap: 5px; max-width: 280px; padding: 5px 9px; border-radius: 7px;
+  border: 1px solid #d7dce3; background: #fafbfc; color: #30343a; font-size: 12px; line-height: 1.35;
+  text-decoration: none; white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+}
+.np-chip:hover { border-color: var(--accent); background: var(--accent-soft); color: var(--accent); }
+.np-chip.np-link { background: #f3f7ff; border-color: #cfdcf8; color: #234a9e; }
+
+/* ---------- 鼠标跟随预览（悬停节点时显示在鼠标右下角的大卡片） ---------- */
+.g-hover {
+  position: absolute; z-index: 9; width: 380px; max-width: min(420px, 56vw); pointer-events: none;
+  display: flex; flex-direction: column; gap: 6px; padding: 8px; border-radius: 12px;
+  background: #f6f7f9; border: 1px solid #d7dce3; box-shadow: 0 16px 44px rgba(15, 25, 45, .26);
+  max-height: min(74vh, 620px); overflow: hidden; box-sizing: border-box;
+}
+.g-hover .gh-head { display: flex; align-items: center; gap: 6px; padding: 0 2px; font-size: 11px; color: var(--muted); flex: none; }
+.g-hover .gh-map { font-weight: 600; color: #374151; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; max-width: 46%; }
+.g-hover .gh-hint { font-style: normal; margin-left: auto; color: #9aa2ad; white-space: nowrap; font-size: 10px; }
+.g-hover .gh-body { display: flex; flex-direction: column; gap: 6px; min-height: 0; overflow: hidden; }
+.g-hover .np-node { max-width: 100%; }
+.g-hover .gh-note {
+  font-size: 12px; line-height: 1.65; color: #4b5563; white-space: pre-wrap; word-break: break-word;
+  background: #fff; border: 1px solid var(--border); border-radius: 8px; padding: 7px 9px; max-height: 150px; overflow: hidden;
+}
+.g-hover .gh-tags { display: flex; flex-wrap: wrap; gap: 4px; }
+.g-hover .np-tag { font-size: 10px; padding: 1px 6px; border-radius: 12px; background: var(--accent-soft); color: var(--accent); }
+
+/* ---------- 聚焦 / 链路模式状态条 ---------- */
+.g-modebar {
+  position: absolute; top: 10px; left: 12px; z-index: 8;
+  display: flex; align-items: center; gap: 8px; max-width: calc(100% - 24px);
+  padding: 6px 8px 6px 12px; border-radius: 10px; border: 1px solid #f0c98a;
+  background: rgba(255, 248, 236, .97); color: #9a5b00; font-size: 12px; line-height: 1.5;
+  box-shadow: 0 8px 24px rgba(15, 25, 45, .12);
+}
+.g-modebar.below { top: 52px; }
+.g-modebar b { font-weight: 600; white-space: nowrap; flex: none; }
+.g-modebar span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; min-width: 0; }
+.g-modebar .mode-exit {
+  flex: none; width: auto; height: 24px; margin-top: 0; padding: 0 8px; font-size: 11px;
+  border-style: solid; color: #8a5a00; white-space: nowrap; background: #fff;
+}
+.g-modebar .mode-exit:hover { border-color: #e09a2a; color: #7a4b00; }
 .g-node-menu .gn-rel-mp { margin-left: auto; flex: none; font-size: 10px; color: #9aa2ad; max-width: 82px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 #gCanvas.panning { cursor: grabbing; }
