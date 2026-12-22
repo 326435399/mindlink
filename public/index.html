@@ -29,9 +29,9 @@
         <button id="btnNew" class="btn" title="新建一张空脑图">新建</button>
         <label class="btn" for="fileImport" title="导入 .xmind 文件（每张画布变成一张脑图，名字默认取文件名）">导入</label>
         <input id="fileImport" type="file" accept=".xmind" hidden>
-        <label class="btn" for="backupImport" title="打开一个 .neuron 单文件或 .mlpack 备份（也可把文件直接拖进窗口）">打开</label>
-        <input id="backupImport" type="file" accept=".neuron,.mlpack,.zip,application/zip" hidden>
-        <button id="btnSaveFile" class="btn" title="把当前脑图另存为一个 .neuron 单文件（自己选保存位置；含图片 / 视频 / 文档附件，以后点「打开」选它即可）">另存</button>
+        <label class="btn" for="backupImport" title="打开一个 .lcyx 单文件（也兼容旧 .neuron 和 .mlpack 备份；也可把文件直接拖进窗口）">打开</label>
+        <input id="backupImport" type="file" accept=".lcyx,.neuron,.mlpack,.zip,application/zip" hidden>
+        <button id="btnSaveFile" class="btn" title="把当前脑图另存为一个 .lcyx 单文件（自己选保存位置；含图片 / 视频 / 文档附件，以后点「打开」选它即可）">另存</button>
         <button id="btnExport" class="btn" title="把全部脑图和图片 / 视频 / 文档打包成一个备份文件（.mlpack），换电脑恢复全部">导出全部</button>
         <button id="btnRefLinkHost" class="btn hidden" title="把当前查看的节点链接到打开它的窗口里选中的节点">🔗 链到宿主窗</button>
       </div>

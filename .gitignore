@@ -5,3 +5,6 @@ Thumbs.db
 vault/*.tmp-*
 
 kb/
+
+# Electron 桌面打包产物
+dist/

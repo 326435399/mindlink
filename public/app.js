@@ -495,7 +495,7 @@ function buildMapItem(meta, depth = 0) {
   });
   item.appendChild(move);
   const exp = make('button', 'mi-exp', '⬇');
-  exp.title = '另存为 .neuron 单文件（自己选保存位置，含图片 / 视频 / 文档附件；以后用顶栏「打开」即可载入）';
+  exp.title = '另存为 .lcyx 单文件（自己选保存位置，含图片 / 视频 / 文档附件；以后用顶栏「打开」即可载入）';
   exp.type = 'button';
   exp.addEventListener('click', (e) => {
     e.stopPropagation();
@@ -3272,18 +3272,37 @@ function fileSafeBase(name) {
   return String(name || '未命名').replace(/[\\/:*?"<>|\r\n\t]+/g, ' ').replace(/\s+/g, ' ').trim().slice(0, 60) || '未命名';
 }
 
-// 把一张脑图另存为一个自包含的 .neuron 文件（zip：manifest + 全部附件），以后用「打开」选它即可载入
+// 把一张脑图另存为一个自包含的 .lcyx 文件（zip：manifest + 全部附件），以后用「打开」选它即可载入
 async function saveMapAsFile(mapId = state.currentMapId) {
   const meta = state.maps.find((m) => m.id === mapId);
   if (!meta) { toast('先打开一张脑图，再另存为文件'); return; }
-  const suggestedName = fileSafeBase(meta.title) + '.neuron';
+  const suggestedName = fileSafeBase(meta.title) + '.lcyx';
   const url = '/api/export?mapId=' + encodeURIComponent(mapId);
+  // 桌面版：系统原生「另存为」对话框，直接写到用户选的 .lcyx 路径
+  if (window.neuronDesktop?.pickSavePath) {
+    try {
+      try { await flushSave(); } catch { /* flushSave 内部已提示 */ }
+      const target = await window.neuronDesktop.pickSavePath(suggestedName);
+      if (!target) return;
+      const res = await fetch('/api/export/to', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ mapId, path: target }),
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) throw new Error(data.error || ('导出失败 (HTTP ' + res.status + ')'));
+      toast(`已另存为「${data.name || target}」：含全部图片 / 视频 / 文档附件；以后点顶栏「打开」选它即可载入`, 3800);
+    } catch (err) {
+      toast('另存失败：' + (err?.message || err));
+    }
+    return;
+  }
   if (typeof window.showSaveFilePicker === 'function') {
     let handle = null;
     try {
       handle = await window.showSaveFilePicker({
         suggestedName,
-        types: [{ description: 'Neuron 单文件 (.neuron)', accept: { 'application/octet-stream': ['.neuron'] } }],
+        types: [{ description: 'Neuron 单文件 (.lcyx)', accept: { 'application/octet-stream': ['.lcyx'] } }],
       });
     } catch (err) {
       if (err?.name === 'AbortError') return; // 用户在系统对话框里取消
@@ -3335,6 +3354,25 @@ async function loadVaultInfo() {
   } catch { /* ignore */ }
 }
 
+async function applyBackupImportResult(data, fileName = '') {
+  await loadMaps();
+  const baseName = String(fileName || '').split(/[\\/]/).pop();
+  const isSingle = /\.(lcyx|neuron)$/i.test(baseName);
+  if (isSingle && data.maps?.length === 1) {
+    toast(`已打开「${data.maps[0].title}」：来自 ${/\.neuron$/i.test(baseName) ? '.neuron（兼容旧格式）' : '.lcyx'} 单文件（库中同名脑图已按文件内容更新）`, 3600);
+  } else {
+    toast(`已从文件载入 ${data.restored} 张脑图与全部附件`);
+  }
+  if (data.maps?.length) {
+    const want = state.currentMapId && state.maps.some((m) => m.id === state.currentMapId)
+      ? state.currentMapId
+      : data.maps[0].id;
+    await openMap(want, { pushHistory: true });
+  } else if (state.currentMapId) {
+    await openMap(state.currentMapId, { pushHistory: true });
+  }
+}
+
 async function importBackupFile(file) {
   if (!file) return;
   try {
@@ -3347,24 +3385,36 @@ async function importBackupFile(file) {
     });
     let data = null;
     try { data = await res.json(); } catch { /* ignore */ }
-    if (!res.ok) throw new Error(data?.error || `恢复失败 (${res.status})`);
-    await loadMaps();
-    if (/\.neuron$/i.test(file?.name || '') && data.maps?.length === 1) {
-      toast(`已打开「${data.maps[0].title}」：来自 .neuron 单文件（库中同名脑图已按文件内容更新）`, 3600);
-    } else {
-      toast(`已从文件载入 ${data.restored} 张脑图与全部附件`);
-    }
-    if (data.maps?.length) {
-      const want = state.currentMapId && state.maps.some((m) => m.id === state.currentMapId)
-        ? state.currentMapId
-        : data.maps[0].id;
-      await openMap(want, { pushHistory: true });
-    } else if (state.currentMapId) {
-      await openMap(state.currentMapId, { pushHistory: true });
-    }
+    if (!res.ok) throw new Error(data?.error || `打开失败 (${res.status})`);
+    await applyBackupImportResult(data, file.name || '');
   } catch (err) {
-    toast('恢复失败：' + err.message);
+    toast('打开失败：' + err.message);
   }
+}
+
+// 打开自己的 .lcyx 单文件（也兼容旧 .neuron 与 .mlpack 备份）
+async function openNeuronFile() {
+  if (window.neuronDesktop?.pickOpenPath) {
+    try {
+      const target = await window.neuronDesktop.pickOpenPath();
+      if (!target) return;
+      await flushSave();
+      const res = await fetch('/api/import/backup/path', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', 'X-MindLink-Client': CLIENT_ID },
+        body: JSON.stringify({ path: target }),
+      });
+      let data = null;
+      try { data = await res.json(); } catch { /* ignore */ }
+      if (!res.ok) throw new Error(data?.error || `打开失败 (${res.status})`);
+      await applyBackupImportResult(data, data.name || target);
+    } catch (err) {
+      toast('打开失败：' + (err?.message || err));
+    }
+    return;
+  }
+  els.backupImport.value = '';
+  els.backupImport.click();
 }
 
 // ---------------- 参考窗口（在新窗口打开完整 Neuron，不打断主窗口） ----------------
@@ -3375,8 +3425,9 @@ function buildRefUrl(target) {
   return '/?' + p.toString();
 }
 
-function buildGraphUrl(focusKey = null) {
+function buildGraphUrl(focusKey = null, mapId = state.currentMapId) {
   const p = new URLSearchParams();
+  if (mapId) p.set('mapId', mapId);
   if (focusKey) p.set('focus', focusKey);
   const q = p.toString();
   return '/graph' + (q ? '?' + q : '');
@@ -3526,6 +3577,16 @@ function setupHostBridge() {
       const ok = await jumpTo(target.mapId, target.nodeId);
       return ok === false ? { ok: false, error: '目标节点已不存在（可能已被删除）' } : { ok: true };
     },
+    async openMap(mapId) {
+      if (!mapId) return { ok: false, error: '目标文件无效' };
+      try { window.focus(); } catch { /* ignore */ }
+      try {
+        await openMap(mapId, { pushHistory: true });
+        return { ok: true };
+      } catch (err) {
+        return { ok: false, error: '目标文件可能已被删除：' + (err.message || err) };
+      }
+    },
   };
 }
 
@@ -3657,6 +3718,141 @@ function setupWindowChannel() {
 }
 
 // ---------------- 全局事件绑定 ----------------
+// ---------------- 从 XMind 剪贴板粘贴为脑图分支 ----------------
+let __pasteNodeSeq = 0;
+function newPasteNodeId() {
+  __pasteNodeSeq++;
+  let rand = '';
+  try {
+    if (typeof crypto !== 'undefined' && crypto.randomUUID) rand = crypto.randomUUID().slice(0, 8);
+    else rand = Math.random().toString(36).slice(2, 10);
+  } catch { rand = Math.random().toString(36).slice(2, 10); }
+  return `p${Date.now().toString(36)}_${__pasteNodeSeq.toString(36)}_${rand}`;
+}
+
+// XMind 复制到剪贴板的纯文本：每行一个主题，用前导 Tab 数表示层级
+function parseIndentedOutline(text) {
+  const lines = String(text || '').replace(/\r\n?/g, '\n').split('\n');
+  const nonEmpty = lines.filter((line) => line.trim());
+  if (!nonEmpty.length) return null;
+  const hasTabs = nonEmpty.some((line) => /^\t/.test(line));
+  const spaces = [];
+  for (const line of nonEmpty) {
+    const m = line.match(/^( +)\S/);
+    if (m) spaces.push(m[1].length);
+  }
+  const unit = hasTabs ? 4 : (spaces.length ? Math.min(...spaces) : 2);
+  const stack = [];
+  const roots = [];
+  for (const line of nonEmpty) {
+    const m = line.match(/^([ \t]*)(.*)$/);
+    const indent = m[1] || '';
+    const content = (m[2] || '').replace(/\s+$/, '');
+    if (!content) continue;
+    const tabs = (indent.match(/\t/g) || []).length;
+    const spaceCount = indent.replace(/\t/g, '').length;
+    const depth = tabs + (spaceCount ? Math.round(spaceCount / Math.max(1, unit)) : 0);
+    const node = { id: newPasteNodeId(), topic: content };
+    while (stack.length && stack[stack.length - 1].depth >= depth) stack.pop();
+    const parent = stack[stack.length - 1];
+    if (parent) {
+      if (!parent.node.children) parent.node.children = [];
+      parent.node.children.push(node);
+    } else {
+      roots.push(node);
+    }
+    stack.push({ depth, node });
+  }
+  return roots.length ? roots : null;
+}
+
+// XMind / 网页复制的 HTML：通常是嵌套的 <ul><li>…<ul><li>…；也兼容 ol
+function parseHtmlOutline(html) {
+  if (!html || !/<(?:ul|ol)\b/i.test(html)) return null;
+  let doc;
+  try { doc = new DOMParser().parseFromString(html, 'text/html'); } catch { return null; }
+  const top = doc.querySelector('ul, ol');
+  if (!top) return null;
+  const textOf = (el) => {
+    let out = '';
+    for (const child of el.childNodes) {
+      if (child.nodeType === Node.TEXT_NODE) { out += child.nodeValue || ''; continue; }
+      if (child.nodeType !== Node.ELEMENT_NODE) continue;
+      const tag = child.tagName.toUpperCase();
+      if (tag === 'UL' || tag === 'OL' || tag === 'SCRIPT' || tag === 'STYLE') continue;
+      if (tag === 'BR') { out += '\n'; continue; }
+      out += textOf(child);
+      if (tag === 'P' || tag === 'DIV' || tag === 'LI') out += ' ';
+    }
+    return out;
+  };
+  const build = (li) => {
+    let topic = textOf(li).replace(/[ \t]+\n/g, '\n').replace(/[ \t]{2,}/g, ' ').replace(/\n{2,}/g, '\n').trim();
+    if (!topic && li.querySelector('img')) topic = '[图片]';
+    const node = { id: newPasteNodeId(), topic };
+    const lists = [];
+    for (const child of li.children) {
+      const tag = child.tagName.toUpperCase();
+      if (tag === 'UL' || tag === 'OL') lists.push(child);
+    }
+    const children = [];
+    for (const list of lists) {
+      for (const sub of list.children) {
+        if (sub.tagName && sub.tagName.toUpperCase() === 'LI') children.push(build(sub));
+      }
+    }
+    if (children.length) node.children = children;
+    return node;
+  };
+  const roots = [];
+  for (const li of top.children) {
+    if (li.tagName && li.tagName.toUpperCase() === 'LI') roots.push(build(li));
+  }
+  return roots.length ? roots : null;
+}
+
+function parseClipboardOutline(plain, html) {
+  const text = String(plain || '').replace(/\r\n?/g, '\n');
+  if (text.includes('\t') || /\n[ \t]{2,}\S/.test(text)) {
+    const fromText = parseIndentedOutline(text);
+    if (fromText && fromText.length) return fromText;
+  }
+  if (html) {
+    const fromHtml = parseHtmlOutline(html);
+    if (fromHtml && fromHtml.length) return fromHtml;
+  }
+  return null;
+}
+
+function countPastedNodes(roots) {
+  let n = 0;
+  const walk = (node) => { n++; for (const c of node.children || []) walk(c); };
+  for (const r of roots) walk(r);
+  return n;
+}
+
+async function pasteMindmapRoots(roots) {
+  if (!mind || !Array.isArray(roots) || !roots.length) return;
+  let targetId = state.selectedNodeId;
+  if (!targetId || !findNodeElement(targetId)) targetId = mind.nodeData?.id;
+  const targetEl = (targetId && findNodeElement(targetId)) || mind.root;
+  if (!targetEl) { toast('先在画布上选中一个节点，再粘贴 XMind 内容'); return; }
+  const targetNode = targetEl.nodeObj || {};
+  const targetTopic = String(targetNode.topic || '根节点').slice(0, 24);
+  for (const root of roots) {
+    if (!root.topic) root.topic = '（空主题）';
+    // addChild 会把整棵子树一起挂到目标节点下；逐根添加，保留 XMind 的多个顶层分支
+    await mind.addChild(targetEl, root);
+  }
+  // addChild 默认会选中新节点；连续粘贴时保持目标节点选中，避免下一次误粘到刚粘进来的分支里
+  try {
+    mind.selectNode(targetEl, false);
+    if (targetNode.id) { state.selectedNodeId = targetNode.id; renderInspector(); }
+  } catch { /* ignore */ }
+  scheduleSave();
+  toast(`已从 XMind 粘贴 ${countPastedNodes(roots)} 个节点到「${targetTopic}」下`, 3200);
+}
+
 function bindEvents() {
   // Shift 按下状态：视频原生控件在按住 Shift 时让出点击（CSS pointer-events:none + 遮罩提示），
   // 保证 Shift+单击本地视频 = 用系统默认播放器打开，而不是被原生播放控件当成播放 / 暂停
@@ -3708,7 +3904,7 @@ function bindEvents() {
   els.btnExport.addEventListener('click', () => exportBackup(null));
   els.btnSaveFile?.addEventListener('click', () => saveMapAsFile());
   els.btnOpenVault?.addEventListener('click', () => openVaultFolder());
-  // 把 .neuron / .mlpack / .xmind 文件直接拖进窗口即可打开
+  // 把 .lcyx（兼容旧 .neuron）/ .mlpack / .xmind 文件直接拖进窗口即可打开
   document.addEventListener('dragover', (e) => {
     if (e.dataTransfer?.types?.includes('Files')) e.preventDefault();
   });
@@ -3717,14 +3913,21 @@ function bindEvents() {
     if (!files.length) return;
     e.preventDefault();
     const f = files[0];
-    if (/\.(neuron|mlpack|zip)$/i.test(f.name)) importBackupFile(f);
+    if (/\.(lcyx|neuron|mlpack|zip)$/i.test(f.name)) importBackupFile(f);
     else if (/\.xmind$/i.test(f.name)) importXmindFile(f);
-    else toast('只支持拖入 .neuron / .mlpack 文件或 .xmind 脑图');
+    else toast('只支持拖入 .lcyx（兼容旧 .neuron）/ .mlpack / .xmind 文件');
   });
   els.backupImport.addEventListener('change', (e) => {
     const file = e.target.files?.[0];
     e.target.value = '';
     if (file) importBackupFile(file);
+  });
+  // 桌面版「打开」按钮：直接弹系统原生文件对话框（不再经过网页文件选择框）
+  document.querySelector('label[for="backupImport"]')?.addEventListener('click', (e) => {
+    if (window.neuronDesktop?.pickOpenPath) {
+      e.preventDefault();
+      openNeuronFile();
+    }
   });
 
   els.nodeNote.addEventListener('input', () => {
@@ -4032,7 +4235,7 @@ function bindEvents() {
     else if (act === 'clear') clearFormatOfSelection();
   });
 
-  // Ctrl+V 粘贴图片到当前选中节点（所有窗口一致）
+  // Ctrl+V：图片粘贴到当前节点；从 XMind 复制的分支（Tab 缩进文本 / 嵌套列表 HTML）粘贴为子树
   document.addEventListener('paste', (e) => {
     const active = document.activeElement;
     if (active && (active.tagName === 'INPUT' || active.tagName === 'TEXTAREA' || active.isContentEditable)) return;
@@ -4045,13 +4248,23 @@ function bindEvents() {
         break;
       }
     }
-    if (!file) return;
-    if (!state.selectedNodeId) {
-      toast('请先选中一个节点，再粘贴图片');
+    if (file) {
+      if (!state.selectedNodeId) {
+        toast('请先选中一个节点，再粘贴图片');
+        return;
+      }
+      e.preventDefault();
+      attachImageToNode(state.selectedNodeId, file);
       return;
     }
+    const cd = e.clipboardData;
+    if (!cd) return;
+    const plain = cd.getData('text/plain') || '';
+    const html = cd.getData('text/html') || '';
+    const roots = parseClipboardOutline(plain, html);
+    if (!roots || !roots.length) return; // 普通文字：交给默认行为
     e.preventDefault();
-    attachImageToNode(state.selectedNodeId, file);
+    pasteMindmapRoots(roots).catch((err) => toast('粘贴失败：' + (err?.message || err)));
   });
 
   // 拖图片到画布里的节点上
@@ -4365,8 +4578,7 @@ function bindEvents() {
     }
     if ((e.ctrlKey || e.metaKey) && !e.altKey && e.key.toLowerCase() === 'o') {
       e.preventDefault();
-      els.backupImport.value = '';
-      els.backupImport.click();
+      openNeuronFile();
       return;
     }
     if ((e.ctrlKey || e.metaKey) && !e.altKey && e.key.toLowerCase() === 's') {

@@ -33,10 +33,14 @@ function cleanTopic(input) {
   let s = String(input ?? '').normalize('NFKC').replace(/[\r\n\t]+/g, ' ').replace(/\s+/g, ' ').trim();
   if (!s) return '';
   s = s.replace(/^[•·▪◦\-–—*]\s*/, '');
+  // 去掉“知识点: / 技巧:”这类标签前缀，让同名概念能合并
+  s = s.replace(/^(?:知识点|知识要点|要点|技巧|注意项|说明|总结)\s*[:：]\s*/, '');
   // 去掉前置章节编号（1. / （1） / 第3章），但保留 10.00-11.00 时间、3.6 这类小数
   s = s.replace(/^[（(]\d+[)）][.、．:：]?\s*/, '');
   s = s.replace(/^\d+[.、．:：]\s*(?=[^\d\s])/, '');
-  s = s.replace(/^第[一二三四五六七八九十百\d]+[章节部分篇][、.．:：\s]*/, '');
+  s = s.replace(/^第[一二三四五六七八九十百\d]+[章节部分篇][.．:：\s]*/, '');
+  // 去掉笔记里常见的尾部 “- -” 这类拖尾符号
+  s = s.replace(/[\s\-–—~～]+$/, '');
   return s.replace(/\s+/g, ' ').trim();
 }
 function isPlaceholder(topic) {
@@ -56,6 +60,33 @@ function keyVariants(topic) {
   if (cjk.length >= 2 && latin.length >= 3 && !GENERIC_PART_RE.test(cjk)) set.add(cjk);
   return set;
 }
+// 安全省略后缀（不改变概念含义）：创建骨骼系列 ↔ 创建骨骼；渲染工具 ↔ 渲染
+const SAFE_SUFFIX_ALT = '基础|入门|介绍|详解|讲解|总结|学习|笔记|教程|工具|命令|操作|方法|技巧|流程|设置|属性|面板|选项|用法|使用|功能|相关|系列';
+const SAFE_SUFFIX_RE = new RegExp('^(?:' + SAFE_SUFFIX_ALT + ')$');
+const SAFE_SUFFIX_END_RE = new RegExp('(?:' + SAFE_SUFFIX_ALT + ')$');
+function stripSafeSuffix(v) {
+  let s = String(v || '');
+  for (let i = 0; i < 3; i++) {
+    if (!SAFE_SUFFIX_END_RE.test(s)) break;
+    const core = s.replace(SAFE_SUFFIX_END_RE, '');
+    if (core.length < 2) break;
+    s = core;
+  }
+  return s;
+}
+function charSig(s) { return [...s].sort().join(''); }
+// 概念的等价键：全称 / 去安全后缀 / 中英混合的中文部分 / 纯中文同字异序（创建骨骼 ↔ 骨骼创建）
+function conceptTitleKeys(topic) {
+  const set = new Set();
+  for (const v of keyVariants(topic)) {
+    if (!v) continue;
+    set.add(v);
+    const core = stripSafeSuffix(v);
+    if (core && core.length >= 2) set.add(core);
+  }
+  for (const v of [...set]) if (/^[\u4e00-\u9fff]{3,8}$/.test(v)) set.add('~' + charSig(v));
+  return set;
+}
 function dice(a, b) {
   if (!a || !b) return 0;
   if (a === b) return 1;
@@ -70,23 +101,17 @@ function dice(a, b) {
   }
   return (2 * hit) / (a.length + b.length - 2);
 }
-// 仅用于判断“可以安全省略的通用后缀”，不含会改变含义的 类型/结构/问题/信息 等
-const SAFE_SUFFIX_RE = /^(?:基础|入门|介绍|详解|总结|学习|笔记|教程|工具|命令|操作|方法|技巧|流程|设置|属性|面板|选项|用法|使用|功能|相关)$/;
 // 用于中英混排别名键过滤，以及避免把「系列/类型/结构」当成翻译
 const GENERIC_PART_RE = /^(?:基础|入门|介绍|详解|总结|学习|笔记|教程|工具|命令|操作|方法|技巧|流程|设置|属性|面板|选项|作用|用法|使用|功能|模式|系统|相关|系列|类型|结构|对象|内容|知识|数据|信息|效果|问题|项目|文件|名称|参数|步骤|过程|方式|情况|列表|集合)$/;
 function titlesSimilar(a, b) {
-  const va = keyVariants(a), vb = keyVariants(b);
+  const va = conceptTitleKeys(a), vb = conceptTitleKeys(b);
   for (const x of va) if (vb.has(x)) return true;
   const na = normKey(a), nb = normKey(b);
   if (!na || !nb) return false;
-  // 只兼容「镜像 ↔ 镜像流程 / 选择 ↔ 选择操作」这类通用后缀差异
+  // 只兼容「镜像 ↔ 镜像流程 / 创建骨骼 ↔ 创建骨骼系列」这类通用后缀差异
   if (na.length >= 2 && nb.length >= 2) {
     if (na.startsWith(nb) && SAFE_SUFFIX_RE.test(na.slice(nb.length))) return true;
     if (nb.startsWith(na) && SAFE_SUFFIX_RE.test(nb.slice(na.length))) return true;
-  }
-  // 纯中文短词同字异序：合并顶点 ↔ 顶点合并
-  if (na.length >= 3 && na.length <= 8 && /^[\u4e00-\u9fff]+$/.test(na) && /^[\u4e00-\u9fff]+$/.test(nb)) {
-    if ([...na].sort().join('') === [...nb].sort().join('')) return true;
   }
   // 不再做“一字之差”的模糊合并，避免 顶部/底部、不多/很多、第一种/第二种 误合
   return false;
@@ -110,14 +135,14 @@ const CATEGORY_TITLE = {
 const CLASSIFY_RULES = [
   ['learning', [/学习路线|路线图|看课纪律|看课|教程分工|课程规划|参考资料|学习资料|资料|教程|阶段\s*[0-9一二三四五六]|Day-?0|https?:\/\/|youtube|学习规划/i]],
   ['script', [/脚本|script|mel\b|python|表达式|expression|插件|自定义脚本|命令行/i]],
-  ['workflow', [/导出|导入.*(?:模型|fbx|unity|文件)|fbx|互导|检查清单|工作流|命名规范|项目设置|Delete History|删除历史|烘焙/i]],
+  ['workflow', [/导出|导入.*(?:模型|fbx|unity|文件)|fbx|互导|unity|maya.*之间|检查清单|工作流|命名规范|项目设置|Delete History|删除历史|烘焙/i]],
   ['render', [/渲染|灯光|照明|arnold|aronld|skydome|render|lighting|环境纹理|hdr/i]],
   ['uv', [/uv\b|展\s*uv|贴图|纹理|材质|texture|pbr/i]],
   ['rig', [/骨骼|蒙皮|绑定|权重|关节|joint|\bik\b|\bfk\b|控制器|骨架|rigging|\brig\b/i]],
   ['anim', [/动画|关键帧|时间轴|timeline|time\s*editor|时间编辑器|曲线编辑器|graph\s*editor|节奏|挤压|压缩|伸展|扭曲|预备|anticipation|staging|夸张|跟随|缓冲|动作|姿态|pose|走路|跑步|循环动画|动画原则|squash/i]],
   ['fx', [/动力学|粒子|流体|布料|毛发|xgen|dynamics|ncloth|nparticle|bifrost|模拟|特效|tyflow/i]],
   ['model', [/建模|模型|多边形|polygon|拓扑|曲线|曲面|nurbs|网格|mesh|挤出|倒角|布尔|boolean|对称|mirror|镜像|细分|smooth|加线|循环边|循环线|insert\s*ring|卡线|桥接|合并|分离|实例|轴点|轴心|对齐|align|snap|target\s*weld|目标焊接|晶格|lattice|ep\s*curve|sweep|pull|推拉|参考平面|材质分析|模型分析|构建|布线|圆形化|球形化|道具|角色建模|顶点|组件|重建实例|层级关系|组管理|打组|定形|定位对象|变形|放样|拉伸/i]],
-  ['ui', [/界面|主菜单|菜单栏|菜单集|工具栏|工具架|工具箱|视口|视图|大纲|outliner|时间滑块|快捷键|选择操作|选择模式|选择工具|选择相关|显示相关|显示设置|显示文字|显示\/隐藏|隐藏对象|高亮|heads\s*up|hud|工作区|布局|面板|中英文|环境变量|首选项|偏好|设置|安装|项目文件夹|基础训练|基础|入门|introduction|节点和属性|节点|属性|坐标空间|坐标系|右手坐标|三维坐标|对象类型|单位|测量|measure|切换|新版本|新特性|摄像机|相机|查看.*场景|场景视图|播放控件|范围滑块|命令行|帮助行|通道盒|变换|旋转对象|移动对象|缩放对象|图标|文字.*大小|语言|transform|数值控制|通道盒|选择方式|显示模式|线框|捕捉|按住|加选|减选|多选|框选/i]],
+  ['ui', [/界面|主菜单|菜单栏|菜单集|工具栏|工具架|工具箱|视口|视图|大纲|outliner|时间滑块|快捷键|选择操作|选择模式|选择工具|选择相关|显示|隐藏对象|高亮|heads\s*up|hud|工作区|布局|面板|中英文|环境变量|首选项|偏好|设置|安装|项目文件夹|基础训练|基础|入门|introduction|节点和属性|节点|属性|坐标空间|坐标系|右手坐标|三维坐标|对象类型|单位|测量|measure|切换|新版本|新特性|摄像机|相机|查看.*场景|场景视图|播放控件|范围滑块|命令行|帮助行|通道盒|变换|旋转对象|移动对象|缩放对象|图标|文字.*大小|语言|transform|数值控制|通道盒|选择方式|显示模式|线框|捕捉|吸附|按住|加选|减选|多选|框选/i]],
 ];
 function classifyMaya(topic) {
   const t = cleanTopic(topic);
@@ -133,7 +158,16 @@ const stats = { rawNodes: 0, placeholderRemoved: 0, sourceNodes: 0, duplicateMer
 const samples = { aliases: [], duplicates: [], fallback: [] };
 const SAMPLE_LIMIT = { aliases: 80, duplicates: 120, fallback: 150 };
 
+function pickImage(img) {
+  if (!img || typeof img !== 'object' || !img.url) return null;
+  const out = { url: String(img.url) };
+  if (Number(img.width) > 0) out.width = Number(img.width);
+  if (Number(img.height) > 0) out.height = Number(img.height);
+  return out;
+}
 function sanitizeNode(raw) {
+  const rawTopic = String(raw?.topic ?? '').trim();
+  const isKnowledgeLabel = /^知识点(?:\s*[:：]|\s|$)/.test(rawTopic);
   const topic = cleanTopic(raw?.topic);
   const kids = [];
   for (const c of raw?.children || []) {
@@ -142,15 +176,24 @@ function sanitizeNode(raw) {
     else if (s) kids.push(s);
   }
   stats.rawNodes++;
+  const img = pickImage(raw?.image);
   if (!topic || isPlaceholder(topic)) {
     stats.placeholderRemoved++;
-    return kids.length ? kids : null;
+    // 占位节点本身常常承载一张截图（原图未命名但有 image），不能因为标题是“未命名”就把图丢掉
+    const out = [];
+    if (img) out.push({ topic: '图解', note: '', id: null, image: img, children: [] });
+    if (kids.length) out.push(...kids);
+    return out.length ? out : null;
   }
-  return { topic, note: raw?.note ? String(raw.note).trim() : '', id: raw?.id || null, children: kids };
+  const node = { topic, note: raw?.note ? String(raw.note).trim() : '', id: raw?.id || null, children: kids };
+  if (img) node.image = img;
+  if (raw?.hyperLink) node.hyperLink = String(raw.hyperLink);
+  if (isKnowledgeLabel) node._k = true;
+  return node;
 }
 function countTree(n) { let c = 1; for (const x of n.children || []) c += countTree(x); return c; }
 function rawMapSig(n) {
-  return normKey(cleanTopic(n?.topic)) + '[' + (n?.children || []).map(rawMapSig).join(',') + ']';
+  return normKey(cleanTopic(n?.topic)) + '|' + (n?.image?.url || '') + '[' + (n?.children || []).map(rawMapSig).join(',') + ']';
 }
 
 const merged = new Map();
@@ -162,22 +205,33 @@ function refKey(r) {
   if (r.mapId && r.nodeId) return r.mapId + ':' + r.nodeId;
   return (r.sourceLabel || '') + '|' + (r.path || []).join('›');
 }
+function mergeImage(target, img) {
+  const im = pickImage(img);
+  if (!im) return;
+  if (!target.images) target.images = [];
+  if (!target.images.some((x) => x.url === im.url)) target.images.push(im);
+}
 function addNode(parent, src, base, path, cat) {
   const topic = src.topic;
   let existing = null;
   for (const c of parent.children) { if (titlesSimilar(c.topic, topic)) { existing = c; break; } }
   if (!existing) {
-    existing = { topic, notes: [], refs: [], aliases: [], children: [], cat };
+    existing = { topic, notes: [], refs: [], aliases: [], images: [], children: [], cat };
     parent.children.push(existing);
   } else {
     stats.duplicateMerged++;
-    if (existing.topic !== topic) {
-      if (existing.aliases.length < 6 && !existing.aliases.includes(topic)) existing.aliases.push(topic);
+    // 原来只是空壳/只有一张图，后来的节点带完整知识子树时，以内容更完整的标题为主
+    if (!(existing.children || []).length && (src.children || []).length && existing.topic !== topic) {
+      if (existing.aliases.length < 8 && !existing.aliases.includes(existing.topic)) existing.aliases.push(existing.topic);
+      existing.topic = topic;
+    } else if (existing.topic !== topic) {
+      if (existing.aliases.length < 8 && !existing.aliases.includes(topic)) existing.aliases.push(topic);
       if (samples.aliases.length < SAMPLE_LIMIT.aliases) samples.aliases.push({ kept: existing.topic, merged: topic, cat });
     }
     if (samples.duplicates.length < SAMPLE_LIMIT.duplicates) samples.duplicates.push({ topic: existing.topic, duplicate: topic, cat });
   }
   stats.sourceNodes++;
+  mergeImage(existing, src.image);
   if (src.note) {
     for (const n of String(src.note).split(/\n{2,}/).map((x) => x.trim()).filter(Boolean)) {
       if (!existing.notes.includes(n)) existing.notes.push(n);
@@ -188,7 +242,7 @@ function addNode(parent, src, base, path, cat) {
     const key = refKey(ref);
     if (!existing.refs.some((r) => refKey(r) === key)) existing.refs.push(ref);
   }
-  const nextPath = [...path, topic];
+  const nextPath = [...path, src.topic];
   for (const child of src.children || []) addNode(existing, child, base, nextPath, cat);
 }
 function attach(cat, src, base, path) {
@@ -203,6 +257,30 @@ function truncateReference(node, depth = 3) {
   return { ...node, children: (node.children || []).map((c) => truncateReference(c, depth - 1)) };
 }
 let prunedReferenceNodes = 0;
+function containsKnowledge(n) {
+  if (!n) return false;
+  if (n._k) return true;
+  for (const c of n.children || []) if (containsKnowledge(c)) return true;
+  return false;
+}
+// 学习路线/计划文档里常夹带整段“知识点:xxx”。把知识点子树抽出来按内容归类，计划本身仍留在 learning
+function extractPlanKnowledge(node, extracts) {
+  const keep = [];
+  for (const c of node.children || []) {
+    if (c._k && c.topic === '知识点') {
+      for (const cc of c.children || []) extracts.push(cc);
+      continue;
+    }
+    if (c._k) { extracts.push(c); continue; }
+    if (containsKnowledge(c)) {
+      const kept = extractPlanKnowledge(c, extracts);
+      if (kept) keep.push(kept);
+    } else {
+      keep.push(c);
+    }
+  }
+  return { ...node, children: keep };
+}
 function routeNode(node, defaultCat, base, path) {
   let cur = node;
   // 压缩 Maya 官方帮助目录这类“参考资料”大树枝
@@ -216,14 +294,23 @@ function routeNode(node, defaultCat, base, path) {
   const t = cleanTopic(cur.topic);
   if (DESCEND_CONTAINER_RE.test(t)) {
     if (!cur.children || !cur.children.length) { stats.droppedEmptyContainer++; return null; }
+    // 容器标题本身也带领域信息（如“界面汇总”归 ui），向下分发时作为子节点的默认分类
+    const inherited = classifyMaya(t) || defaultCat;
     let any = null;
     for (const c of cur.children) {
-      const r = routeNode(c, defaultCat, base, [...path, t]);
+      const r = routeNode(c, inherited, base, [...path, t]);
       if (r) any = r;
     }
     return any;
   }
   const own = classifyMaya(t);
+  if (own === 'learning' && !cur._k && cur.children?.length && containsKnowledge(cur)) {
+    const extracts = [];
+    const planNode = extractPlanKnowledge(cur, extracts);
+    if (!cur._k) attach('learning', planNode, base, path);
+    for (const ex of extracts) routeNode(ex, defaultCat, base, [...path, t]);
+    return 'learning';
+  }
   if (own) { attach(own, cur, base, path); return own; }
   if (cur.children && cur.children.length) {
     let any = false;
@@ -278,7 +365,7 @@ const DEFAULT_CAT = {
 const FORCE_CAT = {
   'maya入门': 'ui',
   'MAX和Maya和Unity互相导入': 'workflow',
-  '01 路线图 · 六道通行证': 'learning',
+  // 01 路线图 不再整图强归 learning：其中“阶段 0”夹带的骨骼/蒙皮知识点需要抽到对应专题
   '02 导出检查清单': 'workflow',
   '03 教程分工': 'learning',
   '04 指导思想速查': 'anim',
@@ -470,7 +557,8 @@ function dedupeIdenticalSubtrees(root) {
   function sig(node) {
     if (sigCache.has(node)) return sigCache.get(node);
     const kids = (node.children || []).map(sig).sort();
-    const s = normKey(node.topic) + '[' + kids.join(',') + ']';
+    const imgSig = (node.images || []).map((im) => im.url).join('|');
+    const s = normKey(node.topic) + '#' + imgSig + '[' + kids.join(',') + ']';
     sigCache.set(node, s);
     return s;
   }
@@ -495,6 +583,9 @@ function dedupeIdenticalSubtrees(root) {
       for (const r of node.refs || []) if (!target.refs.some((x) => refKey(x) === refKey(r))) target.refs.push(r);
       for (const n of node.notes || []) if (!target.notes.includes(n)) target.notes.push(n);
       for (const a of node.aliases || []) if (!target.aliases.includes(a)) target.aliases.push(a);
+      for (const im of node.images || []) {
+        if (!(target.images || (target.images = [])).some((x) => x.url === im.url)) target.images.push(im);
+      }
       // 把被删节点的子树节点数记为去重（只算整个子树）
       dedupeStats.removedNodes += countTree(node);
       dedupeStats.groups++;
@@ -513,7 +604,7 @@ for (const r of catRoots) dedupeIdenticalSubtrees(r);
 
 // 跨父节点/跨专题合并同名知识点：同一个概念在不同书/不同记录分支里重复出现时只留一个主节点，把细节、来源并入主节点
 const conceptStats = { removed: 0, groups: 0, samples: [] };
-const GENERIC_CONCEPT_RE = /^(?:作用|示例|目标|其他|知识点|内容|总结|练习|作业|模板|备注|说明|注意|参数|概念|定义|结构|分析|制作|完成|最终|开始|结束|下一步|结果|分类|方法|步骤|过程|问题|方式|类型|名称|来源|目录|列表)$/;
+const GENERIC_CONCEPT_RE = /^(?:作用|示例|目标|其他|知识点|内容|总结|练习|作业|模板|备注|说明|注意|参数|概念|定义|结构|分析|制作|完成|最终|开始|结束|下一步|结果|分类|方法|步骤|过程|问题|方式|类型|名称|来源|目录|列表|图解|配图|示意图|补充配图)$/;
 function isConsolidatable(node) {
   const t = cleanTopic(node.topic);
   if (t.length < 2) return false;
@@ -524,6 +615,9 @@ function absorbMergedNode(primary, dup) {
   for (const r of dup.refs || []) if (!primary.refs.some((x) => refKey(x) === refKey(r))) primary.refs.push(r);
   for (const n of dup.notes || []) if (!primary.notes.includes(n)) primary.notes.push(n);
   for (const a of dup.aliases || []) if (!primary.aliases.includes(a)) primary.aliases.push(a);
+  for (const im of dup.images || []) {
+    if (!(primary.images || (primary.images = [])).some((x) => x.url === im.url)) primary.images.push(im);
+  }
   for (const c of dup.children || []) {
     const ex = primary.children.find((x) => titlesSimilar(x.topic, c.topic));
     if (ex) absorbMergedNode(ex, c);
@@ -531,14 +625,18 @@ function absorbMergedNode(primary, dup) {
   }
 }
 function consolidateSameConcepts() {
-  const groups = new Map();
+  const keyOwner = new Map();
+  const groupListRaw = [];
   for (const root of catRoots) {
     (function walk(node) {
       for (const c of node.children || []) {
         if (isConsolidatable(c)) {
-          const k = normKey(c.topic);
-          if (!groups.has(k)) groups.set(k, []);
-          groups.get(k).push({ node: c, cat: root.cat });
+          const keys = [...conceptTitleKeys(c.topic)];
+          let g = null;
+          for (const k of keys) { if (keyOwner.has(k)) { g = keyOwner.get(k); break; } }
+          if (!g) { g = { keys: new Set(), list: [] }; groupListRaw.push(g); }
+          g.list.push({ node: c, cat: root.cat });
+          for (const k of keys) { if (!keyOwner.has(k)) keyOwner.set(k, g); }
         }
         walk(c);
       }
@@ -546,8 +644,8 @@ function consolidateSameConcepts() {
   }
   const removed = new Set();
   // 先处理子树大的组，保证主节点尽量选在内容最丰富的位置
-  const groupList = [...groups.entries()].filter(([, v]) => v.length > 1).sort((a, b) => b[1].length - a[1].length);
-  for (const [k, list] of groupList) {
+  const groupList = groupListRaw.filter((g) => g.list.length > 1).sort((a, b) => b.list.length - a.list.length);
+  for (const { list } of groupList) {
     const title = list[0].node.topic;
     const preferred = classifyMaya(title);
     const sorted = [...list].sort((a, b) => {
@@ -644,7 +742,25 @@ function makeOut(mergedNode, ctx) {
   const out = { id: `${ctx.prefix}_${(++ctx.seq).toString(36)}`, topic: mergedNode.topic };
   const note = buildNote(mergedNode);
   if (note) out.note = note;
+  const imgs = mergedNode.images || [];
+  if (imgs.length) {
+    const first = imgs[0];
+    out.image = { url: first.url, ...(first.width ? { width: first.width } : {}), ...(first.height ? { height: first.height } : {}) };
+  }
+  if (mergedNode.hyperLink) out.hyperLink = mergedNode.hyperLink;
   if (mergedNode.children && mergedNode.children.length) out.children = mergedNode.children.map((c) => makeOut(c, ctx));
+  // 同一概念合并了多张截图时，第一张挂在节点上，其余作为子节点保留
+  if (imgs.length > 1) {
+    out.children = out.children || [];
+    for (const im of imgs.slice(1)) {
+      out.children.push({
+        id: `${ctx.prefix}_${(++ctx.seq).toString(36)}`,
+        topic: '补充配图',
+        note: '补充配图：同一知识点合并多个来源时保留的额外截图（来源见主节点备注）。',
+        image: { url: im.url, ...(im.width ? { width: im.width } : {}), ...(im.height ? { height: im.height } : {}) },
+      });
+    }
+  }
   // 收集可用于双链的来源（每个来源脑图最多 1 个）
   const refs = uniqueRefs(mergedNode.refs || []).filter((r) => r.mapId && r.nodeId);
   const picked = []; const seenMaps = new Set();
@@ -739,7 +855,7 @@ for (const catRoot of catRoots) {
     const srcCount = new Set(ctx.links.map((l) => l.fromNodeId)).size;
     const rootNote = [
       `Maya 知识专题「${part.title}」，由 Maya 相关教材、教程与学习记录自动抽取合并而成。`,
-      `本文件 ${part.nodes} 个节点；原始内容经归一化去重后合并到此。`,
+      `本文件 ${countTree(outRoot)} 个节点；原始内容经归一化去重后合并到此。`,
       `来源：${[...srcSet].join('、') || '—'}${recSet.size ? '；记录：' + [...recSet].map((x) => x.replace('记录《', '').replace('》', '')).join('、') : ''}`,
       `每个知识点备注中保留来源（书 / 分支），节点上的双链可跳回原脑图；自动生成，可重新运行脚本覆盖。`,
     ].join('\n');
@@ -760,6 +876,8 @@ report.stats.droppedGeneric = stats.droppedGeneric;
 report.stats.droppedFiller = stats.droppedFiller;
 report.stats.droppedEmptyContainer = stats.droppedEmptyContainer;
 report.stats.sourceNodes = stats.sourceNodes;
+report.stats.imageNodes = 0;
+for (const p of partsAll) { (function cnt(n) { if (n.image) report.stats.imageNodes++; for (const c of n.children || []) cnt(c); })(p.root); }
 report.stats.duplicateMerged = stats.duplicateMerged;
 report.stats.globalSubtreeDedupeRemoved = dedupeStats.removedNodes;
 report.stats.globalSubtreeDedupeGroups = dedupeStats.groups;

@@ -393,6 +393,14 @@ export function createHttpServer(vault) {
       }
 
       if (method === 'GET' && pathname === '/api/graph') {
+        const scope = url.searchParams.get('scope') || '';
+        const mapId = url.searchParams.get('mapId') || '';
+        if (scope === 'maps') return sendJson(res, 200, vault.graph({ scope: 'maps' }));
+        if (scope === 'map' || mapId) {
+          if (!mapId) return sendJson(res, 400, { error: '缺少 mapId' });
+          const g = vault.graph({ scope: 'map', mapId, depth: url.searchParams.get('depth') ?? 6 });
+          return g ? sendJson(res, 200, g) : sendJson(res, 404, { error: '脑图不存在' });
+        }
         return sendJson(res, 200, vault.graph());
       }
 
@@ -510,9 +518,9 @@ export function createHttpServer(vault) {
         let fileName;
         let disposition;
         if (mapId) {
-          // 单个 Neuron：一个自包含的 .neuron 文件（可自由保存到任意文件夹，以后用「打开文件」直接打开）
-          fileName = `${safeFileBase(vault.maps.get(mapId)?.title, '未命名')}.neuron`;
-          disposition = `attachment; filename="neuron-${mapId}.neuron"; filename*=UTF-8''${encodeURIComponent(fileName)}`;
+          // 单个 Neuron：一个自包含的 .lcyx 文件（可自由保存到任意文件夹，以后用「打开文件」直接打开）
+          fileName = `${safeFileBase(vault.maps.get(mapId)?.title, '未命名')}.lcyx`;
+          disposition = `attachment; filename="neuron-${mapId}.lcyx"; filename*=UTF-8''${encodeURIComponent(fileName)}`;
         } else {
           fileName = `mindlink-backup-${stamp}.mlpack`;
           disposition = `attachment; filename="${fileName}"`;
@@ -525,6 +533,37 @@ export function createHttpServer(vault) {
         });
         res.end(buf);
         return;
+      }
+
+      if (method === 'POST' && pathname === '/api/export/to') {
+        // 桌面版：直接写到用户通过原生「另存为」对话框选定的路径（不经过浏览器下载目录）
+        const body = await readJson(req);
+        const mapId = String(body?.mapId || '');
+        let target = String(body?.path || '');
+        if (!mapId || !target) return sendJson(res, 400, { error: '缺少 mapId 或保存路径' });
+        if (!vault.maps.has(mapId)) return sendJson(res, 404, { error: '脑图不存在' });
+        if (!/\.lcyx$/i.test(target)) target += '.lcyx';
+        const buf = vault.exportBuffer(mapId);
+        fs.mkdirSync(path.dirname(target), { recursive: true });
+        fs.writeFileSync(target, buf);
+        return sendJson(res, 200, { ok: true, path: target, name: path.basename(target), bytes: buf.length });
+      }
+
+      if (method === 'POST' && pathname === '/api/import/backup/path') {
+        // 桌面版：读取用户通过原生「打开」对话框选定的 .lcyx 文件
+        const body = await readJson(req);
+        const p = String(body?.path || '');
+        if (!p) return sendJson(res, 400, { error: '缺少文件路径' });
+        if (!fs.existsSync(p)) return sendJson(res, 404, { error: '文件不存在' });
+        const buf = fs.readFileSync(p);
+        if (!buf.length) return sendJson(res, 400, { error: '空文件' });
+        try {
+          const maps = vault.importBackupBuffer(buf);
+          broadcast({ type: 'maps-reloaded', reason: 'backup', count: maps.length }, clientOf(req));
+          return sendJson(res, 201, { restored: maps.length, maps, path: p, name: path.basename(p) });
+        } catch (err) {
+          return sendJson(res, 400, { error: err.message || '打开失败' });
+        }
       }
 
       if (method === 'POST' && pathname === '/api/import/backup') {

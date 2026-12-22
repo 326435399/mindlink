@@ -3,6 +3,9 @@ import { openWithSystemApp } from '/static/open-utils.js';
 
 const PAGE_PARAMS = new URLSearchParams(location.search);
 const FOCUS_KEY = PAGE_PARAMS.get('focus') || '';
+const MAP_ID = PAGE_PARAMS.get('mapId') || '';
+const ROOT_DEPTH_PARAM = Number(PAGE_PARAMS.get('depth'));
+const ROOT_DEPTH_DEFAULT = Number.isFinite(ROOT_DEPTH_PARAM) && ROOT_DEPTH_PARAM >= 1 ? Math.min(6, Math.round(ROOT_DEPTH_PARAM)) : 6;
 const COLORS = ['#2f6fed', '#e8813a', '#1f9d63', '#7c4dff', '#d93025', '#0e9aa7', '#b7791f', '#c2185b', '#5b8c5a', '#5f6b7a'];
 
 const $ = (id) => document.getElementById(id);
@@ -23,6 +26,9 @@ const els = {
   sideToggle: $('gSideToggle'),
   search: $('gSearch'),
   tree: $('gTree'),
+  scope: $('gScope'),
+  rootDepth: $('gRootDepth'),
+  rootDepthWrap: $('gRootDepthWrap'),
   depth: $('gDepth'),
   focusBtn: $('gFocus'),
   fit: $('gFit'),
@@ -56,6 +62,9 @@ const state = {
   hoverKey: null,
   linkFrom: null, // 建链接模式：已选中的源节点 key（再点另一个节点即建立 源 → 目标）
   linkBusy: false,
+  scope: MAP_ID ? 'map' : 'maps', // 'map' 当前文件（从根最多 N 层）| 'maps' 文件级星图
+  scopeMapId: MAP_ID || null,
+  rootDepth: ROOT_DEPTH_DEFAULT, // 当前文件网络图从根向下最多递归层数（1–6）
   focusMode: null, // null | 'hops'（聚焦：沿知识链接跳 N 层，只看这条链条网络）
   focusRoot: null,
   rerootOnClick: false, // 聚焦模式下点选其它节点是否换根（默认关：点选只看详情，不跳视图）
@@ -371,7 +380,8 @@ function graphUrl(focusKey) {
 }
 
 function openRefForNode(node) {
-  const p = new URLSearchParams({ ref: '1', mapId: node.mapId, nodeId: node.nodeId });
+  const p = new URLSearchParams({ ref: '1', mapId: node.mapId });
+  if (node.nodeId) p.set('nodeId', node.nodeId);
   try {
     const win = window.open(
       '/?' + p.toString(),
@@ -392,7 +402,8 @@ function openRefForNode(node) {
 
 // 没有宿主窗口（网络图是独立打开的）时：新开一个主视图窗口并直达、聚焦这个节点
 function openMainForNode(node) {
-  const p = new URLSearchParams({ mapId: node.mapId, nodeId: node.nodeId });
+  const p = new URLSearchParams({ mapId: node.mapId });
+  if (node.nodeId) p.set('nodeId', node.nodeId);
   try {
     const win = window.open(
       '/?' + p.toString(),
@@ -436,8 +447,29 @@ function requestOpenExistingMain(node) {
   });
 }
 
+// 文件星图里打开某个文件：让主视图切到该文件，没有主视图窗口就新开
+async function openMapInMain(node) {
+  const host = getHost();
+  if (host?.openMap) {
+    try {
+      const res = await host.openMap(node.mapId);
+      if (res && res.ok === false) { toast(res.error || '打开文件失败'); return false; }
+      try { host.focus?.(); } catch { /* ignore */ }
+      toast(`主视图已打开「${shortTopic(node.topic, 18)}」`);
+      return true;
+    } catch (err) {
+      toast('打开文件失败：' + (err.message || err));
+      return false;
+    }
+  }
+  const win = openMainForNode(node);
+  if (win) toast('已在新窗口打开这个文件');
+  return Boolean(win);
+}
+
 // 在主视图显示并聚焦：优先已有主视图（宿主 / 同浏览器的其它 MindLink 窗口），都没有才新开
 async function showNodeInMainView(node) {
+  if (node.kind === 'map' || !node.nodeId) return openMapInMain(node);
   const host = getHost();
   if (host) {
     try {
@@ -825,6 +857,9 @@ function recomputeMatches() {
 // ---------------- 渲染：图例 / 统计 / 详情 ----------------
 function renderLegend() {
   els.legend.innerHTML = '';
+  // 文件星图里每个圆点就是一个文件（图例没有意义，且几百个文件会把角落撑爆）
+  els.legend.classList.toggle('hidden', state.data?.scope === 'maps');
+  if (state.data?.scope === 'maps') return;
   for (const m of state.data?.maps || []) {
     const color = state.mapColor.get(m.id) || COLORS[0];
     const item = make('button', 'gl-item' + (state.hiddenMaps.has(m.id) ? ' off' : ''));
@@ -849,9 +884,16 @@ function renderLegend() {
 function renderStats() {
   const c = state.data?.counts || { neurons: 0, knowledgeLinks: 0, treeLinks: 0 };
   const visible = visibleNodes().length;
-  let text = `${c.neurons} 个神经元 · ${c.knowledgeLinks} 条知识链接 · ${c.treeLinks} 条层级连线`;
-  if (state.focusMode) text += ` · 🎯 聚焦 ${readFocusDepth()} 层`;
-  if (visible !== c.neurons) text += ` · 当前显示 ${visible}`;
+  let text;
+  if (state.data?.scope === 'maps') {
+    text = `文件星图：${c.maps ?? visible} 个文件 · ${c.mapLinks ?? 0} 组跨文件知识链接（共 ${c.knowledgeLinks ?? 0} 次跳转；不展开文件内部节点）`;
+    if (visible !== (c.maps ?? visible)) text += ` · 当前显示 ${visible}`;
+  } else {
+    text = `${c.neurons} 个神经元 · ${c.knowledgeLinks} 条知识链接 · ${c.treeLinks} 条层级连线`;
+    if (c.totalNodes && c.totalNodes > c.neurons) text += ` · 当前文件共 ${c.totalNodes} 个节点，显示根起 ${c.depth ?? state.rootDepth} 层`;
+    if (state.focusMode) text += ` · 🎯 聚焦 ${readFocusDepth()} 层`;
+    if (visible !== c.neurons) text += ` · 当前显示 ${visible}`;
+  }
   if (state.matches) text += ` · 匹配 ${state.matches.size}`;
   els.stats.textContent = text;
 }
@@ -1128,6 +1170,21 @@ async function renderPreview(key) {
   }
   els.preview.classList.remove('hidden');
   els.preview.innerHTML = '';
+  if (node.kind === 'map') {
+    const head0 = make('div', 'gp-head');
+    head0.appendChild(make('span', '', '文件信息'));
+    head0.appendChild(make('em', '', node.folder || '未分类'));
+    els.preview.appendChild(head0);
+    const card0 = make('div', 'gp-card');
+    card0.appendChild(make('div', 'np-text', node.topic || ''));
+    card0.appendChild(make('div', 'gp-empty', `${node.nodeCount || 0} 个节点 · 与 ${relatedNodes(key).length} 个文件有知识链接`));
+    els.preview.appendChild(card0);
+    const open0 = make('button', 'gp-open', '打开这个文件 ↗');
+    open0.type = 'button';
+    open0.addEventListener('click', () => openMapInMain(node));
+    els.preview.appendChild(open0);
+    return;
+  }
   const head = make('div', 'gp-head');
   head.appendChild(make('span', '', '节点内容预览'));
   head.appendChild(make('em', '', node.mapTitle || ''));
@@ -1210,7 +1267,7 @@ function positionHoverCard(sx, sy) {
 async function showHoverCard(key) {
   if (!els.hover) return;
   const node = state.byKey.get(key);
-  if (!node) {
+  if (!node || node.kind === 'map') {
     hideHoverCard();
     return;
   }
@@ -1266,6 +1323,50 @@ function isOverlaySide() {
   return document.body.classList.contains('narrow');
 }
 
+function renderMapDetail(node) {
+  const color = state.mapColor.get(node.mapId) || COLORS[0];
+  const head = make('div', 'gd-head');
+  const dot = make('i');
+  dot.style.background = color;
+  head.appendChild(dot);
+  head.appendChild(make('span', '', 'Neuron 文件'));
+  const closeBtn = make('button', 'gd-close', '×');
+  closeBtn.type = 'button';
+  closeBtn.title = '取消选中';
+  closeBtn.addEventListener('click', () => setSelected(null));
+  head.appendChild(closeBtn);
+  els.detail.appendChild(head);
+  els.detail.appendChild(make('div', 'gd-topic', node.topic || '（未命名文件）'));
+  const meta = make('div', 'gd-meta');
+  meta.appendChild(make('span', '', `${node.nodeCount || 0} 个节点`));
+  meta.appendChild(make('span', '', `${relatedNodes(node.id).length} 个相关文件`));
+  if (node.folder) meta.appendChild(make('span', '', node.folder));
+  els.detail.appendChild(meta);
+  els.detail.appendChild(make('div', 'gd-note', '文件星图：每个圆点代表一个 Neuron 文件，连线表示文件之间存在知识链接（数字是跳转次数）。点圆点只看文件关系；要看文件内部的知识网络，打开文件后在顶栏点「网络图」，默认只画当前文件从根开始最多 6 层。'));
+  const actions = make('div', 'gd-actions');
+  const openBtn = make('button', 'btn primary', '打开这个文件');
+  openBtn.type = 'button';
+  openBtn.addEventListener('click', () => openMapInMain(node));
+  actions.appendChild(openBtn);
+  els.detail.appendChild(actions);
+  const rel = relatedNodes(node.id);
+  els.detail.appendChild(make('div', 'gd-section', `有链接的文件 ${rel.length ? '（点一下跳过去）' : ''}`));
+  if (!rel.length) {
+    els.detail.appendChild(make('div', 'gd-rel-empty', '这个文件暂时没有和其它文件建立节点级链接。'));
+  } else {
+    const list = make('div', 'gd-rel');
+    for (const r of rel) {
+      const row = make('div', 'gd-rel-row');
+      row.appendChild(make('span', 'dir', r.dir));
+      row.appendChild(make('span', 'txt', r.node.topic || '（未命名文件）'));
+      row.appendChild(make('span', 'mp', `${r.node.nodeCount || 0} 节点`));
+      row.addEventListener('click', () => setSelected(r.node.id, { center: true }));
+      list.appendChild(row);
+    }
+    els.detail.appendChild(list);
+  }
+}
+
 function renderDetail() {
   els.detail.innerHTML = '';
   const node = state.selectedKey ? state.byKey.get(state.selectedKey) : null;
@@ -1289,6 +1390,10 @@ function renderDetail() {
     ]) ul.appendChild(make('li', '', line));
     box.appendChild(ul);
     els.detail.appendChild(box);
+    return;
+  }
+  if (node.kind === 'map') {
+    renderMapDetail(node);
     return;
   }
   const color = state.mapColor.get(node.mapId) || COLORS[0];
@@ -2110,7 +2215,45 @@ function bindEvents() {
     const saved = Number(localStorage.getItem('mindlink.graphFocusDepth'));
     if (Number.isFinite(saved) && saved >= 1 && saved <= 6) els.depth.value = String(Math.round(saved));
     state.rerootOnClick = localStorage.getItem('mindlink.graphReroot') === '1';
+    // 当前文件网络图：从根最多递归几层（默认 / 上限 6），URL 显式带 depth 时以 URL 为准
+    if (!PAGE_PARAMS.get('depth')) {
+      const savedRootDepth = Number(localStorage.getItem('mindlink.graphRootDepth'));
+      if (Number.isFinite(savedRootDepth) && savedRootDepth >= 1 && savedRootDepth <= 6) state.rootDepth = Math.round(savedRootDepth);
+    }
   } catch { /* ignore */ }
+  updateScopeControls();
+  // 范围切换：当前文件 ⇄ 文件星图
+  els.scope?.addEventListener('change', () => {
+    const next = els.scope.value === 'map' && state.scopeMapId ? 'map' : 'maps';
+    if (next === state.scope) return;
+    state.scope = next;
+    state.focusMode = null; state.focusRoot = null; state.filter = null;
+    state.selectedKey = null; state.linkFrom = null;
+    hidePreview(); hideHoverCard();
+    els.app.classList.toggle('has-sel', false);
+    updateScopeControls();
+    syncScopeUrl();
+    loadGraph({ notify: false });
+    toast(next === 'map' ? `只看当前文件（根起最多 ${state.rootDepth} 层）` : '文件星图：只显示不同文件之间的知识链接');
+  });
+  // 从根递归层数（1–6，默认 6）：改后重新加载当前文件网络图
+  els.rootDepth?.addEventListener('change', () => {
+    const v = clamp(Math.round(Number(els.rootDepth.value) || 6), 1, 6);
+    state.rootDepth = v;
+    els.rootDepth.value = String(v);
+    try { localStorage.setItem('mindlink.graphRootDepth', String(v)); } catch { /* ignore */ }
+    if (state.scope === 'map') {
+      state.selectedKey = null; state.focusMode = null; state.focusRoot = null; state.filter = null;
+      hidePreview(); hideHoverCard();
+      els.app.classList.toggle('has-sel', false);
+      syncScopeUrl();
+      loadGraph({ notify: false });
+      toast(`当前文件网络图：从根最多 ${v} 层`);
+    }
+  });
+  els.rootDepth?.addEventListener('keydown', (e) => {
+    if (e.key === 'Enter') { e.preventDefault(); els.rootDepth.blur(); }
+  });
   els.depth.addEventListener('change', () => {
     const v = readFocusDepth();
     els.depth.value = String(v);
@@ -2217,12 +2360,58 @@ function setupLiveSync() {
   es.onerror = () => { /* 浏览器自动重连 */ };
 }
 
+// ---------------- 范围（当前文件 / 文件星图）与 URL 同步 ----------------
+function updateScopeControls() {
+  if (!els.scope) return;
+  const mapOpt = els.scope.querySelector('option[value="map"]');
+  if (mapOpt) mapOpt.disabled = !state.scopeMapId;
+  els.scope.value = state.scope === 'map' && state.scopeMapId ? 'map' : 'maps';
+  if (els.rootDepth) els.rootDepth.value = String(state.rootDepth);
+  els.rootDepthWrap?.classList.toggle('hidden', !(state.scope === 'map' && state.scopeMapId));
+  els.legend?.classList.toggle('hidden', state.data?.scope === 'maps');
+}
+
+function syncScopeUrl() {
+  try {
+    const p = new URLSearchParams();
+    if (state.scope === 'map' && state.scopeMapId) {
+      p.set('mapId', state.scopeMapId);
+      p.set('depth', String(state.rootDepth));
+    } else {
+      p.set('scope', 'maps');
+    }
+    if (FOCUS_KEY) p.set('focus', FOCUS_KEY);
+    history.replaceState(null, '', '/graph?' + p.toString());
+  } catch { /* ignore */ }
+}
+
 // ---------------- 加载 / 刷新 ----------------
 async function loadGraph({ preserve = false, notify = false, silent = false } = {}) {
   try {
-    const res = await fetch('/api/graph');
+    const params = new URLSearchParams();
+    if (state.scope === 'map' && state.scopeMapId) {
+      params.set('scope', 'map');
+      params.set('mapId', state.scopeMapId);
+      params.set('depth', String(state.rootDepth));
+    } else {
+      state.scope = 'maps';
+      params.set('scope', 'maps');
+    }
+    const res = await fetch('/api/graph?' + params.toString());
+    if (res.status === 404 && state.scope === 'map') {
+      // 当前文件被删了：退回文件星图
+      state.scope = 'maps';
+      state.scopeMapId = null;
+      updateScopeControls();
+      syncScopeUrl();
+      return loadGraph({ preserve: false, notify: false, silent: true });
+    }
     if (!res.ok) throw new Error('HTTP ' + res.status);
     const data = await res.json();
+    state.scope = data.scope === 'maps' ? 'maps' : 'map';
+    state.scopeMapId = data.mapId || state.scopeMapId;
+    updateScopeControls();
+    syncScopeUrl();
     buildModel(data, { preserve });
     state.fitted = preserve ? true : false;
     if (!preserve) {
@@ -2238,7 +2427,9 @@ async function loadGraph({ preserve = false, notify = false, silent = false } = 
     } else {
       kick(0.45);
     }
-    if (notify) toast('已刷新：' + ((data.counts?.neurons ?? 0)) + ' 个神经元');
+    if (notify) toast(data.scope === 'maps'
+      ? '已刷新：' + (data.counts?.maps ?? 0) + ' 个文件 · ' + (data.counts?.mapLinks ?? 0) + ' 组跨文件链接'
+      : '已刷新：' + (data.counts?.neurons ?? 0) + ' 个神经元' + (data.truncated ? `（根起 ${data.depth} 层，共 ${data.totalNodes} 个节点）` : ''));
   } catch (err) {
     if (!silent) toast('读取 Neuron 网络失败：' + (err.message || err));
   }
@@ -2247,6 +2438,7 @@ async function loadGraph({ preserve = false, notify = false, silent = false } = 
 function boot() {
   updateNarrow();
   bindEvents();
+  updateScopeControls();
   loadGraph();
   setupLiveSync();
   // 供浏览器端测试与调试读取位置

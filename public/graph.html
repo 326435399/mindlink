@@ -14,6 +14,13 @@
       <div class="g-search">
         <input id="gSearch" type="search" placeholder="搜索神经元：标题 / 备注 / 标签  Ctrl+K" autocomplete="off">
       </div>
+      <label class="g-check" title="网络图范围：当前文件 = 只画当前脑图（从根最多 6 层）；全部文件 = 只画文件之间的星图">
+        范围 <select id="gScope" aria-label="网络图范围">
+          <option value="map">当前文件</option>
+          <option value="maps">全部文件 · 文件星图</option>
+        </select>
+      </label>
+      <label class="g-check g-depth" id="gRootDepthWrap" title="当前文件网络图从根节点向下最多递归的层数（1–6 层，默认 6 层）">从根 <input id="gRootDepth" type="number" min="1" max="6" step="1" value="6"> 层</label>
       <label class="g-check" title="显示 / 隐藏同一张 Neuron 内的父子层级连线"><input id="gTree" type="checkbox" checked> 层级线</label>
       <label class="g-check g-depth" title="聚焦时沿知识链接向外跳转的层数（1–6 层）">聚焦 <input id="gDepth" type="number" min="1" max="6" step="1" value="2"> 层</label>
       <div class="g-actions">

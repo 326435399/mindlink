@@ -210,3 +210,45 @@ test('SSE 多窗口同步：广播保存/创建/删除，并跳过发起改动�
     await new Promise((resolve) => server.close(resolve));
   }
 });
+
+test('网络图范围：单文件从根限深（默认 6 层），文件星图只显示文件之间的链接', () => {
+  const vault = tempVault();
+  const a = vault.create('深图');
+  const b = vault.create('另一张');
+  const ma = vault.get(a.id);
+  ma.data.nodeData.topic = '深图';
+  let cur = ma.data.nodeData;
+  for (let i = 0; i < 8; i++) {
+    const n = { id: 'n' + i, topic: '层' + i };
+    cur.children = [n];
+    cur = n;
+  }
+  const mb = vault.get(b.id);
+  mb.data.nodeData.topic = '另一张';
+  mb.data.nodeData.children = [{ id: 'b1', topic: 'B1' }];
+  vault.save(b.id, { data: mb.data, links: {} });
+  vault.save(a.id, {
+    data: ma.data,
+    links: {
+      n5: [{ to: `${a.id}:n0` }], // 文件内链接
+      n1: [{ to: `${b.id}:b1` }], // 跨文件链接
+    },
+  });
+
+  const gMap = vault.graph({ scope: 'map', mapId: a.id, depth: 6 });
+  assert.equal(gMap.scope, 'map');
+  assert.equal(gMap.nodes.length, 7); // 根(0) + n0..n5(6)
+  assert.equal(gMap.totalNodes, 9);
+  assert.equal(gMap.truncated, true);
+  assert.ok(gMap.nodes.every((n) => n.mapId === a.id));
+  assert.equal(gMap.links.filter((e) => e.kind === 'link').length, 1); // 只保留文件内链接
+  assert.equal(gMap.links.find((e) => e.kind === 'link').bidirectional, false);
+
+  const gStars = vault.graph({ scope: 'maps' });
+  assert.equal(gStars.scope, 'maps');
+  assert.equal(gStars.nodes.length, 2);
+  assert.ok(gStars.nodes.every((n) => n.kind === 'map' && n.nodeId === null));
+  assert.equal(gStars.links.length, 1);
+  assert.equal(gStars.links[0].weight, 1);
+  assert.equal(gStars.counts.mapLinks, 1);
+});

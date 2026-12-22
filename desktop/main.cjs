@@ -1,0 +1,310 @@
+// Neuron 桌面版主进程：启动内置本地服务（仅监听 127.0.0.1）并打开应用窗口
+const { app, BrowserWindow, dialog, ipcMain, Menu, shell } = require('electron');
+const fs = require('node:fs');
+const path = require('node:path');
+const { pathToFileURL } = require('node:url');
+
+app.setName('Neuron');
+const APP_ROOT = path.resolve(__dirname, '..');
+const ICON_PATH = path.join(APP_ROOT, 'build', 'icon.ico');
+
+let mainWindow = null;
+let httpServer = null;
+let serverPort = 0;
+let vaultDir = '';
+let switchingVault = false;
+
+const configFile = () => path.join(app.getPath('userData'), 'config.json');
+function readConfig() {
+  try {
+    const raw = fs.readFileSync(configFile(), 'utf8');
+    const cfg = JSON.parse(raw);
+    return cfg && typeof cfg === 'object' ? cfg : {};
+  } catch {
+    return {};
+  }
+}
+function writeConfig(cfg) {
+  try {
+    fs.mkdirSync(path.dirname(configFile()), { recursive: true });
+    fs.writeFileSync(configFile(), JSON.stringify(cfg, null, 2), 'utf8');
+  } catch { /* ignore */ }
+}
+function defaultVaultDir() {
+  return path.join(app.getPath('documents'), 'Neuron', 'vault');
+}
+function portableVaultDir() {
+  return path.join(path.dirname(app.getPath('exe')), 'vault');
+}
+
+async function resolveVaultDir() {
+  const envDir = process.env.MINDLINK_VAULT;
+  if (envDir) {
+    fs.mkdirSync(envDir, { recursive: true });
+    return envDir;
+  }
+  const cfg = readConfig();
+  if (cfg.vaultDir && fs.existsSync(cfg.vaultDir)) return cfg.vaultDir;
+  const portable = portableVaultDir();
+  if (fs.existsSync(portable)) {
+    writeConfig({ ...cfg, vaultDir: portable });
+    return portable;
+  }
+  const def = defaultVaultDir();
+  fs.mkdirSync(def, { recursive: true });
+  const res = await dialog.showMessageBox({
+    type: 'question',
+    title: '欢迎使用 Neuron',
+    message: '选择 Neuron 数据文件夹',
+    detail: `Neuron 的脑图、附件都保存在一个数据文件夹（vault）里。\n\n• 默认新建：${def}\n• 如果你已有 Neuron 的 vault 数据文件夹，可以直接选择它继续使用。\n\n之后也可以在菜单「文件 → 切换数据文件夹…」里修改。`,
+    buttons: ['使用默认新库', '选择已有数据文件夹…', '退出'],
+    defaultId: 1,
+    cancelId: 2,
+    noLink: true,
+  });
+  if (res.response === 2) return null;
+  let chosen = def;
+  if (res.response === 1) {
+    const picked = await dialog.showOpenDialog({
+      title: '选择 Neuron 数据文件夹（vault）',
+      defaultPath: path.dirname(def),
+      properties: ['openDirectory', 'createDirectory'],
+      buttonLabel: '使用这个文件夹',
+    });
+    if (picked.canceled || !picked.filePaths[0]) return null;
+    chosen = picked.filePaths[0];
+  }
+  fs.mkdirSync(chosen, { recursive: true });
+  writeConfig({ ...cfg, vaultDir: chosen });
+  return chosen;
+}
+
+async function startServer(dir) {
+  process.env.MINDLINK_VAULT = dir;
+  const vaultMod = await import(pathToFileURL(path.join(APP_ROOT, 'server', 'vault.js')).href);
+  const httpMod = await import(pathToFileURL(path.join(APP_ROOT, 'server', 'http.js')).href);
+  const vault = new vaultMod.Vault(dir);
+  const server = httpMod.createHttpServer(vault);
+  const preferredPort = Number(process.env.MINDLINK_PORT);
+  await new Promise((resolve, reject) => {
+    server.once('error', reject);
+    server.listen(preferredPort > 0 ? preferredPort : 0, '127.0.0.1', resolve);
+  });
+  httpServer = server;
+  return server.address().port;
+}
+
+function openExternalSafe(url) {
+  try {
+    if (/^https?:\/\//i.test(url)) shell.openExternal(url).catch(() => {});
+  } catch { /* ignore */ }
+}
+
+function createMainWindow() {
+  const base = `http://127.0.0.1:${serverPort}`;
+  mainWindow = new BrowserWindow({
+    width: 1440,
+    height: 920,
+    minWidth: 1024,
+    minHeight: 640,
+    title: 'Neuron',
+    backgroundColor: '#f7f8fb',
+    show: false,
+    autoHideMenuBar: true,
+    icon: ICON_PATH,
+    webPreferences: {
+      preload: path.join(APP_ROOT, 'desktop', 'preload.cjs'),
+      contextIsolation: true,
+      nodeIntegration: false,
+      sandbox: false,
+      spellcheck: false,
+    },
+  });
+  mainWindow.once('ready-to-show', () => mainWindow.show());
+  mainWindow.on('closed', () => { mainWindow = null; });
+  mainWindow.webContents.setWindowOpenHandler(({ url }) => {
+    if (url.startsWith(base + '/')) {
+      return {
+        action: 'allow',
+        overrideBrowserWindowOptions: {
+          width: 1280,
+          height: 860,
+          minWidth: 960,
+          minHeight: 620,
+          autoHideMenuBar: true,
+          backgroundColor: '#f7f8fb',
+          icon: ICON_PATH,
+          webPreferences: { contextIsolation: true, nodeIntegration: false, sandbox: false },
+        },
+      };
+    }
+    openExternalSafe(url);
+    return { action: 'deny' };
+  });
+  mainWindow.webContents.on('will-navigate', (e, url) => {
+    if (url.startsWith(base + '/')) return;
+    e.preventDefault();
+    openExternalSafe(url);
+  });
+  mainWindow.loadURL(base + '/');
+}
+
+async function switchVaultFolder() {
+  if (switchingVault) return;
+  const cur = vaultDir;
+  const picked = await dialog.showOpenDialog({
+    title: '切换 Neuron 数据文件夹（vault）',
+    defaultPath: cur ? path.dirname(cur) : app.getPath('documents'),
+    properties: ['openDirectory', 'createDirectory'],
+    buttonLabel: '使用这个文件夹并重启',
+  });
+  if (picked.canceled || !picked.filePaths[0]) return;
+  const next = picked.filePaths[0];
+  if (next === cur) return;
+  const cfg = readConfig();
+  writeConfig({ ...cfg, vaultDir: next });
+  switchingVault = true;
+  await dialog.showMessageBox({
+    type: 'info',
+    title: 'Neuron',
+    message: '数据文件夹已切换',
+    detail: `新数据文件夹：\n${next}\n\nNeuron 将重新启动以加载新的数据。`,
+    buttons: ['确定'],
+    noLink: true,
+  });
+  app.relaunch();
+  app.exit(0);
+}
+
+function buildMenu() {
+  const template = [
+    {
+      label: '文件',
+      submenu: [
+        { label: '打开数据文件夹', click: () => { if (vaultDir) shell.openPath(vaultDir); } },
+        { label: '切换数据文件夹…', click: () => switchVaultFolder() },
+        { type: 'separator' },
+        { label: '退出 Neuron', role: 'quit' },
+      ],
+    },
+    {
+      label: '编辑',
+      submenu: [
+        { label: '撤销', role: 'undo' },
+        { label: '重做', role: 'redo' },
+        { type: 'separator' },
+        { label: '剪切', role: 'cut' },
+        { label: '复制', role: 'copy' },
+        { label: '粘贴', role: 'paste' },
+        { label: '全选', role: 'selectAll' },
+      ],
+    },
+    {
+      label: '视图',
+      submenu: [
+        { label: '刷新', role: 'reload' },
+        { type: 'separator' },
+        { label: '实际大小', role: 'resetZoom' },
+        { label: '放大', role: 'zoomIn' },
+        { label: '缩小', role: 'zoomOut' },
+        { type: 'separator' },
+        { label: '全屏', role: 'togglefullscreen' },
+        { label: '开发者工具', role: 'toggleDevTools' },
+      ],
+    },
+    {
+      label: '帮助',
+      submenu: [
+        {
+          label: '关于 Neuron',
+          click: () => {
+            dialog.showMessageBox(mainWindow, {
+              type: 'info',
+              title: '关于 Neuron',
+              message: 'Neuron · 本地优先的脑图知识库',
+              detail: `版本 ${app.getVersion()}\n数据文件夹：${vaultDir}\n服务地址：http://127.0.0.1:${serverPort}（仅本机可访问）`,
+              buttons: ['确定'],
+              noLink: true,
+            });
+          },
+        },
+      ],
+    },
+  ];
+  Menu.setApplicationMenu(Menu.buildFromTemplate(template));
+}
+
+const gotLock = app.requestSingleInstanceLock();
+if (!gotLock) {
+  app.quit();
+} else {
+  app.on('second-instance', () => {
+    if (mainWindow) {
+      if (mainWindow.isMinimized()) mainWindow.restore();
+      mainWindow.show();
+      mainWindow.focus();
+    }
+  });
+
+  ipcMain.handle('neuron:pick-save-path', async (_e, defaultName) => {
+    const safeName = String(defaultName || '未命名.lcyx').replace(/[\\/:*?"<>|]+/g, ' ').trim() || '未命名.lcyx';
+    const name = /\.lcyx$/i.test(safeName) ? safeName : safeName + '.lcyx';
+    const lastDir = readConfig().lastSaveDir || app.getPath('documents');
+    const res = await dialog.showSaveDialog(mainWindow, {
+      title: '另存为 Neuron 单文件',
+      defaultPath: path.join(lastDir, name),
+      filters: [{ name: 'Neuron 单文件 (*.lcyx)', extensions: ['lcyx'] }],
+      properties: ['createDirectory', 'showOverwriteConfirmation'],
+    });
+    if (res.canceled || !res.filePath) return null;
+    let target = res.filePath;
+    if (!/\.lcyx$/i.test(target)) target += '.lcyx';
+    const cfg = readConfig();
+    writeConfig({ ...cfg, lastSaveDir: path.dirname(target) });
+    return target;
+  });
+  ipcMain.handle('neuron:pick-open-path', async () => {
+    const lastDir = readConfig().lastOpenDir || app.getPath('documents');
+    const res = await dialog.showOpenDialog(mainWindow, {
+      title: '打开 Neuron 文件',
+      defaultPath: lastDir,
+      filters: [
+        { name: 'Neuron 单文件 (*.lcyx;*.neuron)', extensions: ['lcyx', 'neuron'] },
+        { name: 'Neuron 备份包 (*.mlpack)', extensions: ['mlpack'] },
+      ],
+      properties: ['openFile'],
+    });
+    if (res.canceled || !res.filePaths[0]) return null;
+    const target = res.filePaths[0];
+    const cfg = readConfig();
+    writeConfig({ ...cfg, lastOpenDir: path.dirname(target) });
+    return target;
+  });
+  ipcMain.handle('neuron:open-data-folder', async () => {
+    if (vaultDir) await shell.openPath(vaultDir);
+    return true;
+  });
+
+  app.whenReady().then(async () => {
+    try {
+      vaultDir = await resolveVaultDir();
+      if (!vaultDir) { app.quit(); return; }
+      serverPort = await startServer(vaultDir);
+      buildMenu();
+      createMainWindow();
+    } catch (err) {
+      dialog.showErrorBox('Neuron 启动失败', String(err?.stack || err));
+      app.quit();
+    }
+    app.on('activate', () => {
+      if (BrowserWindow.getAllWindows().length === 0 && serverPort) createMainWindow();
+    });
+  });
+
+  app.on('window-all-closed', () => {
+    if (process.platform !== 'darwin') app.quit();
+  });
+  app.on('before-quit', () => {
+    try { httpServer?.close(); } catch { /* ignore */ }
+  });
+}

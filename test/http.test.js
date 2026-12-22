@@ -385,7 +385,7 @@ test('HTTP API：导入 .xmind 用上传文件名命名（X-MindLink-Filename）
   }
 });
 
-test('HTTP API：单文件另存（.neuron）、重新打开、库文件夹信息与定位接口', async () => {
+test('HTTP API：单文件另存（.lcyx）、重新打开、库文件夹信息与定位接口', async () => {
   const { base, stop } = await startServer();
   const other = await startServer();
   const prevNoReveal = process.env.MINDLINK_NO_REVEAL;
@@ -396,7 +396,7 @@ test('HTTP API：单文件另存（.neuron）、重新打开、库文件夹信�
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ title: '冒险岛: 存档/测试?' }),
     }).then((r) => r.json());
-    // 先上传一张真实小图作为附件（导出 .neuron 时一并打包）
+    // 先上传一张真实小图作为附件（导出 .lcyx 时一并打包）
     const png = Buffer.alloc(33);
     Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]).copy(png, 0);
     png.writeUInt32BE(13, 8);
@@ -416,18 +416,18 @@ test('HTTP API：单文件另存（.neuron）、重新打开、库文件夹信�
       body: JSON.stringify({ data: map.data, links: {} }),
     });
 
-    // 单图导出：一个自包含的 .neuron 文件（Content-Disposition 用文件名，非法字符被替换）
+    // 单图导出：一个自包含的 .lcyx 文件（Content-Disposition 用文件名，非法字符被替换）
     const exported = await fetch(`${base}/api/export?mapId=${created.id}`);
     assert.equal(exported.status, 200);
     const cd = exported.headers.get('content-disposition') || '';
-    assert.match(cd, /filename="neuron-m_[\w-]+\.neuron"/);
-    assert.match(cd, new RegExp("filename\\*=UTF-8''" + encodeURIComponent('冒险岛 存档 测试.neuron')));
+    assert.match(cd, /filename="neuron-m_[\w-]+\.lcyx"/);
+    assert.match(cd, new RegExp("filename\\*=UTF-8''" + encodeURIComponent('冒险岛 存档 测试.lcyx')));
 
-    // 用「打开」把 .neuron 载入另一个库：标题、节点、附件都回来
+    // 用「打开」把 .lcyx 载入另一个库：标题、节点、附件都回来
     const fileBuf = Buffer.from(await exported.arrayBuffer());
     const opened = await fetch(`${other.base}/api/import/backup`, {
       method: 'POST',
-      headers: { 'Content-Type': 'application/octet-stream', 'X-MindLink-Filename': encodeURIComponent('冒险岛 存档 测试.neuron') },
+      headers: { 'Content-Type': 'application/octet-stream', 'X-MindLink-Filename': encodeURIComponent('冒险岛 存档 测试.lcyx') },
       body: fileBuf,
     });
     assert.equal(opened.status, 201);
@@ -439,6 +439,35 @@ test('HTTP API：单文件另存（.neuron）、重新打开、库文件夹信�
     const asset = await fetch(`${other.base}${uploaded.url}`);
     assert.equal(asset.status, 200);
     assert.equal(asset.headers.get('content-type'), 'image/png');
+
+    // 桌面版路径：导出写到指定 .lcyx 路径，再按路径打开（不经过浏览器下载 / 文件上传）
+    const lcyxPath = path.join(fs.mkdtempSync(path.join(os.tmpdir(), 'mindlink-lcyx-')), '冒险岛 存档 测试');
+    const exportedTo = await fetch(`${base}/api/export/to`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ mapId: created.id, path: lcyxPath }),
+    });
+    assert.equal(exportedTo.status, 200);
+    const toBody = await exportedTo.json();
+    assert.equal(toBody.path, lcyxPath + '.lcyx');
+    assert.ok(fs.existsSync(lcyxPath + '.lcyx'));
+    const third = await startServer();
+    try {
+      const openedByPath = await fetch(`${third.base}/api/import/backup/path`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ path: lcyxPath + '.lcyx' }),
+      });
+      assert.equal(openedByPath.status, 201);
+      const byPath = await openedByPath.json();
+      assert.equal(byPath.restored, 1);
+      assert.equal(byPath.name, '冒险岛 存档 测试.lcyx');
+      assert.equal(byPath.maps[0].title, '冒险岛: 存档/测试?');
+      const backPath = await fetch(`${third.base}/api/maps/${created.id}`).then((r) => r.json());
+      assert.equal(backPath.data.nodeData.children[0].topic, '带图片的节点');
+    } finally {
+      await third.stop();
+    }
 
     // 库文件夹信息 + 在文件管理器中定位（测试里禁用真正弹窗，只校验返回的路径）
     const info = await fetch(`${base}/api/vault-info`).then((r) => r.json());

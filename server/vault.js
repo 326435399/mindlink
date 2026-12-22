@@ -1376,7 +1376,183 @@ export class Vault {
   }
 
   /** 全库知识网络：所有 Neuron 的节点（按 `图ID:节点ID` 唯一键）+ 层级边 + 显式知识链接边 */
-  graph() {
+  // 单张脑图的局部网络图：只包含该文件，从根节点向下最多 depth 层（默认 6），避免大库整图把前端卡死
+  _graphSingleMap(mapId, depth = 6) {
+    const m = this.maps.get(String(mapId || ''));
+    if (!m) return null;
+    const nDepth = Number(depth);
+    const maxDepth = Number.isFinite(nDepth) ? Math.max(0, Math.min(12, Math.trunc(nDepth))) : 6;
+    const nodes = [];
+    const edges = [];
+    const nodeByKey = new Map();
+    const externalUrls = [];
+    const totalNodes = countNodes(m.data?.nodeData);
+    const makeItem = (n, d) => {
+      const key = `${m.id}:${n.id}`;
+      const tags = Array.isArray(n.tags)
+        ? n.tags.map((t) => (typeof t === 'string' ? t : t?.text || '')).filter(Boolean).slice(0, 12)
+        : [];
+      const item = {
+        id: key,
+        mapId: m.id,
+        nodeId: n.id,
+        mapTitle: m.title,
+        topic: String(n.topic || '（空主题）'),
+        degree: 0,
+        depth: d,
+      };
+      if (n.note) item.note = String(n.note).slice(0, 600);
+      if (tags.length) item.tags = tags;
+      if (n.image?.url) item.image = n.image.url;
+      if (Array.isArray(n.media) && n.media.length) item.mediaCount = n.media.length;
+      return item;
+    };
+    const walk = (n, parentKey, d) => {
+      if (!n || typeof n !== 'object' || d > maxDepth) return;
+      const key = `${m.id}:${n.id}`;
+      if (nodeByKey.has(key)) return;
+      const item = makeItem(n, d);
+      nodes.push(item);
+      nodeByKey.set(key, item);
+      if (parentKey) edges.push({ source: parentKey, target: key, kind: 'tree' });
+      if (Array.isArray(n.children)) for (const c of n.children) walk(c, key, d + 1);
+    };
+    if (m.data?.nodeData) walk(m.data.nodeData, null, 0);
+
+    const linkByPair = new Map();
+    const addLink = (sourceKey, targetKey) => {
+      if (!sourceKey || !targetKey || sourceKey === targetKey) return;
+      if (!nodeByKey.has(sourceKey) || !nodeByKey.has(targetKey)) return;
+      const pair = sourceKey < targetKey ? `${sourceKey}\u0000${targetKey}` : `${targetKey}\u0000${sourceKey}`;
+      const existing = linkByPair.get(pair);
+      if (existing) {
+        if (!(existing.source === sourceKey && existing.target === targetKey)) existing.bidirectional = true;
+        return;
+      }
+      const edge = { source: sourceKey, target: targetKey, kind: 'link', bidirectional: false };
+      linkByPair.set(pair, edge);
+      edges.push(edge);
+    };
+    for (const [sourceId, arr] of Object.entries(m.links || {})) {
+      if (!Array.isArray(arr)) continue;
+      const sourceKey = `${m.id}:${sourceId}`;
+      if (!nodeByKey.has(sourceKey)) continue;
+      for (const l of arr) {
+        if (!l || typeof l !== 'object') continue;
+        if (typeof l.url === 'string' && l.url) externalUrls.push(l.url);
+        if (typeof l.to === 'string') addLink(sourceKey, l.to);
+      }
+    }
+    // 行内 mindlink:// 链接：两端都在当前局部图内才显示
+    walkNodes(m.data?.nodeData, (n) => {
+      if (!Array.isArray(n.rich)) return;
+      const sourceKey = `${m.id}:${n.id}`;
+      if (!nodeByKey.has(sourceKey)) return;
+      for (const r of n.rich) {
+        if (typeof r?.l === 'string' && r.l.startsWith('mindlink://')) addLink(sourceKey, r.l.slice('mindlink://'.length));
+      }
+    });
+    for (const e of edges) {
+      const s = nodeByKey.get(e.source);
+      const t = nodeByKey.get(e.target);
+      if (s) s.degree++;
+      if (t) t.degree++;
+    }
+    return {
+      scope: 'map',
+      mapId: m.id,
+      depth: maxDepth,
+      totalNodes,
+      truncated: nodes.length < totalNodes,
+      maps: [{ id: m.id, title: m.title, folder: m.folder || '', nodeCount: totalNodes, updatedAt: m.updatedAt }],
+      nodes,
+      links: edges,
+      externalUrls: externalUrls.length,
+      counts: {
+        neurons: nodes.length,
+        totalNodes,
+        knowledgeLinks: edges.filter((e) => e.kind === 'link').length,
+        treeLinks: edges.filter((e) => e.kind === 'tree').length,
+        depth: maxDepth,
+      },
+      generatedAt: new Date().toISOString(),
+    };
+  }
+
+  // 文件级“星图”：每个 Neuron 文件缩成一个节点，只显示不同文件之间的知识链接
+  _graphMapStars() {
+    const maps = [];
+    const nodes = [];
+    const byId = new Map();
+    const records = [...this.maps.values()]
+      .sort((a, b) => String(a.createdAt || '').localeCompare(String(b.createdAt || '')) || String(a.id).localeCompare(String(b.id)));
+    for (const m of records) {
+      const meta = { id: m.id, title: m.title, folder: m.folder || '', nodeCount: countNodes(m.data?.nodeData), updatedAt: m.updatedAt };
+      maps.push(meta);
+      const item = {
+        id: `map:${m.id}`,
+        mapId: m.id,
+        nodeId: null,
+        mapTitle: m.title,
+        topic: m.title || '（未命名文件）',
+        folder: meta.folder,
+        nodeCount: meta.nodeCount,
+        kind: 'map',
+        degree: 0,
+      };
+      nodes.push(item);
+      byId.set(m.id, item);
+    }
+    const pairs = new Map();
+    const addPair = (aId, bId) => {
+      if (!aId || !bId || aId === bId || !byId.has(aId) || !byId.has(bId)) return;
+      const a = aId < bId ? aId : bId;
+      const b = aId < bId ? bId : aId;
+      const key = `${a}\u0000${b}`;
+      let e = pairs.get(key);
+      if (!e) { e = { source: `map:${a}`, target: `map:${b}`, kind: 'link', weight: 0 }; pairs.set(key, e); }
+      e.weight++;
+    };
+    for (const m of records) {
+      for (const [sourceId, arr] of Object.entries(m.links || {})) {
+        if (!Array.isArray(arr) || !sourceId) continue;
+        for (const l of arr) {
+          if (typeof l?.to !== 'string') continue;
+          const sep = l.to.indexOf(':');
+          if (sep <= 0) continue;
+          const targetMapId = l.to.slice(0, sep);
+          if (targetMapId !== m.id) addPair(m.id, targetMapId);
+        }
+      }
+    }
+    const links = [...pairs.values()];
+    for (const e of links) {
+      const s = byId.get(e.source.slice(4));
+      const t = byId.get(e.target.slice(4));
+      if (s) s.degree++;
+      if (t) t.degree++;
+    }
+    return {
+      scope: 'maps',
+      maps,
+      nodes,
+      links,
+      counts: {
+        maps: nodes.length,
+        neurons: records.reduce((sum, m) => sum + (maps.find((x) => x.id === m.id)?.nodeCount || 0), 0),
+        knowledgeLinks: links.reduce((sum, e) => sum + (e.weight || 0), 0),
+        mapLinks: links.length,
+        treeLinks: 0,
+      },
+      generatedAt: new Date().toISOString(),
+    };
+  }
+
+  graph(options = {}) {
+    if (options && typeof options === 'object') {
+      if (options.scope === 'maps') return this._graphMapStars();
+      if (options.scope === 'map' || options.mapId) return this._graphSingleMap(options.mapId, options.depth ?? 6);
+    }
     const maps = [];
     const nodes = [];
     const edges = [];
@@ -1642,7 +1818,7 @@ export class Vault {
       throw new Error('不是有效的 Neuron 文件 / 备份包（无法解压）');
     }
     const rawManifest = zip[BACKUP_MANIFEST] || zip['manifest.json'];
-    if (!rawManifest) throw new Error('文件里找不到 ' + BACKUP_MANIFEST + '（请确认选的是 MindLink 导出的 .neuron 单文件或 .mlpack 备份）');
+    if (!rawManifest) throw new Error('文件里找不到 ' + BACKUP_MANIFEST + '（请确认选的是 Neuron 导出的 .lcyx 单文件、旧版 .neuron 单文件或 .mlpack 备份）');
     let manifest;
     try {
       manifest = JSON.parse(strFromU8(rawManifest));
