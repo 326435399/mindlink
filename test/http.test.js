@@ -157,3 +157,47 @@ test('HTTP API：路径穿越防护', async () => {
     await stop();
   }
 });
+
+test('HTTP API：整库备份导出与恢复接口', async () => {
+  const { base, stop } = await startServer();
+  const other = await startServer();
+  try {
+    const created = await fetch(`${base}/api/maps`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ title: '备份测试图' }),
+    }).then((r) => r.json());
+    const map = await fetch(`${base}/api/maps/${created.id}`).then((r) => r.json());
+    map.data.nodeData.children = [{ id: 'n1', topic: '待搬运节点', media: [{ kind: 'pdf', url: '/assets/abc.pdf', name: 'a.pdf' }] }];
+    await fetch(`${base}/api/maps/${created.id}`, {
+      method: 'PUT',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ data: map.data, links: {} }),
+    });
+
+    const exported = await fetch(`${base}/api/export`);
+    assert.equal(exported.status, 200);
+    assert.match(exported.headers.get('content-disposition') || '', /mindlink-backup-.*\.mlpack/);
+    const zipBuf = Buffer.from(await exported.arrayBuffer());
+
+    const restoredRes = await fetch(`${other.base}/api/import/backup`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/octet-stream' },
+      body: zipBuf,
+    });
+    assert.equal(restoredRes.status, 201);
+    const restored = await restoredRes.json();
+    assert.equal(restored.restored, 1);
+    assert.equal(restored.maps[0].id, created.id);
+    const got = await fetch(`${other.base}/api/maps/${created.id}`).then((r) => r.json());
+    assert.equal(got.title, '备份测试图');
+    assert.equal(got.data.nodeData.children[0].topic, '待搬运节点');
+    assert.equal(got.data.nodeData.children[0].media[0].kind, 'pdf');
+
+    const bad = await fetch(`${other.base}/api/import/backup`, { method: 'POST', body: Buffer.from('junk') });
+    assert.equal(bad.status, 400);
+  } finally {
+    await stop();
+    await other.stop();
+  }
+});

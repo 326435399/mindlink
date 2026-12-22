@@ -5,7 +5,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { Vault, parseXmindBuffer, imageDimensions } from '../server/vault.js';
-import { zipSync, strToU8 } from 'fflate';
+import { zipSync, strToU8, unzipSync } from 'fflate';
 
 function fakePng(w, h) {
   const b = Buffer.alloc(33);
@@ -351,4 +351,86 @@ test('导入带图片与 GIF 的 xmind：资源落到 assets，节点 image 带�
   // 图片数据也能被全局搜索到节点
   const results = vault.search('GIF');
   assert.equal(results.length, 1);
+});
+
+function backupManifest(zipBuf) {
+  const zip = unzipSync(new Uint8Array(zipBuf));
+  return { zip, manifest: JSON.parse(Buffer.from(zip['mindlink-backup.json']).toString('utf8')) };
+}
+
+test('备份导出 / 恢复：脑图、富文本、行内链接、图片与文档附件完整搬运', async () => {
+  const src = tempVault();
+  const a = src.vault.create('A 图');
+  const b = src.vault.create('B 图');
+  const png = fakePng(300, 200);
+  const img = src.vault.saveAsset(png, { mime: 'image/png', filename: '截图.png' });
+  const doc = src.vault.saveAsset(Buffer.from('# 笔记\n\n正文'), { mime: 'text/markdown', filename: '笔记.md' });
+  const unused = src.vault.saveAsset(Buffer.from('orphan'), { mime: 'text/plain', filename: '孤儿.txt' });
+
+  // 先建好目标节点，再建来源链接（保存时会裁剪指向不存在节点的链接）
+  const mapB = src.vault.get(b.id);
+  mapB.data.nodeData.children = [{ id: 'b1', topic: '目标节点' }];
+  src.vault.save(b.id, { data: mapB.data, links: {} });
+
+  const mapA = src.vault.get(a.id);
+  mapA.data.nodeData.children = [
+    { id: 'a1', topic: '节点一' },
+    {
+      id: 'a2',
+      topic: '含图与文档',
+      image: { url: img.url, width: img.width, height: img.height },
+      media: [{ kind: 'markdown', url: doc.url, name: '笔记.md', size: doc.size }],
+      rich: [{ t: '含图', b: true }, { t: '与文档', l: `mindlink://${b.id}:b1` }],
+    },
+  ];
+  src.vault.save(a.id, { data: mapA.data, links: { a2: [{ to: `${b.id}:b1` }] } });
+
+  // 全部备份
+  const full = src.vault.exportBuffer(null);
+  const { zip, manifest } = backupManifest(full);
+  assert.equal(manifest.app, 'MindLink');
+  assert.equal(manifest.maps.length, 2);
+  assert.ok(zip[`assets/${img.fileName}`]);
+  assert.ok(zip[`assets/${doc.fileName}`]);
+  assert.ok(zip[`assets/${unused.fileName}`]);
+
+  // 单图备份：只带自己引用的附件
+  const onlyA = src.vault.exportBuffer(a.id);
+  const { zip: zipA, manifest: manA } = backupManifest(onlyA);
+  assert.equal(manA.maps.length, 1);
+  assert.equal(manA.maps[0].id, a.id);
+  assert.ok(zipA[`assets/${img.fileName}`]);
+  assert.ok(zipA[`assets/${doc.fileName}`]);
+  assert.equal(zipA[`assets/${unused.fileName}`], undefined);
+
+  // 恢复到全新目录
+  const dstDir = fs.mkdtempSync(path.join(os.tmpdir(), 'mindlink-restore-'));
+  const dst = new Vault(dstDir);
+  const restored = dst.importBackupBuffer(full);
+  assert.equal(restored.length, 2);
+  const ra = dst.get(a.id);
+  const rb = dst.get(b.id);
+  assert.equal(ra.title, 'A 图');
+  assert.equal(ra.nodeCount, 3);
+  const [n1, n2] = ra.data.nodeData.children;
+  assert.equal(n1.topic, '节点一');
+  assert.equal(n2.rich[0].b, true);
+  assert.equal(n2.media[0].kind, 'markdown');
+  assert.equal(ra.resolvedLinks.a2[0].exists, true);
+  assert.equal(ra.resolvedLinks.a2[0].label, '目标节点');
+  assert.equal(dst.backlinks(b.id, 'b1').length, 1);
+  assert.equal(rb.data.nodeData.children[0].topic, '目标节点');
+  // 附件文件确实落盘，预览可用
+  assert.ok(dst.assetPath(img.fileName));
+  assert.ok(dst.assetPath(doc.fileName));
+  const preview = await dst.previewAsset(doc.fileName);
+  assert.match(preview.html, /笔记/);
+
+  // 重复导入应覆盖而不是产生重复图
+  const again = dst.importBackupBuffer(full);
+  assert.equal(again.length, 2);
+  assert.equal(dst.maps.size, 2);
+  // 坏文件
+  assert.throws(() => dst.importBackupBuffer(Buffer.from('not a zip')), /无法解压/);
+  assert.throws(() => dst.importBackupBuffer(Buffer.from(zipSync({ 'x.txt': strToU8('x') }))), /找不到/);
 });

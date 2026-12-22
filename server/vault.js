@@ -2,9 +2,10 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import crypto from 'node:crypto';
-import { unzipSync, strFromU8 } from 'fflate';
+import { unzipSync, zipSync, strToU8, strFromU8 } from 'fflate';
 
 export const MAP_EXT = '.mind.json';
+const BACKUP_MANIFEST = 'mindlink-backup.json';
 const ASSET_EXT_BY_MIME = {
   'image/png': 'png',
   'image/jpeg': 'jpg',
@@ -140,7 +141,7 @@ const NODE_FIELDS = [
   'media',
 ];
 
-const MEDIA_KINDS = new Set(['video', 'markdown', 'docx', 'pdf', 'txt', 'doc', 'url', 'file', 'embed']);
+const MEDIA_KINDS = new Set(['video', 'markdown', 'docx', 'pdf', 'txt', 'text', 'doc', 'url', 'file', 'embed']);
 
 function sanitizeRich(raw) {
   if (!Array.isArray(raw)) return undefined;
@@ -816,5 +817,115 @@ export class Vault {
     const full = path.resolve(String(filePath || ''));
     if (!fs.existsSync(full)) throw new Error(`文件不存在：${full}`);
     return this.importXmindBuffer(fs.readFileSync(full));
+  }
+
+  /** 导出备份包（.mlpack = zip）：全部或单张脑图 + 所需附件，换电脑可完整恢复 */
+  exportBuffer(mapId = null) {
+    const maps = mapId ? [this.maps.get(mapId)].filter(Boolean) : [...this.maps.values()];
+    if (!maps.length) throw Object.assign(new Error('没有可导出的脑图'), { status: 404 });
+    const manifest = {
+      app: 'MindLink',
+      version: 1,
+      exportedAt: new Date().toISOString(),
+      maps: maps.map((m) => ({
+        id: m.id,
+        title: m.title,
+        createdAt: m.createdAt,
+        updatedAt: m.updatedAt,
+        data: structuredClone(m.data),
+        links: structuredClone(m.links || {}),
+      })),
+    };
+    const files = { [BACKUP_MANIFEST]: [strToU8(JSON.stringify(manifest)), { level: 6 }] };
+    const addAsset = (name) => {
+      if (!/^[a-f0-9]{8,64}\.[a-z0-9]{2,5}$/i.test(name)) return;
+      const full = path.join(this.assetsDir, name);
+      if (!fs.existsSync(full) || files[`assets/${name}`]) return;
+      // 图片 / 视频等已压缩文件直接存储，避免白耗 CPU
+      files[`assets/${name}`] = [new Uint8Array(fs.readFileSync(full)), { level: 0 }];
+    };
+    if (mapId) {
+      for (const m of maps) {
+        walkNodes(m.data?.nodeData, (node) => {
+          if (typeof node.image?.url === 'string' && node.image.url.startsWith('/assets/')) {
+            addAsset(node.image.url.split('/').pop().split('?')[0]);
+          }
+          if (Array.isArray(node.media)) {
+            for (const item of node.media) {
+              if (typeof item?.url === 'string' && item.url.startsWith('/assets/')) {
+                addAsset(item.url.split('/').pop().split('?')[0]);
+              }
+            }
+          }
+        });
+      }
+    } else if (fs.existsSync(this.assetsDir)) {
+      for (const name of fs.readdirSync(this.assetsDir)) addAsset(name);
+    }
+    return Buffer.from(zipSync(files));
+  }
+
+  /** 从备份包恢复：附件按哈希落盘，同名脑图覆盖、新脑图追加；跨图链接在全部载入后再裁剪 */
+  importBackupBuffer(buffer) {
+    let zip;
+    try {
+      zip = unzipSync(new Uint8Array(buffer));
+    } catch {
+      throw new Error('不是有效的备份文件（无法解压）');
+    }
+    const rawManifest = zip[BACKUP_MANIFEST] || zip['manifest.json'];
+    if (!rawManifest) throw new Error('备份文件里找不到 ' + BACKUP_MANIFEST + '（请确认选的是 MindLink 导出的 .mlpack 备份）');
+    let manifest;
+    try {
+      manifest = JSON.parse(strFromU8(rawManifest));
+    } catch {
+      throw new Error('备份清单解析失败');
+    }
+    const maps = Array.isArray(manifest?.maps) ? manifest.maps : [];
+    if (!maps.length) throw new Error('备份里没有脑图');
+
+    fs.mkdirSync(this.assetsDir, { recursive: true });
+    for (const [name, data] of Object.entries(zip)) {
+      if (!name.startsWith('assets/')) continue;
+      const base = name.slice('assets/'.length);
+      if (!/^[a-f0-9]{8,64}\.[a-z0-9]{2,5}$/i.test(base)) continue;
+      const full = path.join(this.assetsDir, base);
+      if (!fs.existsSync(full)) {
+        const tmp = `${full}.tmp-${process.pid}-${Date.now()}`;
+        fs.writeFileSync(tmp, Buffer.from(data));
+        fs.renameSync(tmp, full);
+      }
+    }
+
+    const now = new Date().toISOString();
+    const restored = [];
+    for (const raw of maps) {
+      if (!raw || typeof raw !== 'object' || typeof raw.id !== 'string' || !/^[\w-]+$/.test(raw.id)) continue;
+      if (!raw.data?.nodeData) continue;
+      let data;
+      try { data = sanitizeData(raw.data); } catch { continue; }
+      const title = String(raw.title || data.nodeData.topic || '恢复的脑图').trim() || '恢复的脑图';
+      const existing = this.maps.get(raw.id);
+      const rec = {
+        id: raw.id,
+        title,
+        fileName: existing ? existing.fileName : this.uniqueFileName(title, raw.id),
+        createdAt: raw.createdAt || now,
+        updatedAt: raw.updatedAt || now,
+        data,
+        links: raw.links && typeof raw.links === 'object' ? raw.links : {},
+      };
+      this.maps.set(rec.id, rec);
+      restored.push(rec);
+    }
+    if (!restored.length) throw new Error('备份里没有可恢复的脑图');
+    const out = [];
+    for (const rec of restored) {
+      rec.data = this.pruneRichLinks(rec.id, rec.data);
+      rec.links = this.pruneLinks(rec.id, rec.data, rec.links);
+      this.write(rec);
+      out.push(this.summary(rec));
+    }
+    return out;
   }
 }

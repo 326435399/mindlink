@@ -206,6 +206,29 @@ export function createHttpServer(vault) {
         return sendJson(res, 201, saved);
       }
 
+      // ---------- 备份导出 / 恢复 ----------
+      if (method === 'GET' && pathname === '/api/export') {
+        const mapId = url.searchParams.get('mapId') || null;
+        const buf = vault.exportBuffer(mapId);
+        const stamp = new Date().toISOString().slice(0, 16).replace(/[-:]/g, '').replace('T', '-');
+        const fileName = mapId ? `mindlink-map-${mapId}-${stamp}.mlpack` : `mindlink-backup-${stamp}.mlpack`;
+        res.writeHead(200, {
+          'Content-Type': 'application/zip',
+          'Content-Length': buf.length,
+          'Content-Disposition': `attachment; filename="${fileName}"`,
+          'Cache-Control': 'no-store',
+        });
+        res.end(buf);
+        return;
+      }
+
+      if (method === 'POST' && pathname === '/api/import/backup') {
+        const buf = await readBody(req);
+        if (!buf.length) return sendJson(res, 400, { error: '空文件' });
+        const maps = vault.importBackupBuffer(buf);
+        return sendJson(res, 201, { restored: maps.length, maps });
+      }
+
       if (method === 'POST' && pathname === '/api/import/xmind') {
         const type = String(req.headers['content-type'] || '');
         let created;
