@@ -460,6 +460,10 @@ test('网络图建链接 linkNodes：跨图 / 同图 / 去重 / 防自链 / 校�
   assert.equal(vault.backlinks(b.id, 'b1')[0].nodeId, 'a1');
   assert.equal(vault.backlinks(a.id, 'a1').length, 1);
   assert.equal(vault.backlinks(a.id, 'a1')[0].nodeId, 'b1');
+  // 入链聚合（节点角标 / 右键菜单）：两边的节点都能看到对方
+  assert.equal(vault.get(b.id).incomingLinks.b1[0].nodeId, 'a1');
+  assert.equal(vault.get(b.id).incomingLinks.b1[0].mapId, a.id);
+  assert.equal(vault.get(a.id).incomingLinks.a1[0].nodeId, 'b1');
   assert.equal(r1.bidirectional, true);
   assert.equal(r1.createdForward, true);
   assert.equal(r1.createdReverse, true);

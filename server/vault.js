@@ -578,7 +578,43 @@ export class Vault {
       data: structuredClone(rec.data),
       links: structuredClone(rec.links),
       resolvedLinks: this.resolveLinks(rec),
+      // 指向本图各节点的入链（含其它 Neuron 的单向引用与双向链接），供节点角标 / 右键菜单使用
+      incomingLinks: this.incomingLinks(rec),
     };
+  }
+
+  /** 其它节点指向本图节点的引用（按本图节点 ID 聚合；跨图单向引用也能在目标节点上看到 / 跳回） */
+  incomingLinks(rec) {
+    const out = {};
+    if (!rec) return out;
+    const ownIds = new Set();
+    walkNodes(rec.data?.nodeData, (n) => ownIds.add(n.id));
+    for (const m of this.maps.values()) {
+      for (const [sourceId, arr] of Object.entries(m.links || {})) {
+        if (!Array.isArray(arr)) continue;
+        let sourceNode = null;
+        for (const l of arr) {
+          if (typeof l?.to !== 'string') continue;
+          const sep = l.to.indexOf(':');
+          if (sep <= 0) continue;
+          if (l.to.slice(0, sep) !== rec.id) continue;
+          const targetNodeId = l.to.slice(sep + 1);
+          if (!ownIds.has(targetNodeId)) continue;
+          if (!sourceNode) sourceNode = findNode(m.data?.nodeData, sourceId);
+          if (!sourceNode) break;
+          const list = out[targetNodeId] || (out[targetNodeId] = []);
+          if (!list.some((x) => x.mapId === m.id && x.nodeId === sourceId)) {
+            list.push({
+              mapId: m.id,
+              mapTitle: m.title,
+              nodeId: sourceId,
+              topic: sourceNode.topic || '（空主题）',
+            });
+          }
+        }
+      }
+    }
+    return out;
   }
 
   save(id, patch = {}) {
