@@ -278,3 +278,4 @@ docs/台账.md             踩坑与正确做法台账
   - 分类文件夹：每张脑图可归属任意层级 `folder`（`vault/folders.json` + 各 `*.mind.json` 的 `folder` 字段，.neuron/.mlpack 导出入也保留）；侧栏按文件夹树分组建模——文件夹行可折叠、显示后代总数、悬停 `＋/✎/×` 新建子文件夹 / 重命名整棵子树 / 删除空文件夹（非空拒绝），根栏 `📁＋` 新建；脑图行悬停 `⇄` 或拖到文件夹行上移动；筛选框按标题/文件夹过滤并自动展开；打开脑图自动展开路径；折叠状态存 localStorage
   - 接口：`GET /api/maps` 返回 `{maps, folders}`；`GET/POST/PUT/DELETE /api/folders`、`POST /api/maps/:id/move`、`POST /api/maps {title, folder}`、`POST /api/import/xmind {path, folder}`；路径归一化（`/` 分隔、`..` 解析、80 字/段），不存在的目标文件夹自动补建
   - 验证：`npm test` 40/40；`e2e-folder.mjs` 17 项全 PASS、无 console / pageerror。试点导入 11 张真实 XMind（含 5688 节点 112MB、2796 节点 394MB 两张压测图）到真实库 `思维导图/<原目录>`，原目录只读，备份在 Temp `mindlink-vault-backup-20261222`
+  - 大图可读缩放：`fitCanvasView` 保底 `MIN_FIT_SCALE = 0.45`，整图过大时不让画布缩成一条线——保持 0.45 并把根节点居中，图片 / 排版稳定期间用 ResizeObserver 持续校正，用户一拖动 / 滚轮立即停止（900 / 5688 节点图实测根节点居中可读）

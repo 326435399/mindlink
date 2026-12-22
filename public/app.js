@@ -162,6 +162,7 @@ const state = {
   floatItem: null, // 正在悬浮播放的媒体项
   floatVideo: null, // 悬浮播放器里的 <video>（网页 iframe 时为 null，画中画不起作用）
   sideCollapsed: false,
+  rootCenterPending: false,
   inspCollapsed: false,
   lastFocus: null, // { nodeId, scale } 用于 F 键在「聚焦选中」与「回到全局」间切换
   pendingExternalMapId: null, // 另一个窗口保存了当前图，等本地空下来再同步
@@ -864,13 +865,31 @@ function zoomCanvasTo(next, pivot) {
   return true;
 }
 
+const MIN_FIT_SCALE = 0.45; // 超大图不要把整张图缩成一条线：保底缩放到根节点可读，再让用户自己平移 / 缩放
 function fitCanvasView() {
   if (!mind?.container || !mind.nodes?.isConnected) return;
   const cw = mind.container.clientWidth || 1;
   const ch = mind.container.clientHeight || 1;
   const nw = mind.nodes.offsetWidth || 1;
   const nh = mind.nodes.offsetHeight || 1;
-  const scale = Math.min(1, cw / nw, ch / nh);
+  const fit = Math.min(1, cw / nw, ch / nh);
+  if (fit < MIN_FIT_SCALE) {
+    // 整图太大：保持可读缩放，并把根节点放在视野中央（拖动 / 滚轮继续浏览）
+    const scale = MIN_FIT_SCALE;
+    const root = mind.map?.querySelector('.me-root');
+    if (root && root.offsetWidth) {
+      // 用屏幕坐标反推根节点在未缩放布局坐标系里的位置（offsetLeft/Top 在嵌套 transform 下不可靠）
+      const cur = mind.scaleVal || 1;
+      const rr = root.getBoundingClientRect();
+      const nr = mind.nodes.getBoundingClientRect();
+      const rx = (rr.left + rr.width / 2 - nr.left) / cur;
+      const ry = (rr.top + rr.height / 2 - nr.top) / cur;
+      applyCanvasView(cw / 2 - rx * scale, ch / 2 - ry * scale, scale);
+      try { mind.bus.fire('scale', scale); } catch { /* ignore */ }
+      return;
+    }
+  }
+  const scale = fit;
   applyCanvasView((cw - nw * scale) / 2, (ch - nh * scale) / 2, scale);
   try { mind.bus.fire('scale', scale); } catch { /* ignore */ }
 }
@@ -1134,6 +1153,8 @@ async function mountMind(data) {
   try { mind.scaleFit(); } catch { /* ignore */ }
   await nextFrame();
   applyNodeEnhancements();
+  // 超大图使用了保底缩放：图片解码 / 排版稳定前根节点会被挤偏，期间由尺寸监听继续校正居中，用户一操作就停
+  state.rootCenterPending = mind.scaleVal <= MIN_FIT_SCALE + 1e-6;
   // 折叠/展开、拖拽、自动布局等导致节点 DOM 被库重建时，自动重新套用富文本与媒体
   if (richObserver) richObserver.disconnect();
   richObserver = new MutationObserver(() => {
@@ -2541,6 +2562,9 @@ function scheduleRelink() {
   requestAnimationFrame(() => {
     relinkScheduled = false;
     relinkBranches();
+    if (state.rootCenterPending && mind && mind.scaleVal <= MIN_FIT_SCALE + 1e-6) {
+      try { fitCanvasView(); } catch { /* ignore */ }
+    }
   });
 }
 
@@ -3679,6 +3703,9 @@ function bindEvents() {
   }, true);
   els.btnNew.addEventListener('click', createNewMap);
   els.btnRefresh.addEventListener('click', () => loadMaps().catch((err) => toast(err.message)));
+  // 用户开始拖动画布 / 滚轮缩放后，大图的根节点自动居中立即停止，不抢操作
+  els.map.addEventListener('pointerdown', () => { state.rootCenterPending = false; }, true);
+  els.map.addEventListener('wheel', () => { state.rootCenterPending = false; }, { capture: true, passive: true });
   els.btnNewFolder?.addEventListener('click', () => promptNewFolder(''));
   els.libFilter?.addEventListener('input', () => {
     state.libFilterText = els.libFilter.value || '';
