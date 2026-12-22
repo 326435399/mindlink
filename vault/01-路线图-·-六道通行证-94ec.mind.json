@@ -1,0 +1,175 @@
+{
+  "version": 1,
+  "id": "m_c55594ec",
+  "title": "01 路线图 · 六道通行证",
+  "createdAt": "2026-12-22T00:41:57.196Z",
+  "updatedAt": "2026-12-22T00:41:57.196Z",
+  "data": {
+    "nodeData": {
+      "id": "bac8d3a136584475a1d3eefab3de672c",
+      "topic": "Maya → Unity 动画管道：先跑通，再精致",
+      "children": [
+        {
+          "id": "88b311d956f14ad8a7ba8992f8ba48a2",
+          "topic": "阶段 0 · Day-0 管道压测",
+          "children": [
+            {
+              "id": "ce96adc04e1b4eb5a0ece8dfe3c282aa",
+              "topic": "目标：10 分钟内确认工具链能通"
+            },
+            {
+              "id": "16d28ffb24e542649e182491cf06e8d8",
+              "topic": "做法：Cube + 3 根 joint → 蒙皮 → 打 2 帧关键帧 → 导出 FBX → 拖进 Unity 播放"
+            },
+            {
+              "id": "0a6d71bd55b340079615b488ddf8664b",
+              "topic": "验收：Unity 里点 Play，方块能被骨骼带着弯"
+            },
+            {
+              "id": "c831c77332334db798780fb1645ec33f",
+              "topic": "成品图（待录入）"
+            }
+          ]
+        },
+        {
+          "id": "5e424947952342fdae815918958759bb",
+          "topic": "阶段 1 · 建模（够用就行）",
+          "children": [
+            {
+              "id": "744b936dd2974005b673d9253e0697c2",
+              "topic": "目标：做出能摆 T-pose 的方块感人形"
+            },
+            {
+              "id": "eba9c08e095f4427b0ca8e2a6634c5b0",
+              "topic": "教程：Complete Guide → 界面 / 基础 / 道具建模 / 角色建模"
+            },
+            {
+              "id": "7a97a11c374349e6a23effa3343c7e9c",
+              "topic": "要求：四边面、左右对称、无多边面；不碰 UV 和贴图"
+            },
+            {
+              "id": "78db8bd545f04da5bdabd8752c0f605a",
+              "topic": "验收：模型对称无破面，绑定姿态为标准 T-pose"
+            },
+            {
+              "id": "0c03738f49034969ba75060e580972d8",
+              "topic": "成品图（待录入）"
+            }
+          ]
+        },
+        {
+          "id": "b6aeb31e5ff4482b8210068ec023aaa9",
+          "topic": "阶段 2 · 骨骼与蒙皮",
+          "children": [
+            {
+              "id": "4746ad4b3e9646bab35f90b1f005d5da",
+              "topic": "目标：让自己建的模型能被骨骼稳定驱动"
+            },
+            {
+              "id": "d311986b71314bfbbd5480a5c4a07426",
+              "topic": "教程：B站 BV1M7411M7Gr 为主：建骨骼 → 控制器 → 蒙皮权重"
+            },
+            {
+              "id": "d099e63251fd4cf5aec93d975e5f4f56",
+              "topic": "要点：换成阶段 1 的模型重做，不照搬教程示例"
+            },
+            {
+              "id": "31d4cb3866c642faa11d7b46929f833d",
+              "topic": "验收：能摆下蹲与够物；蒙皮不撕裂；每顶点权重 ≤ 4"
+            },
+            {
+              "id": "353e85f0cd9f4ae396608ded604d5f1f",
+              "topic": "成品图（待录入）"
+            }
+          ]
+        },
+        {
+          "id": "b9ba87d9cf4d42ac8c1f656e6bc033b0",
+          "topic": "阶段 3 · 动画",
+          "children": [
+            {
+              "id": "3bcbd9ba176248f8b70150d70d77fcfb",
+              "topic": "目标：产出第一段 2 秒循环动画"
+            },
+            {
+              "id": "727823cd674645e592fec7560cf399e7",
+              "topic": "教程：B站 角色集 → 动画；Complete Guide 动画原理章"
+            },
+            {
+              "id": "5f5d2605bb30470fa36aeb82e661d0b7",
+              "topic": "要点：第 1 帧复制到最后一帧；每个动作拆成独立 Take"
+            },
+            {
+              "id": "c8d4b29f55eb4c2084c9f4c5fe19f9f8",
+              "topic": "验收：导出后能识别出独立 Take，循环播放无跳变"
+            },
+            {
+              "id": "1b0e0abbb28b47ffb8f81f84429fe7e1",
+              "topic": "成品图（待录入）"
+            }
+          ]
+        },
+        {
+          "id": "69035f1fb14943389d4ca3edcbad2384",
+          "topic": "阶段 4 · 进 Unity",
+          "children": [
+            {
+              "id": "1da54a6c051f4a2ab3f6f9f86c205994",
+              "topic": "目标：资产在 Unity 里真正动起来"
+            },
+            {
+              "id": "7418481ca0f54fa1a61611b73baa9e8b",
+              "topic": "做法：拖入 FBX → Rig 选 Generic → 场景中挂 Animator → 配 Idle / Walk 两态"
+            },
+            {
+              "id": "47af69f347874fea88f7fdd51844fc52",
+              "topic": "验收：导入不扭曲、脚不穿地；Idle 与 Walk 可切换"
+            },
+            {
+              "id": "b74b9faf5fb44e048fc6a6b05b9ca634",
+              "topic": "成品图（待录入）"
+            }
+          ]
+        },
+        {
+          "id": "6e430a068b7348d887346d5c0313777a",
+          "topic": "阶段 5 · 精进循环（每轮只升一环）",
+          "children": [
+            {
+              "id": "a04782fb08914f3d9b6cdf01f9fab171",
+              "topic": "目标：越做越精致，但不推倒重来"
+            },
+            {
+              "id": "e220f55b3b134a5bb660e78d0790cdcc",
+              "topic": "升级顺序：蒙皮权重 → 动画曲线 → 次级动作 → 表情 blendshape → 贴图材质 → 混合树 / IK"
+            },
+            {
+              "id": "9932a94188774e16840add418785fd8a",
+              "topic": "规则：一次只动一环，改完录屏对比前后"
+            },
+            {
+              "id": "ed3ff05c81104295b71772b7499cc8e0",
+              "topic": "成品图（待录入）"
+            }
+          ]
+        },
+        {
+          "id": "3d5bec35e9a4462da0e5086b0920c203",
+          "topic": "看课纪律",
+          "children": [
+            {
+              "id": "d48db732b1344120a831651219a63dad",
+              "topic": "看完一节就合上视频，在自己的资产上重做一遍；卡住再回看"
+            },
+            {
+              "id": "5d2a6453ac944284a8d49df230d01730",
+              "topic": "报错与做坏的地方记一行台账（犯错必记）"
+            }
+          ]
+        }
+      ]
+    },
+    "direction": 1
+  },
+  "links": {}
+}

@@ -1,0 +1,121 @@
+{
+  "version": 1,
+  "id": "m_c8be918c",
+  "title": "02 导出检查清单",
+  "createdAt": "2026-12-22T00:41:57.200Z",
+  "updatedAt": "2026-12-22T00:41:57.200Z",
+  "data": {
+    "nodeData": {
+      "id": "e263da5841564ca889eab9f855fc64d2",
+      "topic": "Maya → Unity 导出检查清单（每次导出过一遍）",
+      "children": [
+        {
+          "id": "c958be40fcaf4a57a5304aaf11e9511e",
+          "topic": "导出前（Maya）",
+          "children": [
+            {
+              "id": "6b1d2516a5b1433380a115d999e26f28",
+              "topic": "英文命名，无中文、无空格"
+            },
+            {
+              "id": "d51ea5b0bf84493aa45d0ec95216bf39",
+              "topic": "Freeze Transformations，尤其缩放"
+            },
+            {
+              "id": "7173fea4318f45439d656f3204240c23",
+              "topic": "Delete History，清掉无用节点"
+            },
+            {
+              "id": "f4b59b48510b4787af62de9eecd31bd6",
+              "topic": "绑定姿势 = T-pose，根骨骼无缩放"
+            },
+            {
+              "id": "484c6ac613434316a9d4f1d1c86761d2",
+              "topic": "权重裁剪到 ≤ 4 根骨骼影响"
+            },
+            {
+              "id": "ddfa6d1b82ce4319b7a09f5d20c1af43",
+              "topic": "循环动画：第 1 帧复制到最后一帧"
+            }
+          ]
+        },
+        {
+          "id": "3feaedb196c84f49ac8390b946793981",
+          "topic": "FBX 导出设置",
+          "children": [
+            {
+              "id": "db72895112414ccc8600791669fac18e",
+              "topic": "勾选 Animation，Bake 烘焙所有骨骼"
+            },
+            {
+              "id": "f6930e2ecfe64f8cb38b871b981168e8",
+              "topic": "约束 / IK 靠烘焙带过去，Unity 不认约束"
+            },
+            {
+              "id": "4440fb87085a4eab93ba43d9c58cfc13",
+              "topic": "每个动作独立 Take（或单独一个 FBX）"
+            },
+            {
+              "id": "48698f209d3145b6977e4db060534278",
+              "topic": "单位 cm、Y-up 保持默认，别手动改轴向"
+            }
+          ]
+        },
+        {
+          "id": "293c4fd0db004239abc8cd85f5c118f6",
+          "topic": "Unity 导入",
+          "children": [
+            {
+              "id": "e5b1f1d39e4a4842a5c937af8e2354bb",
+              "topic": "Rig：先 Generic 验证能播，再试 Humanoid"
+            },
+            {
+              "id": "9a254710a25048808ae4230012418316",
+              "topic": "Animation：按名拆分 clip，核对帧率与循环"
+            },
+            {
+              "id": "afeeb459cab84477b84b52772934e161",
+              "topic": "Materials：先用默认材质，精致化再换"
+            },
+            {
+              "id": "da85090f36454d9daee651fdaecb1724",
+              "topic": "拖进场景点 Play：不扭曲、脚不穿地"
+            }
+          ]
+        },
+        {
+          "id": "a8762676706d4106b8d1e778ed6055ca",
+          "topic": "六个高频坑",
+          "children": [
+            {
+              "id": "95103c8b739349c1ad0fb776d67b1735",
+              "topic": "没 Bake → 动画静止或约束效果丢失"
+            },
+            {
+              "id": "3369549c3a0a40bb9f75654ac8f7d0b8",
+              "topic": "动画挤成一个长 clip → 找不到 Take"
+            },
+            {
+              "id": "844aa0b3223e48b082e5bc2c4050ed27",
+              "topic": "非 T-pose 或根有缩放 → Humanoid 配置失败 / 导入歪"
+            },
+            {
+              "id": "b90bd068173b4f888a6d8e3e798138be",
+              "topic": "权重超过 4 → 局部变形异常"
+            },
+            {
+              "id": "088fa733ea4f4f669dce370ebae98138",
+              "topic": "首尾帧不一致 → 循环顿挫"
+            },
+            {
+              "id": "3d7293ab67954ff9ad6da05d2735cd39",
+              "topic": "中文命名 / 带历史 → 导入随机出错"
+            }
+          ]
+        }
+      ]
+    },
+    "direction": 1
+  },
+  "links": {}
+}
