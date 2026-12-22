@@ -270,3 +270,7 @@ docs/台账.md             踩坑与正确做法台账
   - 查看器「🪟 独立窗口」→ `/player?src=…mp4&title=…` 且关闭查看器；「画中画」按钮在支持 PiP 的浏览器显示（headless `pictureInPictureEnabled=true`）
   - 网络图预览：`.np-node` 带三类标记、文字/chip/链接/视频宽度均 251px、附件区虚线分隔；右键文档 chip 出资源菜单并可复制路径
   - 全程无 console / pageerror；第十三轮 52 项断言全部 PASS
+- 第十四轮（连线错位修复，2026-12-22）：
+  - 根因：第十三轮给节点加 `has-image / has-media` 后，节点在 mind-elixir 首次布局绘线**之后**才变宽/变高，节点由流式布局自动重排，但分支 SVG 只在 `linkDiv()` 时按旧尺寸算过一次 → 连线不接节点、穿过卡片
+  - 修正：`relinkBranches()` 在 `applyNodeEnhancements()` 后（断开/重连 `richObserver` 防循环）调用 `mind.linkDiv()` 按实时尺寸重绘分支；`ResizeObserver` 监听 `.me-tpc` 尺寸（图片解码、视频 metadata、文字换行）经 rAF 合并后自动重绘，空闲时零重绘
+  - 验证：真实用户库「Maya汇总」与「冒险岛」放大截图对比，修复后分支与节点对齐；`npm test` 37/37；`e2e-r13.mjs` 52 项断言全 PASS、无 console / pageerror

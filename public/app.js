@@ -158,6 +158,7 @@ const state = {
 
 let mind = null;
 let richObserver = null;
+let nodeSizeObserver = null;
 
 // ---------------- 基础工具 ----------------
 async function api(path, options = {}) {
@@ -2168,6 +2169,41 @@ function syncLinkBadges() {
   }
 }
 
+const observedSizeNodes = new WeakSet();
+
+// 节点内容（图片 / 视频 / 文档 / 富文本）会改变节点实际尺寸，而 mind-elixir 只在操作时重绘连线，
+// 因此需要在尺寸变化后主动重绘分支，否则连线与节点会错位（焦点图/混合资源节点尤其明显）。
+function relinkBranches() {
+  if (!mind) return;
+  const obs = richObserver;
+  if (obs) obs.disconnect();
+  try { mind.linkDiv(); } catch { /* ignore */ }
+  if (obs) {
+    obs.takeRecords();
+    obs.observe(els.map, { childList: true, subtree: true });
+  }
+}
+
+let relinkScheduled = false;
+function scheduleRelink() {
+  if (relinkScheduled) return;
+  relinkScheduled = true;
+  requestAnimationFrame(() => {
+    relinkScheduled = false;
+    relinkBranches();
+  });
+}
+
+function watchNodeSizes() {
+  if (typeof ResizeObserver === 'undefined' || !els.map) return;
+  if (!nodeSizeObserver) nodeSizeObserver = new ResizeObserver(() => scheduleRelink());
+  for (const el of els.map.querySelectorAll('.me-tpc')) {
+    if (observedSizeNodes.has(el)) continue;
+    observedSizeNodes.add(el);
+    nodeSizeObserver.observe(el);
+  }
+}
+
 function applyNodeEnhancements() {
   if (!mind) return;
   state.applying = true;
@@ -2192,6 +2228,8 @@ function applyNodeEnhancements() {
     }
     syncImageResizer();
     syncLinkBadges();
+    watchNodeSizes();
+    relinkBranches();
   } finally {
     if (richObserver) richObserver.takeRecords();
     state.applying = false;
