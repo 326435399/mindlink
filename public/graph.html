@@ -1,0 +1,42 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Neuron 网络 · MindLink</title>
+  <link rel="stylesheet" href="/static/style.css">
+  <link rel="stylesheet" href="/static/graph.css">
+</head>
+<body class="graph-body">
+  <div id="graphApp">
+    <header id="gTop">
+      <div class="g-brand"><span class="g-dot"></span>Neuron 网络</div>
+      <div class="g-search">
+        <input id="gSearch" type="search" placeholder="搜索神经元：标题 / 备注 / 标签  Ctrl+K" autocomplete="off">
+      </div>
+      <label class="g-check" title="显示 / 隐藏同一张 Neuron 内的父子层级连线"><input id="gTree" type="checkbox" checked> 层级线</label>
+      <div class="g-actions">
+        <button id="gFit" class="btn" type="button" title="把全部神经元适配进视野">适应</button>
+        <button id="gRefresh" class="btn" type="button" title="重新读取全部 Neuron 的最新内容">刷新</button>
+        <button id="gPop" class="btn hidden" type="button" title="把这个网络图弹成独立窗口（可拖到另一块屏幕）">⤢ 独立窗</button>
+        <button id="gClose" class="btn hidden" type="button" title="关闭这个网络窗格">× 关闭</button>
+      </div>
+    </header>
+    <div id="gBody">
+      <div id="gStage">
+        <canvas id="gCanvas"></canvas>
+        <div id="gTip" class="g-tip hidden"></div>
+        <div id="gLegend" class="g-legend"></div>
+        <div id="gEmpty" class="g-empty hidden">还没有 Neuron：先在主窗口新建或导入一份资料</div>
+        <button id="gSideToggle" class="btn" type="button">详情</button>
+      </div>
+      <aside id="gSide" aria-label="神经元详情">
+        <div id="gDetail"></div>
+      </aside>
+    </div>
+    <div id="gStats" class="g-stats"></div>
+    <div id="gToast" class="toast hidden"></div>
+  </div>
+  <script type="module" src="/static/graph.js"></script>
+</body>
+</html>
