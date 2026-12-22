@@ -5,6 +5,99 @@ import crypto from 'node:crypto';
 import { unzipSync, strFromU8 } from 'fflate';
 
 export const MAP_EXT = '.mind.json';
+const ASSET_EXT_BY_MIME = {
+  'image/png': 'png',
+  'image/jpeg': 'jpg',
+  'image/jpg': 'jpg',
+  'image/gif': 'gif',
+  'image/webp': 'webp',
+  'image/svg+xml': 'svg',
+  'image/bmp': 'bmp',
+  'video/mp4': 'mp4',
+  'video/webm': 'webm',
+};
+const ASSET_MIME_BY_EXT = {
+  png: 'image/png',
+  jpg: 'image/jpeg',
+  jpeg: 'image/jpeg',
+  gif: 'image/gif',
+  webp: 'image/webp',
+  svg: 'image/svg+xml',
+  bmp: 'image/bmp',
+  mp4: 'video/mp4',
+  webm: 'video/webm',
+};
+const IMAGE_MAX_W = 280;
+const IMAGE_MAX_H = 240;
+
+function extFromName(name) {
+  const m = String(name || '').toLowerCase().match(/\.([a-z0-9]+)$/);
+  return m ? m[1] : '';
+}
+
+function fitImageSize(width, height) {
+  if (!width || !height) return null;
+  const scale = Math.min(1, IMAGE_MAX_W / width, IMAGE_MAX_H / height);
+  return {
+    width: Math.max(1, Math.round(width * scale)),
+    height: Math.max(1, Math.round(height * scale)),
+  };
+}
+
+/** 读取常见图片二进制头里的原始宽高（PNG / GIF / JPEG / WebP / BMP / SVG） */
+export function imageDimensions(buffer, ext = '') {
+  if (!buffer || buffer.length < 12) return null;
+  try {
+    if (buffer.length >= 24 && buffer.readUInt32BE(0) === 0x89504e47) {
+      return { width: buffer.readUInt32BE(16), height: buffer.readUInt32BE(20) };
+    }
+    const head6 = buffer.subarray(0, 6).toString('ascii');
+    if (head6 === 'GIF87a' || head6 === 'GIF89a') {
+      return { width: buffer.readUInt16LE(6), height: buffer.readUInt16LE(8) };
+    }
+    if (buffer[0] === 0xff && buffer[1] === 0xd8) {
+      let i = 2;
+      while (i + 9 < buffer.length) {
+        if (buffer[i] !== 0xff) { i++; continue; }
+        const marker = buffer[i + 1];
+        if (marker >= 0xc0 && marker <= 0xcf && ![0xc4, 0xc8, 0xcc].includes(marker)) {
+          return { height: buffer.readUInt16BE(i + 5), width: buffer.readUInt16BE(i + 7) };
+        }
+        if (marker >= 0xd0 && marker <= 0xd9) { i += 2; continue; }
+        if (marker === 0xda) break;
+        i += 2 + buffer.readUInt16BE(i + 2);
+      }
+      return null;
+    }
+    if (buffer.length >= 30 && buffer.subarray(0, 4).toString('ascii') === 'RIFF' && buffer.subarray(8, 12).toString('ascii') === 'WEBP') {
+      const chunk = buffer.subarray(12, 16).toString('ascii');
+      if (chunk === 'VP8X') {
+        const w = 1 + (buffer[24] | (buffer[25] << 8) | (buffer[26] << 16));
+        const h = 1 + (buffer[27] | (buffer[28] << 8) | (buffer[29] << 16));
+        return { width: w, height: h };
+      }
+      if (chunk === 'VP8 ' && buffer.length >= 30) {
+        return { width: buffer.readUInt16LE(26) & 0x3fff, height: buffer.readUInt16LE(28) & 0x3fff };
+      }
+      return null;
+    }
+    if (buffer[0] === 0x42 && buffer[1] === 0x4d && buffer.length >= 26) {
+      return { width: buffer.readInt32LE(18), height: Math.abs(buffer.readInt32LE(22)) };
+    }
+    if (ext === 'svg') {
+      const text = buffer.toString('utf8').slice(0, 4000);
+      const wm = text.match(/\bwidth\s*=\s*["']\s*([\d.]+)/i);
+      const hm = text.match(/\bheight\s*=\s*["']\s*([\d.]+)/i);
+      if (wm && hm) return { width: Math.round(Number(wm[1])) || 200, height: Math.round(Number(hm[1])) || 150 };
+      const vb = text.match(/viewBox\s*=\s*["']\s*[-\d.]+\s+[-\d.]+\s+([\d.]+)\s+([\d.]+)/i);
+      if (vb) return { width: Math.round(Number(vb[1])) || 200, height: Math.round(Number(vb[2])) || 150 };
+      return { width: 200, height: 150 };
+    }
+    return null;
+  } catch {
+    return null;
+  }
+}
 const NODE_FIELDS = [
   'style',
   'tags',
@@ -109,7 +202,7 @@ function extractXmindNote(t) {
   return '';
 }
 
-function convertXmindTopic(t) {
+function convertXmindTopic(t, resolveImage) {
   const node = {
     id: String(t?.id || randomHex(8)),
     topic: String(t?.title || '未命名'),
@@ -120,15 +213,26 @@ function convertXmindTopic(t) {
   if (Array.isArray(t?.labels) && t.labels.length) {
     node.tags = t.labels.map((l) => (typeof l === 'string' ? l : String(l?.text || '') )).filter(Boolean);
   }
-  const kids = Array.isArray(t?.children?.attached) ? t.children.attached.map(convertXmindTopic) : [];
+  if (t?.image && typeof t.image.src === 'string' && typeof resolveImage === 'function') {
+    try {
+      const resolved = resolveImage(t.image.src);
+      if (resolved) node.image = resolved;
+    } catch (err) {
+      console.warn('[vault] 读取 xmind 图片失败:', t.image.src, err.message);
+    }
+  }
+  const kids = Array.isArray(t?.children?.attached)
+    ? t.children.attached.map((k) => convertXmindTopic(k, resolveImage))
+    : [];
   if (kids.length) node.children = kids;
   return node;
 }
 
 /**
  * 解析 .xmind（新版 zip + content.json）。返回 [{title, rootNode}]
+ * resolveImage(src) 可把 xmind 内部图片/资源引用转换成 {url,width,height}
  */
-export function parseXmindBuffer(buffer) {
+export function parseXmindBuffer(buffer, resolveImage) {
   let zip;
   try {
     zip = unzipSync(new Uint8Array(buffer));
@@ -153,7 +257,7 @@ export function parseXmindBuffer(buffer) {
   for (const sheet of sheets) {
     const rootTopic = sheet?.rootTopic;
     if (!rootTopic) continue;
-    const rootNode = convertXmindTopic(rootTopic);
+    const rootNode = convertXmindTopic(rootTopic, resolveImage);
     const title = String(sheet.title || rootNode.topic || '导入的脑图').trim() || '导入的脑图';
     out.push({ title, rootNode });
   }
@@ -165,8 +269,75 @@ export class Vault {
   constructor(dir) {
     this.dir = path.resolve(dir);
     fs.mkdirSync(this.dir, { recursive: true });
+    this.assetsDir = path.join(this.dir, 'assets');
     this.maps = new Map(); // id -> record (含内存字段 fileName)
     this.loadAll();
+  }
+
+  /** 保存图片 / GIF / 视频等二进制资源，按内容哈希去重，返回可引用的 url 与尺寸 */
+  saveAsset(buffer, { mime = '', filename = '' } = {}) {
+    if (!buffer || !buffer.length) throw new Error('文件内容为空');
+    let ext = extFromName(filename);
+    if (!ASSET_MIME_BY_EXT[ext]) ext = ASSET_EXT_BY_MIME[String(mime).toLowerCase()] || '';
+    if (!ASSET_MIME_BY_EXT[ext]) {
+      throw new Error(`不支持的文件类型：${mime || ext || '未知'}（支持 png / jpg / gif / webp / svg / bmp / mp4 / webm）`);
+    }
+    const hash = crypto.createHash('sha256').update(buffer).digest('hex').slice(0, 20);
+    const fileName = `${hash}.${ext}`;
+    const full = path.join(this.assetsDir, fileName);
+    if (!fs.existsSync(full)) {
+      fs.mkdirSync(this.assetsDir, { recursive: true });
+      const tmp = `${full}.tmp-${process.pid}-${Date.now()}`;
+      fs.writeFileSync(tmp, buffer);
+      fs.renameSync(tmp, full);
+    }
+    const isVideo = ext === 'mp4' || ext === 'webm';
+    const result = {
+      url: `/assets/${fileName}`,
+      name: filename || fileName,
+      size: buffer.length,
+      mime: ASSET_MIME_BY_EXT[ext],
+      fileName,
+      kind: isVideo ? 'video' : 'image',
+    };
+    if (!isVideo) {
+      const dims = imageDimensions(buffer, ext) || { width: 240, height: 160 };
+      const display = fitImageSize(dims.width, dims.height) || { width: 240, height: 160 };
+      result.naturalWidth = dims.width;
+      result.naturalHeight = dims.height;
+      result.width = display.width;
+      result.height = display.height;
+    }
+    return result;
+  }
+
+  assetPath(fileName) {
+    if (!/^[a-f0-9]{8,64}\.[a-z0-9]{2,5}$/i.test(String(fileName || ''))) return null;
+    const full = path.join(this.assetsDir, fileName);
+    if (!full.startsWith(this.assetsDir + path.sep) || !fs.existsSync(full)) return null;
+    return { path: full, mime: ASSET_MIME_BY_EXT[fileName.split('.').pop().toLowerCase()] || 'application/octet-stream' };
+  }
+
+  /** 把 xmind 内的图片引用（xap:resources/xxx.png / data:image/...）转成 vault 里的 asset */
+  resolveXmindImage(src, zipEntries) {
+    let buffer;
+    let ext = '';
+    if (src.startsWith('data:')) {
+      const m = src.match(/^data:([^;,]*)(;base64)?,(.*)$/s);
+      if (!m) return null;
+      ext = ASSET_EXT_BY_MIME[(m[1] || '').toLowerCase()] || '';
+      buffer = m[2] ? Buffer.from(m[3], 'base64') : Buffer.from(decodeURIComponent(m[3]), 'utf8');
+    } else {
+      const normalized = src.replace(/^xap:/, '').replace(/^\/+/, '');
+      const base = normalized.split('/').pop();
+      const candidates = [normalized, `resources/${base}`, `attachments/${base}`, base];
+      const hit = candidates.find((c) => zipEntries[c]);
+      if (!hit) return null;
+      buffer = Buffer.from(zipEntries[hit]);
+      ext = extFromName(hit);
+    }
+    const saved = this.saveAsset(buffer, { filename: `xmind.${ext || 'png'}` });
+    return { url: saved.url, width: saved.width || 240, height: saved.height || 160 };
   }
 
   loadAll() {
@@ -451,7 +622,13 @@ export class Vault {
   }
 
   importXmindBuffer(buffer) {
-    const sheets = parseXmindBuffer(buffer);
+    let zipEntries = null;
+    try {
+      zipEntries = unzipSync(new Uint8Array(buffer));
+    } catch {
+      zipEntries = null;
+    }
+    const sheets = parseXmindBuffer(buffer, (src) => (zipEntries ? this.resolveXmindImage(src, zipEntries) : null));
     const created = [];
     for (const sheet of sheets) {
       const rec = this.createRecord(sheet.title, sheet.rootNode);

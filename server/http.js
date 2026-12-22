@@ -64,7 +64,7 @@ async function readJson(req) {
   }
 }
 
-function serveFile(res, filePath) {
+function serveFile(res, filePath, options = {}) {
   let stat;
   try {
     stat = fs.statSync(filePath);
@@ -72,11 +72,11 @@ function serveFile(res, filePath) {
     return sendText(res, 404, 'Not Found');
   }
   if (!stat.isFile()) return sendText(res, 404, 'Not Found');
-  const type = MIME[path.extname(filePath).toLowerCase()] || 'application/octet-stream';
+  const type = options.mime || MIME[path.extname(filePath).toLowerCase()] || 'application/octet-stream';
   res.writeHead(200, {
     'Content-Type': type,
     'Content-Length': stat.size,
-    'Cache-Control': 'no-cache',
+    'Cache-Control': options.cacheControl || 'no-cache',
   });
   fs.createReadStream(filePath).pipe(res);
 }
@@ -108,6 +108,17 @@ export function createHttpServer(vault) {
       if (method === 'GET' && pathname === '/favicon.ico') {
         res.writeHead(204);
         return res.end();
+      }
+
+      // ---------- 节点图片 / GIF / 视频资源 ----------
+      if (method === 'GET' && pathname.startsWith('/assets/')) {
+        const name = pathname.slice('/assets/'.length);
+        const asset = vault.assetPath(name);
+        if (!asset) return sendText(res, 404, 'Not Found');
+        return serveFile(res, asset.path, {
+          mime: asset.mime,
+          cacheControl: 'public, max-age=31536000, immutable',
+        });
       }
 
       // ---------- API ----------
@@ -152,6 +163,17 @@ export function createHttpServer(vault) {
         const nodeId = url.searchParams.get('nodeId') || '';
         if (!mapId || !nodeId) return sendJson(res, 400, { error: '缺少 mapId 或 nodeId' });
         return sendJson(res, 200, { backlinks: vault.backlinks(mapId, nodeId) });
+      }
+
+      if (method === 'POST' && pathname === '/api/assets') {
+        const buf = await readBody(req);
+        if (!buf.length) return sendJson(res, 400, { error: '文件内容为空' });
+        const mime = String(req.headers['content-type'] || '').split(';')[0].trim();
+        const rawName = String(req.headers['x-file-name'] || '');
+        let filename = rawName;
+        try { filename = decodeURIComponent(rawName); } catch { /* keep raw */ }
+        const saved = vault.saveAsset(buf, { mime, filename });
+        return sendJson(res, 201, saved);
       }
 
       if (method === 'POST' && pathname === '/api/import/xmind') {

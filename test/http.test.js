@@ -69,6 +69,45 @@ test('HTTP API：建图/保存/搜索/反链/删除', async () => {
   }
 });
 
+test('HTTP API：上传图片返回尺寸，GET /assets 原样取回', async () => {
+  const { base, stop } = await startServer();
+  try {
+    const png = Buffer.alloc(33);
+    Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]).copy(png, 0);
+    png.writeUInt32BE(13, 8);
+    png.write('IHDR', 12, 'ascii');
+    png.writeUInt32BE(800, 16);
+    png.writeUInt32BE(400, 20);
+
+    const uploaded = await fetch(`${base}/api/assets`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'image/png', 'X-File-Name': encodeURIComponent('截图.png') },
+      body: png,
+    }).then((r) => r.json());
+    assert.match(uploaded.url, /^\/assets\/[a-f0-9]{20}\.png$/);
+    assert.equal(uploaded.width, 280);
+    assert.equal(uploaded.height, 140);
+    assert.equal(uploaded.naturalWidth, 800);
+
+    const got = await fetch(`${base}${uploaded.url}`);
+    assert.equal(got.status, 200);
+    assert.equal(got.headers.get('content-type'), 'image/png');
+    assert.deepEqual(Buffer.from(await got.arrayBuffer()), png);
+
+    const bad = await fetch(`${base}/api/assets`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'text/plain', 'X-File-Name': 'a.txt' },
+      body: 'hello',
+    });
+    assert.equal(bad.status, 400);
+
+    const traversal = await fetch(`${base}/assets/..%2F..%2Fpackage.json`);
+    assert.equal(traversal.status, 404);
+  } finally {
+    await stop();
+  }
+});
+
 test('HTTP API：路径穿越防护', async () => {
   const { base, stop } = await startServer();
   try {
