@@ -126,3 +126,52 @@ body.narrow #gSide {
 body.narrow #graphApp.has-sel #gSide { display: block; }
 body.narrow #gSideToggle { display: inline-flex; }
 body.narrow #graphApp.has-sel #gSideToggle { display: none; }
+
+/* ---------- 节点右键菜单 ---------- */
+.g-node-menu {
+  position: fixed; z-index: 60; min-width: 210px; max-width: 320px; padding: 6px; border-radius: 10px;
+  background: #fff; border: 1px solid var(--border); box-shadow: 0 14px 40px rgba(15, 25, 45, .24);
+  display: flex; flex-direction: column; gap: 2px; user-select: none;
+}
+.g-node-menu.hidden { display: none; }
+.g-node-menu .gn-item {
+  border: 0; background: transparent; text-align: left; padding: 7px 10px; border-radius: 7px; cursor: pointer;
+  font-size: 12px; color: var(--text); white-space: nowrap; display: flex; align-items: center; gap: 6px; width: 100%;
+  overflow: hidden; text-overflow: ellipsis;
+}
+.g-node-menu .gn-item:hover { background: var(--accent-soft); color: var(--accent); }
+.g-node-menu .gn-item:disabled { opacity: .45; cursor: default; }
+.g-node-menu .gn-sep { height: 1px; background: var(--border); margin: 4px 2px; flex: none; }
+.g-node-menu .gn-label { font-size: 10px; font-weight: 600; color: var(--muted); padding: 5px 8px 2px; letter-spacing: .2px; }
+.g-node-menu .gn-rel-name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.g-node-menu .gn-rel-dir { flex: none; width: 14px; text-align: center; color: #9aa2ad; font-size: 10px; }
+.g-node-menu .gn-sub { max-height: 190px; overflow-y: auto; display: flex; flex-direction: column; gap: 2px; }
+
+/* ---------- 网络图右侧：节点内容预览（悬停 / 选中节点的底部小窗） ---------- */
+.g-preview {
+  margin-top: 14px; padding-top: 10px; border-top: 1px solid var(--border);
+  display: flex; flex-direction: column; gap: 8px;
+}
+.g-preview.hidden { display: none; }
+.g-preview .gp-head { font-size: 11px; font-weight: 600; color: var(--muted); display: flex; align-items: center; gap: 6px; }
+.g-preview .gp-head em { font-style: normal; font-weight: 400; color: #9aa2ad; font-size: 10px; }
+.g-preview .gp-card {
+  border: 1px solid var(--border); border-radius: 10px; background: var(--panel-2);
+  padding: 10px; display: flex; flex-direction: column; gap: 8px; min-width: 0;
+}
+.g-preview .gp-topic { font-size: 13px; font-weight: 600; line-height: 1.55; word-break: break-word; color: #1f2937; }
+.g-preview .gp-note { font-size: 12px; line-height: 1.65; color: #4b5563; white-space: pre-wrap; word-break: break-word; max-height: 190px; overflow: auto; }
+.g-preview .gp-tags { display: flex; flex-wrap: wrap; gap: 4px; }
+.g-preview .gp-tag { font-size: 10px; padding: 1px 6px; border-radius: 12px; background: var(--accent-soft); color: var(--accent); }
+.g-preview .gp-img { max-width: 100%; max-height: 210px; object-fit: contain; border-radius: 6px; border: 1px solid var(--border); background: #fff; cursor: pointer; align-self: flex-start; }
+.g-preview .gp-media-item { display: flex; flex-direction: column; gap: 4px; }
+.g-preview .gp-video { width: 100%; max-height: 190px; border-radius: 6px; background: #000; }
+.g-preview .gp-video-fallback { font-size: 11px; color: #9a3412; background: #fff7ed; border: 1px dashed #fdba74; border-radius: 6px; padding: 6px 8px; line-height: 1.5; }
+.g-preview .gp-video-fallback a, .g-preview .gp-doc-link { color: var(--accent); font-size: 11px; word-break: break-all; }
+.g-preview .gp-doc-link { display: flex; align-items: center; gap: 5px; padding: 5px 7px; border: 1px solid var(--border); border-radius: 7px; background: #fff; text-decoration: none; }
+.g-preview .gp-doc-link:hover { border-color: var(--accent); background: var(--accent-soft); }
+.g-preview .gp-empty { font-size: 11px; color: #9aa2ad; line-height: 1.6; }
+.g-preview .gp-open { align-self: flex-start; font-size: 11px; color: var(--accent); background: transparent; border: 0; cursor: pointer; padding: 0; }
+.g-preview .gp-open:hover { text-decoration: underline; }
+.g-node-menu .gn-rel-mp { margin-left: auto; flex: none; font-size: 10px; color: #9aa2ad; max-width: 82px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+#gCanvas.panning { cursor: grabbing; }

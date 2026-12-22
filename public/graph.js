@@ -13,6 +13,8 @@ const els = {
   empty: $('gEmpty'),
   side: $('gSide'),
   detail: $('gDetail'),
+  preview: $('gPreview'),
+  nodeMenu: $('gNodeMenu'),
   sideToggle: $('gSideToggle'),
   search: $('gSearch'),
   tree: $('gTree'),
@@ -44,8 +46,13 @@ const state = {
   simRunning: false,
   rafId: 0,
   lastTs: 0,
-  drag: null, // { kind:'pan'|'node', ... }
+  drag: null, // { kind:'pan'|'node'|'blank', ... }
   fitted: false,
+  mapCache: new Map(), // mapId -> 完整记录（节点预览按需读取）
+  previewKey: null,
+  previewToken: 0,
+  previewTimer: null,
+  menuKey: null,
 };
 
 // ---------------- 小工具 ----------------
@@ -124,6 +131,70 @@ function openMainForNode(node) {
   } catch {
     toast('新窗口被浏览器拦截了');
     return null;
+  }
+}
+
+// 跨窗口：让已经打开的主视图窗口跳到节点并聚焦（即使网络图没有 window.opener 也能找到）
+const graphChannel = typeof BroadcastChannel !== 'undefined' ? new BroadcastChannel('mindlink-windows') : null;
+function requestOpenExistingMain(node) {
+  return new Promise((resolve) => {
+    if (!graphChannel) { resolve(false); return; }
+    const reqId = 'g_' + Date.now() + '_' + Math.random().toString(36).slice(2, 8);
+    const acks = [];
+    const onMsg = (ev) => {
+      const m = ev.data;
+      if (m && m.type === 'open-node-ack' && m.reqId === reqId) acks.push(m);
+    };
+    graphChannel.addEventListener('message', onMsg);
+    try { graphChannel.postMessage({ type: 'open-node-request', reqId, mapId: node.mapId, nodeId: node.nodeId }); } catch { /* ignore */ }
+    setTimeout(() => {
+      graphChannel.removeEventListener('message', onMsg);
+      if (!acks.length) { resolve(false); return; }
+      acks.sort((a, b) => (Number(b.lastFocusAt) || 0) - (Number(a.lastFocusAt) || 0));
+      try {
+        graphChannel.postMessage({ type: 'open-node-command', target: acks[0].clientId, reqId, mapId: node.mapId, nodeId: node.nodeId });
+      } catch { /* ignore */ }
+      resolve(true);
+    }, 170);
+  });
+}
+
+// 在主视图显示并聚焦：优先已有主视图（宿主 / 同浏览器的其它 MindLink 窗口），都没有才新开
+async function showNodeInMainView(node) {
+  const host = getHost();
+  if (host) {
+    try {
+      const res = await host.openNode({ mapId: node.mapId, nodeId: node.nodeId });
+      if (res && res.ok === false) { toast(res.error || '主视图打开失败'); return false; }
+      try { host.focus?.(); } catch { /* ignore */ }
+      toast('主视图已跳到并聚焦这个节点');
+      return true;
+    } catch (err) {
+      toast('主视图打开失败：' + (err.message || err));
+      return false;
+    }
+  }
+  const found = await requestOpenExistingMain(node);
+  if (found) {
+    toast('主视图已跳到并聚焦这个节点');
+    return true;
+  }
+  const win = openMainForNode(node);
+  if (win) toast('没有找到已打开的主视图窗口，已新开一个并聚焦这个节点');
+  return Boolean(win);
+}
+
+async function linkNodeToHost(node) {
+  const host = getHost();
+  if (!host) { toast('当前网络图没有挂在主窗口上：从主窗口「网络图」打开后可用'); return; }
+  try {
+    const res = await host.addLink({ mapId: node.mapId, nodeId: node.nodeId, topic: node.topic });
+    if (res?.ok) {
+      toast(res.created === false ? '宿主窗口选中的节点已经和它双向链接了' : '已建立双向链接：宿主窗口选中的节点 ↔ 当前节点');
+      loadGraph({ preserve: true, silent: true }).catch(() => {});
+    } else toast(res?.error || '链接失败');
+  } catch (err) {
+    toast('链接失败：' + (err.message || err));
   }
 }
 
@@ -297,6 +368,9 @@ function buildModel(data, { preserve = false } = {}) {
   renderDetail();
   renderLinkBar();
   els.empty.classList.toggle('hidden', nodes.length > 0);
+  state.mapCache.clear();
+  if (state.previewKey && !byKey.has(state.previewKey)) state.previewKey = state.selectedKey;
+  schedulePreviewUpdate(0);
 }
 
 function visibleNodes() {
@@ -385,12 +459,156 @@ function setSelected(key, { center = false, zoom = null, keepLink = false } = {}
   }
   state.selectedKey = key;
   els.app.classList.toggle('has-sel', Boolean(key));
+  state.previewKey = key || state.hoverKey || null;
   renderDetail();
+  updatePreview();
   if (key) {
     fitSideIfOverlay();
     if (center) centerOn(key, zoom);
   }
   kick(0);
+}
+
+// ---------------- 右侧下方：节点内容预览（悬停 / 选中节点时直接显示，不用开新窗口） ----------------
+function findNodeDeep(root, id) {
+  if (!root || typeof root !== 'object') return null;
+  if (root.id === id) return root;
+  for (const c of root.children || []) {
+    const hit = findNodeDeep(c, id);
+    if (hit) return hit;
+  }
+  return null;
+}
+
+async function fetchFullMap(mapId) {
+  if (state.mapCache.has(mapId)) return state.mapCache.get(mapId);
+  const res = await fetch('/api/maps/' + encodeURIComponent(mapId));
+  if (!res.ok) throw new Error('HTTP ' + res.status);
+  const rec = await res.json();
+  state.mapCache.set(mapId, rec);
+  return rec;
+}
+
+function hidePreview() {
+  if (!els.preview) return;
+  els.preview.classList.add('hidden');
+  els.preview.innerHTML = '';
+}
+
+function schedulePreviewUpdate(delay = 70) {
+  clearTimeout(state.previewTimer);
+  state.previewTimer = setTimeout(() => updatePreview(), delay);
+}
+
+function updatePreview() {
+  const key = state.previewKey;
+  if (!key || !state.byKey.has(key)) { hidePreview(); return; }
+  renderPreview(key);
+}
+
+async function renderPreview(key) {
+  if (!els.preview) return;
+  const token = ++state.previewToken;
+  const node = state.byKey.get(key);
+  if (!node) { hidePreview(); return; }
+  els.preview.classList.remove('hidden');
+  els.preview.innerHTML = '';
+  const head = make('div', 'gp-head');
+  head.appendChild(make('span', '', '节点内容预览'));
+  head.appendChild(make('em', '', node.mapTitle || ''));
+  if (key !== state.selectedKey) head.appendChild(make('em', '', '· 鼠标所在'));
+  els.preview.appendChild(head);
+  const card = make('div', 'gp-card');
+  els.preview.appendChild(card);
+  card.appendChild(make('div', 'gp-empty', '读取节点内容…'));
+  try {
+    const rec = await fetchFullMap(node.mapId);
+    if (token !== state.previewToken) return;
+    const full = findNodeDeep(rec?.data?.nodeData, node.nodeId);
+    card.innerHTML = '';
+    if (!full) {
+      card.appendChild(make('div', 'gp-empty', '节点内容已变化，请点顶栏「刷新」后重试'));
+      return;
+    }
+    card.appendChild(make('div', 'gp-topic', full.topic || '（空主题）'));
+    const note = String(full.note || '').trim();
+    if (note) card.appendChild(make('div', 'gp-note', note));
+    const tags = Array.isArray(full.tags) ? full.tags.map((t) => (typeof t === 'string' ? t : t?.text || '')).filter(Boolean) : [];
+    if (tags.length) {
+      const row = make('div', 'gp-tags');
+      for (const t of tags) row.appendChild(make('span', 'gp-tag', '#' + t));
+      card.appendChild(row);
+    }
+    if (full.image?.url) {
+      const img = document.createElement('img');
+      img.className = 'gp-img';
+      img.src = full.image.url;
+      img.alt = '';
+      img.loading = 'lazy';
+      img.title = '点击在新标签页查看图片';
+      img.addEventListener('click', (e) => { e.stopPropagation(); window.open(full.image.url, '_blank', 'noopener'); });
+      card.appendChild(img);
+    }
+    const media = Array.isArray(full.media) ? full.media : [];
+    for (const item of media) {
+      if (!item || typeof item.url !== 'string' || !item.url) continue;
+      const box = make('div', 'gp-media-item');
+      if (item.kind === 'video') {
+        const video = document.createElement('video');
+        video.className = 'gp-video';
+        video.src = item.url;
+        video.controls = true;
+        video.preload = 'metadata';
+        video.playsInline = true;
+        const fb = make('div', 'gp-video-fallback hidden');
+        fb.appendChild(document.createTextNode(`浏览器无法直接播放 ${item.name || '这个视频'}。`));
+        const a = document.createElement('a');
+        a.href = item.url;
+        a.target = '_blank';
+        a.rel = 'noopener';
+        a.textContent = '下载 / 用本地播放器打开';
+        fb.appendChild(a);
+        video.addEventListener('error', () => { video.style.display = 'none'; fb.classList.remove('hidden'); });
+        box.appendChild(video);
+        box.appendChild(fb);
+      } else if (item.kind === 'url') {
+        const a = make('a', 'gp-doc-link', '▶ ' + (item.title || item.url));
+        a.href = item.url;
+        a.target = '_blank';
+        a.rel = 'noopener';
+        box.appendChild(a);
+      } else if (item.kind === 'image' || /\.(png|jpe?g|gif|webp|svg|bmp)$/i.test(item.url)) {
+        const img = document.createElement('img');
+        img.className = 'gp-img';
+        img.src = item.url;
+        img.alt = item.name || '';
+        img.loading = 'lazy';
+        box.appendChild(img);
+      } else {
+        const fn = String(item.url).split('/').pop() || '';
+        const name = item.name || decodeURIComponent(fn) || '文档';
+        const ico = item.kind === 'pdf' ? '📕' : item.kind === 'markdown' || item.kind === 'txt' ? '📝' : '📄';
+        const a = make('a', 'gp-doc-link', `${ico} ${name}`);
+        a.href = '/api/asset-preview?file=' + encodeURIComponent(fn);
+        a.target = '_blank';
+        a.rel = 'noopener';
+        a.title = '新标签页打开文档预览';
+        box.appendChild(a);
+      }
+      card.appendChild(box);
+    }
+    if (!note && !tags.length && !full.image?.url && !media.length) {
+      card.appendChild(make('div', 'gp-empty', '这个节点只有标题，没有更多文字 / 图片 / 视频 / 文档；双击节点可在新窗口打开完整脑图。'));
+    }
+    const open = make('button', 'gp-open', '在新窗口打开完整内容 ↗');
+    open.type = 'button';
+    open.addEventListener('click', () => openRefForNode(node));
+    card.appendChild(open);
+  } catch (err) {
+    if (token !== state.previewToken) return;
+    card.innerHTML = '';
+    card.appendChild(make('div', 'gp-empty', '预览加载失败：' + (err.message || err)));
+  }
 }
 
 function fitSideIfOverlay() {
@@ -419,12 +637,14 @@ function renderDetail() {
     box.appendChild(make('div', '', '每个圆点是一个神经元（节点），连线是它们之间的知识链接；颜色区分不同的 Neuron 文件。'));
     const ul = document.createElement('ul');
     for (const line of [
-      '拖动圆点：手动摆位置',
-      '拖空白 / 滚轮：平移与缩放',
-      '单击圆点：在这里看详情与连接',
-      '选中节点后点「链接到另一个节点」，再点目标圆点：直接建立双向知识链接（两边出链都有对方）',
+      '左键拖动圆点：手动摆位置',
+      '按住鼠标中键拖动：平移画布；滚轮：缩放',
+      '单击圆点：在这里看详情与连接，下方会预览节点内容',
+      '鼠标移到圆点上：右侧下方直接预览这个节点的内容',
+      '右键圆点：打开节点菜单（主视图聚焦 / 新窗口打开 / 建链接 / 知识连接）',
+      '选中节点后点「链接到另一个节点」，再点目标圆点：直接建立双向知识链接',
       '按 F：聚焦选中的神经元（再按一次适配全部）',
-      '双击圆点：在新参考窗打开这条资料',
+      '双击圆点：在新窗口打开这条资料',
       '点左下角图例：显示 / 隐藏某张 Neuron',
     ]) ul.appendChild(make('li', '', line));
     box.appendChild(ul);
@@ -465,28 +685,11 @@ function renderDetail() {
   const host = getHost();
   const inLinkMode = state.linkFrom === node.id;
 
-  // 主视图显示并聚焦：有宿主窗口（从主窗口「网络图」打开）→ 让主窗口跳转并聚焦；否则新开主视图窗口直达聚焦
-  const openMain = make('button', 'btn primary', host ? '在主视图显示并聚焦' : '在主视图显示（新窗口）');
+  // 主视图显示并聚焦：只让已打开的主视图跳到这个节点并聚焦，不新开窗口；只有找不到主视图窗口时才新开
+  const openMain = make('button', 'btn primary', '在主视图显示并聚焦');
   openMain.type = 'button';
-  openMain.title = '主视图跳到这个节点并自动聚焦（等价按一次 F）';
-  openMain.addEventListener('click', async () => {
-    if (host) {
-      try {
-        const res = await host.openNode({ mapId: node.mapId, nodeId: node.nodeId });
-        if (res && res.ok === false) {
-          toast(res.error || '主视图打开失败');
-          return;
-        }
-        try { host.focus?.(); } catch { /* ignore */ }
-        toast('主视图已跳到并聚焦这个节点');
-      } catch (err) {
-        toast('主视图打开失败：' + (err.message || err));
-      }
-    } else {
-      const win = openMainForNode(node);
-      if (win) toast('已在新主视图窗口打开并聚焦这个节点');
-    }
-  });
+  openMain.title = '让已打开的主视图跳到这个节点并自动聚焦（等价按一次 F），不会打开新窗口；只有找不到主视图窗口时才新开';
+  openMain.addEventListener('click', () => { showNodeInMainView(node); });
   actions.appendChild(openMain);
 
   // 建链接：当前节点作为源（→），再点画布上另一个节点作为目标
@@ -502,28 +705,16 @@ function renderDetail() {
   if (host) {
     const linkBtn = make('button', 'btn', '🔗 链到宿主窗选中的节点');
     linkBtn.type = 'button';
-    linkBtn.addEventListener('click', async () => {
-      try {
-        const res = await host.addLink({ mapId: node.mapId, nodeId: node.nodeId, topic: node.topic });
-        if (res?.ok) {
-          toast(res.created === false ? '宿主窗口选中的节点已经和它双向链接了' : '已建立双向链接：宿主窗口选中的节点 ↔ 当前节点');
-          loadGraph({ preserve: true, silent: true }).catch(() => {});
-        } else toast(res?.error || '链接失败');
-      } catch (err) {
-        toast('链接失败：' + (err.message || err));
-      }
-    });
+    linkBtn.addEventListener('click', () => { linkNodeToHost(node); });
     actions.appendChild(linkBtn);
   }
-  const openRef = make('button', 'btn', '↗ 在新参考窗打开这条资料');
+  const openRef = make('button', 'btn', '↗ 在新窗口打开这条资料（也可双击节点）');
   openRef.type = 'button';
   openRef.addEventListener('click', () => openRefForNode(node));
   actions.appendChild(openRef);
   els.detail.appendChild(actions);
   if (inLinkMode) {
     els.detail.appendChild(make('div', 'gd-hint', `链接模式：点击画布上另一个节点，建立「${shortTopic(node.topic, 16)} ↔ 目标」的双向链接（两边出链都有对方）；按 Esc 取消。`));
-  } else if (!host) {
-    els.detail.appendChild(make('div', 'gd-hint', '当前网络图是独立打开的：点「在主视图显示」会新开一个主视图窗口并聚焦这个节点。'));
   }
 
   els.detail.appendChild(make('div', 'gd-section', `知识连接 ${rel.length ? '（点一下跳过去）' : ''}`));
@@ -915,8 +1106,20 @@ function hitTest(sx, sy) {
 
 // ---------------- 交互 ----------------
 function onPointerDown(e) {
-  if (e.button !== 0 && e.pointerType === 'mouse') return;
-  els.canvas.setPointerCapture(e.pointerId);
+  const isMouse = e.pointerType === 'mouse';
+  // 鼠标中键：平移画布（与主窗口统一）
+  if (isMouse && e.button === 1) {
+    e.preventDefault();
+    hideNodeMenu();
+    hideTip();
+    try { els.canvas.setPointerCapture(e.pointerId); } catch { /* ignore */ }
+    state.drag = { kind: 'pan', pointerId: e.pointerId, startX: e.clientX, startY: e.clientY, trX: state.tr.x, trY: state.tr.y, moved: false };
+    els.canvas.classList.add('dragging', 'panning');
+    return;
+  }
+  if (isMouse && e.button !== 0) return;
+  hideNodeMenu();
+  try { els.canvas.setPointerCapture(e.pointerId); } catch { /* ignore */ }
   const rect = els.canvas.getBoundingClientRect();
   const sx = e.clientX - rect.left;
   const sy = e.clientY - rect.top;
@@ -925,6 +1128,7 @@ function onPointerDown(e) {
     state.drag = {
       kind: 'node',
       key: node.id,
+      pointerId: e.pointerId,
       startX: e.clientX,
       startY: e.clientY,
       moved: false,
@@ -934,9 +1138,12 @@ function onPointerDown(e) {
     els.canvas.classList.add('dragging');
     hideTip();
     kick(0.15);
-  } else {
-    state.drag = { kind: 'pan', startX: e.clientX, startY: e.clientY, trX: state.tr.x, trY: state.tr.y, moved: false };
+  } else if (!isMouse) {
+    state.drag = { kind: 'pan', pointerId: e.pointerId, startX: e.clientX, startY: e.clientY, trX: state.tr.x, trY: state.tr.y, moved: false };
     els.canvas.classList.add('dragging');
+  } else {
+    // 左键点空白：只用于取消选中；平移统一用鼠标中键
+    state.drag = { kind: 'blank', pointerId: e.pointerId, startX: e.clientX, startY: e.clientY, moved: false };
   }
 }
 
@@ -976,6 +1183,10 @@ function onPointerMove(e) {
       }
       return;
     }
+    if (drag.kind === 'blank') {
+      if (!drag.moved && Math.hypot(e.clientX - drag.startX, e.clientY - drag.startY) > 4) drag.moved = true;
+      return;
+    }
   }
   // 悬停
   const node = hitTest(sx, sy);
@@ -983,6 +1194,10 @@ function onPointerMove(e) {
   if (nextHover !== state.hoverKey) {
     state.hoverKey = nextHover;
     els.canvas.classList.toggle('on-node', Boolean(node));
+    if (nextHover) {
+      state.previewKey = nextHover;
+      schedulePreviewUpdate();
+    }
     kick(0);
   }
   if (node) showTip(node, sx, sy);
@@ -992,7 +1207,7 @@ function onPointerMove(e) {
 function onPointerUp() {
   const drag = state.drag;
   state.drag = null;
-  els.canvas.classList.remove('dragging');
+  els.canvas.classList.remove('dragging', 'panning');
   if (!drag) return;
   if (drag.kind === 'node') {
     if (!drag.moved) {
@@ -1007,13 +1222,102 @@ function onPointerUp() {
       if (n) { n.vx = 0; n.vy = 0; }
       kick(0.32);
     }
+  } else if (drag.kind === 'blank' && !drag.moved) {
+    setSelected(null);
   }
 }
 
+// ---------------- 节点右键菜单 ----------------
+function hideNodeMenu() {
+  if (!els.nodeMenu) return;
+  els.nodeMenu.classList.add('hidden');
+  els.nodeMenu.innerHTML = '';
+  state.menuKey = null;
+}
+
+function openNodeMenu(node, x, y) {
+  if (!els.nodeMenu) return;
+  els.nodeMenu.innerHTML = '';
+  state.menuKey = node.id;
+  const menu = els.nodeMenu;
+  const addItem = (label, onClick, title = '') => {
+    const btn = make('button', 'gn-item', label);
+    btn.type = 'button';
+    if (title) btn.title = title;
+    btn.addEventListener('click', (e) => {
+      e.preventDefault();
+      e.stopPropagation();
+      hideNodeMenu();
+      onClick();
+    });
+    menu.appendChild(btn);
+    return btn;
+  };
+  addItem('🎯 在主视图显示并聚焦', () => { showNodeInMainView(node); }, '让已打开的主视图跳到这个节点并聚焦，不新开窗口（仅找不到主视图时才新开）');
+  addItem('🪟 在新窗口打开（双击节点也可）', () => openRefForNode(node), '在新的独立完整窗口中打开这个节点');
+  const inLink = state.linkFrom === node.id;
+  addItem(inLink ? '✕ 取消建立链接' : '🔗 链接到另一个节点（双向）…', () => {
+    if (inLink) cancelLinkMode(true);
+    else startLinkMode(node.id);
+  }, '先选当前节点，再点另一个节点建立双向知识链接');
+  if (getHost()) {
+    addItem('🔗 链到宿主窗选中的节点', () => { linkNodeToHost(node); });
+  }
+  const rel = relatedNodes(node.id);
+  menu.appendChild(make('div', 'gn-sep'));
+  menu.appendChild(make('div', 'gn-label', `知识连接（${rel.length}）`));
+  if (!rel.length) {
+    const none = make('div', 'gn-label', '还没有知识连接');
+    none.style.fontWeight = '400';
+    menu.appendChild(none);
+  } else {
+    for (const r of rel) {
+      const btn = make('button', 'gn-item');
+      btn.type = 'button';
+      btn.title = '在图中定位并选中这个节点';
+      btn.appendChild(make('span', 'gn-rel-dir', r.dir));
+      btn.appendChild(make('span', 'gn-rel-name', r.node.topic || '（空主题）'));
+      btn.appendChild(make('span', 'gn-rel-mp', r.node.mapTitle || ''));
+      btn.addEventListener('click', (e) => {
+        e.preventDefault();
+        e.stopPropagation();
+        hideNodeMenu();
+        if (state.hiddenMaps.has(r.node.mapId)) {
+          state.hiddenMaps.delete(r.node.mapId);
+          renderLegend();
+          renderStats();
+        }
+        setSelected(r.node.id, { center: true });
+      });
+      menu.appendChild(btn);
+    }
+  }
+  menu.classList.remove('hidden');
+  const rect = menu.getBoundingClientRect();
+  const left = Math.max(8, Math.min(x, window.innerWidth - rect.width - 8));
+  const top = Math.max(8, Math.min(y, window.innerHeight - rect.height - 8));
+  menu.style.left = Math.round(left) + 'px';
+  menu.style.top = Math.round(top) + 'px';
+}
+
+function onCanvasContextMenu(e) {
+  e.preventDefault();
+  hideTip();
+  const rect = els.canvas.getBoundingClientRect();
+  const node = hitTest(e.clientX - rect.left, e.clientY - rect.top);
+  if (!node) { hideNodeMenu(); return; }
+  if (state.selectedKey !== node.id) setSelected(node.id, { keepLink: Boolean(state.linkFrom) });
+  state.previewKey = node.id;
+  schedulePreviewUpdate(0);
+  openNodeMenu(node, e.clientX, e.clientY);
+}
+
 function onDblClick(e) {
+  hideNodeMenu();
   const rect = els.canvas.getBoundingClientRect();
   const node = hitTest(e.clientX - rect.left, e.clientY - rect.top);
   if (node) {
+    // 节点双击：自动在新窗口打开这条资料
     setSelected(node.id);
     openRefForNode(node);
   }
@@ -1021,6 +1325,7 @@ function onDblClick(e) {
 
 function onWheel(e) {
   e.preventDefault();
+  hideNodeMenu();
   const rect = els.canvas.getBoundingClientRect();
   const sx = e.clientX - rect.left;
   const sy = e.clientY - rect.top;
@@ -1082,7 +1387,11 @@ function bindEvents() {
   els.canvas.addEventListener('pointercancel', onPointerUp);
   els.canvas.addEventListener('pointerleave', () => { if (!state.drag) { state.hoverKey = null; hideTip(); kick(0); } });
   els.canvas.addEventListener('dblclick', onDblClick);
+  els.canvas.addEventListener('contextmenu', onCanvasContextMenu);
+  els.canvas.addEventListener('auxclick', (e) => { if (e.button === 1) e.preventDefault(); });
+  els.canvas.addEventListener('mousedown', (e) => { if (e.button === 1) e.preventDefault(); });
   els.canvas.addEventListener('wheel', onWheel, { passive: false });
+  document.addEventListener('mousedown', (e) => { if (!e.target.closest?.('#gNodeMenu')) hideNodeMenu(); });
 
   els.search.addEventListener('input', () => {
     state.search = els.search.value || '';
@@ -1128,6 +1437,10 @@ function bindEvents() {
     if (e.key === 'Escape') {
       const ae = document.activeElement;
       if (ae && (ae.tagName === 'INPUT' || ae.tagName === 'TEXTAREA')) return;
+      if (els.nodeMenu && !els.nodeMenu.classList.contains('hidden')) {
+        hideNodeMenu();
+        return;
+      }
       if (state.linkFrom) {
         cancelLinkMode(true);
         return;

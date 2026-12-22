@@ -12,8 +12,8 @@
     <header id="topbar">
       <div class="brand" id="brand">MindLink</div>
       <div class="nav">
-        <button id="btnBack" class="icon-btn" title="后退" disabled>←</button>
-        <button id="btnForward" class="icon-btn" title="前进" disabled>→</button>
+        <button id="btnBack" class="icon-btn" title="后退 / 撤销上一步跳转（Ctrl+Z）" disabled>←</button>
+        <button id="btnForward" class="icon-btn" title="前进 / 重做跳转（Ctrl+Y）" disabled>→</button>
       </div>
       <div id="mapTitle" class="map-title">未打开脑图</div>
       <div class="search-wrap">
@@ -25,6 +25,7 @@
         <button id="btnRefWin" class="btn" title="在新窗口打开一份完整工作窗口（可编辑，与主窗口同步；可多开、拖到任意屏幕）；按住 Shift 点击链接也会新开参考窗">参考窗</button>
         <button id="btnGraphWin" class="btn" title="打开 Neuron 知识网络图（全部节点 + 知识链接，独立窗口可多开、可拖到任意屏幕）">网络图</button>
         <button id="btnEmbedSide" class="btn hidden" title="展开 Neuron 库（左栏）">☰ 库</button>
+        <button id="btnInspOpen" class="btn hidden" title="展开右侧节点面板">◧ 节点</button>
         <button id="btnNew" class="btn">新建</button>
         <label class="btn" for="fileImport" title="导入 .xmind 文件（每张画布变成一张脑图）">导入</label>
         <input id="fileImport" type="file" accept=".xmind" hidden>
@@ -57,7 +58,10 @@
       </main>
 
       <aside id="inspector">
-        <div class="side-head"><span>节点</span></div>
+        <div class="side-head">
+          <span>节点</span>
+          <span class="side-head-tools"><button id="btnInspToggle" class="icon-btn small" title="收起节点面板（腾出更多编辑空间）">»</button></span>
+        </div>
         <div id="inspectorEmpty" class="hint">选中一个节点，查看它的备注、跳转链接和反向引用。</div>
         <div id="inspectorBody" class="hidden">
           <div class="field">
@@ -82,9 +86,9 @@
               <button id="btnPickDoc" class="btn small" type="button">＋ 文档</button>
             </div>
             <button id="btnAddUrl" class="btn small wide" type="button">＋ 外部视频链接（B站 / YouTube / 直链）</button>
-            <input id="videoFileInput" type="file" accept="video/mp4,video/webm,.mp4,.webm" hidden>
+            <input id="videoFileInput" type="file" accept="video/*,.mp4,.webm,.m4v,.mov,.mkv,.ts,.m2ts,.mts,.avi,.wmv,.flv,.ogv,.ogg,.3gp,.mpg,.mpeg" hidden>
             <input id="docFileInput" type="file" accept=".md,.markdown,.txt,.pdf,.docx,.doc" hidden>
-            <div class="hint-inline">文档支持 Markdown / TXT / PDF / Word(.docx)；视频支持 mp4 / webm，也可把文件拖到节点上</div>
+            <div class="hint-inline">文档支持 Markdown / TXT / PDF / Word(.docx)；视频支持 mp4 / webm / mkv / ts / avi / mov / flv / wmv 等常见格式（部分格式自动转成 mp4 播放），也可把文件拖到节点上</div>
           </div>
           <div class="field">
             <div class="label">备注 <span class="label-tip">（可被全局搜索）</span></div>
@@ -117,6 +121,7 @@
     <!-- 节点局部文字格式右键菜单 -->
     <div id="richMenu" class="rich-menu hidden">
       <button id="rmBold" class="rm-item" type="button" data-act="bold">加粗</button>
+      <button id="rmCopyText" class="rm-item" type="button" data-act="copy">📋 复制选中文字</button>
       <div class="rm-sep"></div>
       <div class="rm-label">文字颜色</div>
       <div class="rm-colors">

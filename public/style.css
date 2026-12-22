@@ -449,3 +449,21 @@ body.side-collapsed .sidebar-resizer { display: none; }
 .img-menu .im-sep { height: 1px; background: var(--border); margin: 4px 2px; flex: none; }
 .img-menu .im-head { font-size: 10px; color: #8b93a0; padding: 2px 8px 1px; letter-spacing: .2px; }
 .img-menu .im-item.im-link-sub { font-size: 12px; }
+
+/* ---------- 右侧节点面板可收起 ---------- */
+body.insp-collapsed #inspector { width: 0 !important; min-width: 0; border-left: 0; overflow: hidden; padding-bottom: 0; }
+body.insp-collapsed #inspector > * { display: none; }
+
+/* ---------- 视频格式回退提示（浏览器无法解码时） ---------- */
+.ml-video-wrap.video-failed video { display: none; }
+.ml-video-fallback {
+  padding: 10px 12px; background: #fff7ed; color: #9a3412; font-size: 12px; line-height: 1.6;
+  border: 1px dashed #fdba74; border-radius: 6px;
+}
+.ml-video-fallback a { color: var(--accent); font-weight: 600; text-decoration: underline; margin-left: 3px; }
+.modal-video-wrap { display: flex; flex-direction: column; gap: 8px; }
+.modal-video-wrap.video-failed video { display: none; }
+.modal-video-wrap .ml-video-fallback { width: 100%; box-sizing: border-box; }
+
+/* ---------- 主窗口：按住鼠标中键平移画布（与网络图统一）；右键只弹节点菜单 ---------- */
+body.map-panning #map, body.map-panning #map * { cursor: grabbing !important; user-select: none !important; }

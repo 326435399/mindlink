@@ -29,6 +29,8 @@ const els = {
   sidebar: $('sidebar'),
   sidebarResizer: $('sidebarResizer'),
   btnSideToggle: $('btnSideToggle'),
+  btnInspToggle: $('btnInspToggle'),
+  btnInspOpen: $('btnInspOpen'),
   btnBack: $('btnBack'),
   btnForward: $('btnForward'),
   mapTitle: $('mapTitle'),
@@ -113,6 +115,7 @@ const state = {
   inlineDraft: null,
   imgMenuCtx: null,
   sideCollapsed: false,
+  inspCollapsed: false,
   lastFocus: null, // { nodeId, scale } 用于 F 键在「聚焦选中」与「回到全局」间切换
   pendingExternalMapId: null, // 另一个窗口保存了当前图，等本地空下来再同步
 };
@@ -1143,7 +1146,20 @@ async function removeMediaFromNode(nodeId, item) {
 }
 
 function isVideoFile(file) {
-  return /^video\/(mp4|webm)$/.test(file?.type || '') || /\.(mp4|webm)$/i.test(file?.name || '');
+  return /^video\//i.test(file?.type || '')
+    || /\.(mp4|webm|m4v|mov|mkv|ts|m2ts|mts|avi|wmv|flv|ogv|ogg|3gp|mpg|mpeg)$/i.test(file?.name || '');
+}
+
+function makeVideoFallback(item) {
+  const fb = make('div', 'ml-video-fallback');
+  fb.appendChild(document.createTextNode(`浏览器无法直接解码这个视频${item.name ? '（' + item.name + '）' : ''}。`));
+  const a = document.createElement('a');
+  a.href = item.url;
+  a.target = '_blank';
+  a.rel = 'noopener';
+  a.textContent = '下载 / 用本地播放器打开';
+  fb.appendChild(a);
+  return fb;
 }
 
 function isDocFile(file) {
@@ -1153,13 +1169,18 @@ function isDocFile(file) {
 async function attachVideoToNode(nodeId, file) {
   if (!file) return;
   if (!isVideoFile(file)) {
-    toast('只支持 mp4 / webm 视频（外链视频请用「＋ 视频链接」）');
+    toast('请选择视频文件（支持 mp4 / webm / mkv / ts / avi / mov / flv / wmv 等）');
     return;
   }
+  const ext = (file.name || '').toLowerCase().match(/\.([a-z0-9]+)$/)?.[1] || '';
+  const nativeExt = /^(mp4|webm|m4v|ogv|ogg|3gp)$/.test(ext) || /^video\/(mp4|webm|ogg|3gpp)$/i.test(file.type || '');
+  if (!nativeExt) toast(`正在上传 ${ext ? ext.toUpperCase() + ' ' : ''}视频${ext ? '并转码' : ''}，大文件需要等一会儿…`, 8000);
   try {
     const saved = await uploadAssetFile(file);
     const item = { kind: 'video', url: saved.url, name: saved.name || file.name || 'video.mp4', size: saved.size || file.size || 0 };
-    await addMediaAndSave(nodeId, item, '已嵌入视频，节点内可直接播放');
+    if (saved.converted) await addMediaAndSave(nodeId, item, `已把 ${String(saved.convertedFrom || ext || '').toUpperCase()} 转成 MP4 并嵌入，可直接播放`);
+    else if (saved.needsPlayer) await addMediaAndSave(nodeId, item, '浏览器不能直接播放这个格式，已保存为视频附件（可下载用本地播放器打开）');
+    else await addMediaAndSave(nodeId, item, '已嵌入视频，节点内可直接播放');
   } catch (err) {
     toast('视频添加失败：' + err.message);
   }
@@ -1274,13 +1295,22 @@ function openMediaItem(item) {
   if (!item) return;
   if (item.kind === 'video') {
     openMediaModal(item.name || '视频', (box) => {
+      const wrap = make('div', 'modal-video-wrap');
       const video = document.createElement('video');
       video.className = 'modal-video';
       video.controls = true;
       video.autoplay = true;
       video.playsInline = true;
       video.src = item.url;
-      box.appendChild(video);
+      wrap.appendChild(video);
+      const fb = makeVideoFallback(item);
+      fb.classList.add('hidden');
+      wrap.appendChild(fb);
+      video.addEventListener('error', () => {
+        wrap.classList.add('video-failed');
+        fb.classList.remove('hidden');
+      });
+      box.appendChild(wrap);
     });
     return;
   }
@@ -1633,6 +1663,10 @@ function renderNodeMedia(el, node) {
       video.preload = 'metadata';
       video.playsInline = true;
       video.title = item.name || '视频';
+      video.addEventListener('error', () => {
+        wrap.classList.add('video-failed');
+        if (!wrap.querySelector('.ml-video-fallback')) wrap.appendChild(makeVideoFallback(item));
+      });
       wrap.appendChild(video);
       const expand = make('button', 'ml-expand', '⤢');
       expand.type = 'button';
@@ -2525,12 +2559,34 @@ function initSidebarWidth() {
   } catch { /* ignore */ }
 }
 
+const INSPECTOR_COLLAPSE_KEY = 'mindlink.inspectorCollapsed';
+function applyInspectorCollapsed(collapsed, { persist = true } = {}) {
+  state.inspCollapsed = Boolean(collapsed);
+  document.body.classList.toggle('insp-collapsed', state.inspCollapsed);
+  if (els.btnInspOpen) {
+    els.btnInspOpen.classList.toggle('hidden', !state.inspCollapsed);
+  }
+  if (els.btnInspToggle) {
+    els.btnInspToggle.textContent = '»';
+    els.btnInspToggle.title = '收起节点面板（腾出更多编辑空间）';
+  }
+  if (persist) {
+    try { localStorage.setItem(INSPECTOR_COLLAPSE_KEY, state.inspCollapsed ? '1' : '0'); } catch { /* ignore */ }
+  }
+}
+function initInspectorCollapse() {
+  let collapsed = false;
+  try { collapsed = localStorage.getItem(INSPECTOR_COLLAPSE_KEY) === '1'; } catch { /* ignore */ }
+  applyInspectorCollapsed(collapsed, { persist: false });
+}
+
 function initRefModeUI() {
   let collapsed = false;
   try { collapsed = localStorage.getItem(SIDEBAR_COLLAPSE_KEY) === '1'; } catch { /* ignore */ }
   applySidebarCollapsed(collapsed, { persist: false });
   initSidebarWidth();
   // 从其它窗口打开的参考窗可以把当前节点「链到宿主窗」
+  initInspectorCollapse();
   if (getHostWindow()) els.btnRefLinkHost.classList.remove('hidden');
 }
 
@@ -2600,6 +2656,12 @@ function setupRefWindowEvents() {
 function setupSidebarUI() {
   els.btnEmbedSide?.addEventListener('click', () => applySidebarCollapsed(!state.sideCollapsed));
   els.btnSideToggle?.addEventListener('click', () => applySidebarCollapsed(true));
+  els.btnInspToggle?.addEventListener('click', () => applyInspectorCollapsed(true));
+  els.btnInspOpen?.addEventListener('click', () => applyInspectorCollapsed(false));
+  window.addEventListener('storage', (e) => {
+    if (e.key === INSPECTOR_COLLAPSE_KEY) applyInspectorCollapsed(e.newValue === '1', { persist: false });
+    if (e.key === SIDEBAR_COLLAPSE_KEY) applySidebarCollapsed(e.newValue === '1', { persist: false });
+  });
   els.sidebarResizer?.addEventListener('pointerdown', (e) => {
     e.preventDefault();
     const startX = e.clientX;
@@ -2626,8 +2688,90 @@ function setupSidebarUI() {
   });
 }
 
+// ---------------- 文字复制（覆盖 MindElixir 的节点 JSON 剪贴板） ----------------
+async function copySelectionText() {
+  const sel = window.getSelection();
+  const text = sel && !sel.isCollapsed ? sel.toString() : '';
+  if (!text) { toast('先拖选要复制的文字'); return false; }
+  try {
+    if (navigator.clipboard?.writeText) await navigator.clipboard.writeText(text);
+    else throw new Error('clipboard unavailable');
+  } catch {
+    try {
+      const ta = document.createElement('textarea');
+      ta.value = text;
+      ta.style.cssText = 'position:fixed;left:-9999px;top:0;opacity:0';
+      document.body.appendChild(ta);
+      ta.select();
+      document.execCommand('copy');
+      ta.remove();
+    } catch { /* ignore */ }
+  }
+  toast('已复制文字', 1400);
+  return true;
+}
+
+// Ctrl+Z = 后退 / 撤销上一步跳转；Ctrl+Y（或 Ctrl+Shift+Z）= 前进
+function setupHistoryShortcuts() {
+  document.addEventListener('keydown', (e) => {
+    if (!(e.ctrlKey || e.metaKey) || e.altKey) return;
+    const key = String(e.key || '').toLowerCase();
+    if (key !== 'z' && key !== 'y') return;
+    const ae = document.activeElement;
+    const typing = ae && (ae.tagName === 'INPUT' || ae.tagName === 'TEXTAREA' || ae.isContentEditable);
+    if (typing || document.querySelector('#input-box')) return;
+    if (!els.linkPicker.classList.contains('hidden')) return;
+    e.preventDefault();
+    e.stopImmediatePropagation();
+    const forward = key === 'y' || (key === 'z' && e.shiftKey);
+    goHistory(forward ? 1 : -1);
+  }, true);
+}
+
+// 跨窗口通信：网络图没有 opener 时也能请求已打开的主视图窗口跳到节点并聚焦
+const windowChannel = typeof BroadcastChannel !== 'undefined' ? new BroadcastChannel('mindlink-windows') : null;
+let lastFocusAt = Date.now();
+window.addEventListener('focus', () => { lastFocusAt = Date.now(); });
+function setupWindowChannel() {
+  if (!windowChannel) return;
+  windowChannel.addEventListener('message', (ev) => {
+    const msg = ev.data;
+    if (!msg || typeof msg !== 'object') return;
+    if (msg.type === 'open-node-request') {
+      try { windowChannel.postMessage({ type: 'open-node-ack', reqId: msg.reqId, clientId: CLIENT_ID, lastFocusAt }); } catch { /* ignore */ }
+      return;
+    }
+    if (msg.type === 'open-node-command' && msg.target === CLIENT_ID) {
+      if (!msg.mapId || !msg.nodeId) return;
+      try { window.focus(); } catch { /* ignore */ }
+      jumpTo(msg.mapId, msg.nodeId).then((ok) => {
+        try { windowChannel.postMessage({ type: 'open-node-result', reqId: msg.reqId, clientId: CLIENT_ID, ok: ok !== false }); } catch { /* ignore */ }
+      }).catch((err) => {
+        try { windowChannel.postMessage({ type: 'open-node-result', reqId: msg.reqId, clientId: CLIENT_ID, ok: false, error: err.message }); } catch { /* ignore */ }
+      });
+    }
+  });
+}
+
 // ---------------- 全局事件绑定 ----------------
 function bindEvents() {
+  // 拖选节点文字后按 Ctrl+C / 右键复制：只复制纯文字，覆盖 MindElixir 默认写入的节点 JSON
+  document.addEventListener('copy', (e) => {
+    const sel = window.getSelection();
+    if (!sel || sel.isCollapsed || !sel.rangeCount) return;
+    const text = sel.toString();
+    if (!text) return;
+    const aEl = sel.anchorNode?.nodeType === 1 ? sel.anchorNode : sel.anchorNode?.parentElement;
+    const fEl = sel.focusNode?.nodeType === 1 ? sel.focusNode : sel.focusNode?.parentElement;
+    if (!aEl?.closest?.('#map') && !fEl?.closest?.('#map')) return;
+    const ae = document.activeElement;
+    if (ae && (ae.tagName === 'INPUT' || ae.tagName === 'TEXTAREA' || ae.isContentEditable)) return;
+    e.preventDefault();
+    e.stopImmediatePropagation();
+    if (e.clipboardData) e.clipboardData.setData('text/plain', text);
+    else if (navigator.clipboard?.writeText) navigator.clipboard.writeText(text).catch(() => {});
+    toast('已复制文字', 1200);
+  }, true);
   els.btnNew.addEventListener('click', createNewMap);
   els.btnRefresh.addEventListener('click', () => loadMaps().catch((err) => toast(err.message)));
   els.btnBack.addEventListener('click', () => goHistory(-1));
@@ -2754,7 +2898,8 @@ function bindEvents() {
       return;
     }
     const act = e.target.closest?.('.rm-item')?.dataset.act;
-    if (act === 'bold') applyBoldToSelection();
+    if (act === 'copy') { copySelectionText(); closeRichMenu(); }
+    else if (act === 'bold') applyBoldToSelection();
     else if (act === 'link') {
       const ctx = state.richMenuCtx;
       if (!ctx) return;
@@ -2844,6 +2989,49 @@ function bindEvents() {
   window.addEventListener('wheel', () => hideCtxFlyoutNow(), { passive: true, capture: true });
   window.addEventListener('blur', () => hideCtxFlyoutNow());
 
+  // 主画布移动统一改为「按住鼠标中键拖动」；右键不再拖动平移，只打开节点右键菜单
+  let mapMiddlePan = null;
+  els.map.addEventListener('pointerdown', (e) => {
+    if (e.pointerType !== 'mouse') return;
+    if (e.button === 1) {
+      e.preventDefault();
+      e.stopPropagation();
+      e.stopImmediatePropagation();
+      const v = readCanvasView();
+      mapMiddlePan = { id: e.pointerId, x: v.x, y: v.y, scale: v.scale, startX: e.clientX, startY: e.clientY };
+      try { els.map.setPointerCapture?.(e.pointerId); } catch { /* ignore */ }
+      document.body.classList.add('map-panning');
+      closeRichMenu();
+      closeImgMenu();
+      closeMindMenu();
+      hideSearchResults();
+      return;
+    }
+    if (e.button === 2) {
+      // 阻止 MindElixir 右键拖动平移画布；contextmenu 事件照常冒泡到节点菜单处理
+      e.preventDefault();
+      e.stopPropagation();
+      e.stopImmediatePropagation();
+    }
+  }, true);
+  els.map.addEventListener('pointermove', (e) => {
+    if (!mapMiddlePan || e.pointerId !== mapMiddlePan.id) return;
+    e.preventDefault();
+    e.stopPropagation();
+    applyCanvasView(mapMiddlePan.x + (e.clientX - mapMiddlePan.startX), mapMiddlePan.y + (e.clientY - mapMiddlePan.startY), mapMiddlePan.scale);
+  }, true);
+  const endMapMiddlePan = (e) => {
+    if (!mapMiddlePan) return;
+    if (e && e.pointerId !== undefined && e.pointerId !== mapMiddlePan.id) return;
+    mapMiddlePan = null;
+    document.body.classList.remove('map-panning');
+  };
+  window.addEventListener('pointerup', endMapMiddlePan, true);
+  window.addEventListener('pointercancel', endMapMiddlePan, true);
+  window.addEventListener('blur', () => endMapMiddlePan());
+  els.map.addEventListener('mousedown', (e) => { if (e.button === 1) e.preventDefault(); }, true);
+  els.map.addEventListener('auxclick', (e) => { if (e.button === 1) e.preventDefault(); }, true);
+
   // 左键点图片只选中节点（拖右下角手柄可等比缩放）；右键图片弹「查看大图 / 复制图片」
   els.map.addEventListener('pointerdown', (e) => {
     const tpc = e.target.closest?.('.me-tpc');
@@ -2889,7 +3077,11 @@ function bindEvents() {
     const textEl = targetEl.closest?.('.text');
     const tpcFromText = textEl && textEl.parentElement?.classList.contains('me-tpc') ? textEl.parentElement : null;
     const tpc = tpcFromText || targetEl.closest?.('.me-tpc');
-    if (!tpc?.nodeObj) return;
+    if (!tpc?.nodeObj) {
+      // 画布空白处右键：不弹浏览器原生菜单，也不平移画布
+      if (targetEl.closest?.('#map') || targetEl.closest?.('#workspace')) e.preventDefault();
+      return;
+    }
     const imgEl = targetEl.closest?.('.me-tpc > img');
     if (imgEl && imgEl.parentElement === tpc) {
       e.preventDefault();
@@ -3193,6 +3385,8 @@ async function boot() {
   initRefModeUI();
   bindEvents();
   setupHostBridge();
+  setupWindowChannel();
+  setupHistoryShortcuts();
   setupRefWindowEvents();
   setupSidebarUI();
   try {
