@@ -96,13 +96,53 @@ test('HTTP API：上传图片返回尺寸，GET /assets 原样取回', async () 
 
     const bad = await fetch(`${base}/api/assets`, {
       method: 'POST',
-      headers: { 'Content-Type': 'text/plain', 'X-File-Name': 'a.txt' },
+      headers: { 'Content-Type': 'application/zip', 'X-File-Name': 'a.zip' },
       body: 'hello',
     });
     assert.equal(bad.status, 400);
 
     const traversal = await fetch(`${base}/assets/..%2F..%2Fpackage.json`);
     assert.equal(traversal.status, 404);
+  } finally {
+    await stop();
+  }
+});
+
+test('HTTP API：文档上传预览、视频 Range 请求', async () => {
+  const { base, stop } = await startServer();
+  try {
+    const md = await fetch(`${base}/api/assets`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'text/markdown', 'X-File-Name': encodeURIComponent('学习笔记.md') },
+      body: '# 学习笔记\n\n正文内容',
+    }).then((r) => r.json());
+    assert.equal(md.kind, 'document');
+    assert.equal(md.docKind, 'markdown');
+
+    const preview = await fetch(`${base}/api/asset-preview?file=${encodeURIComponent(md.fileName)}`).then((r) => r.json());
+    assert.equal(preview.kind, 'html');
+    assert.match(preview.html, /学习笔记/);
+
+    const missing = await fetch(`${base}/api/asset-preview?file=nope.md`);
+    assert.equal(missing.status, 404);
+
+    const videoBytes = Buffer.from('0123456789abcdefghij'); // 20 bytes
+    const video = await fetch(`${base}/api/assets`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'video/mp4', 'X-File-Name': 'clip.mp4' },
+      body: videoBytes,
+    }).then((r) => r.json());
+    assert.equal(video.kind, 'video');
+
+    const whole = await fetch(`${base}${video.url}`);
+    assert.equal(whole.status, 200);
+    assert.equal(whole.headers.get('accept-ranges'), 'bytes');
+    assert.equal((await whole.text()), videoBytes.toString());
+
+    const part = await fetch(`${base}${video.url}`, { headers: { Range: 'bytes=2-5' } });
+    assert.equal(part.status, 206);
+    assert.equal(part.headers.get('content-range'), 'bytes 2-5/20');
+    assert.equal(await part.text(), '2345');
   } finally {
     await stop();
   }

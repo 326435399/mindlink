@@ -15,6 +15,12 @@ const ASSET_EXT_BY_MIME = {
   'image/bmp': 'bmp',
   'video/mp4': 'mp4',
   'video/webm': 'webm',
+  'text/markdown': 'md',
+  'text/x-markdown': 'md',
+  'text/plain': 'txt',
+  'application/pdf': 'pdf',
+  'application/vnd.openxmlformats-officedocument.wordprocessingml.document': 'docx',
+  'application/msword': 'doc',
 };
 const ASSET_MIME_BY_EXT = {
   png: 'image/png',
@@ -26,6 +32,20 @@ const ASSET_MIME_BY_EXT = {
   bmp: 'image/bmp',
   mp4: 'video/mp4',
   webm: 'video/webm',
+  md: 'text/markdown; charset=utf-8',
+  markdown: 'text/markdown; charset=utf-8',
+  txt: 'text/plain; charset=utf-8',
+  pdf: 'application/pdf',
+  docx: 'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
+  doc: 'application/msword',
+};
+const DOC_KIND_BY_EXT = {
+  md: 'markdown',
+  markdown: 'markdown',
+  txt: 'text',
+  pdf: 'pdf',
+  docx: 'docx',
+  doc: 'doc',
 };
 const IMAGE_MAX_W = 280;
 const IMAGE_MAX_H = 240;
@@ -33,6 +53,12 @@ const IMAGE_MAX_H = 240;
 function extFromName(name) {
   const m = String(name || '').toLowerCase().match(/\.([a-z0-9]+)$/);
   return m ? m[1] : '';
+}
+
+function normalizeExt(ext) {
+  if (ext === 'markdown') return 'md';
+  if (ext === 'jpeg') return 'jpg';
+  return ext;
 }
 
 function fitImageSize(width, height) {
@@ -110,7 +136,40 @@ const NODE_FIELDS = [
   'note',
   'metadata',
   'direction',
+  'rich',
+  'media',
 ];
+
+const MEDIA_KINDS = new Set(['video', 'markdown', 'docx', 'pdf', 'txt', 'doc', 'url', 'file', 'embed']);
+
+function sanitizeRich(raw) {
+  if (!Array.isArray(raw)) return undefined;
+  const out = [];
+  for (const r of raw) {
+    if (!r || typeof r.t !== 'string' || !r.t) continue;
+    const item = { t: r.t };
+    if (r.b) item.b = true;
+    if (typeof r.c === 'string' && r.c) item.c = r.c.slice(0, 32);
+    if (typeof r.l === 'string' && r.l) item.l = r.l.slice(0, 4096);
+    out.push(item);
+  }
+  return out.length ? out : undefined;
+}
+
+function sanitizeMedia(raw) {
+  if (!Array.isArray(raw)) return undefined;
+  const out = [];
+  for (const m of raw) {
+    if (!m || typeof m !== 'object' || typeof m.url !== 'string' || !m.url) continue;
+    const item = { kind: MEDIA_KINDS.has(m.kind) ? m.kind : 'file', url: m.url.slice(0, 4096) };
+    if (typeof m.name === 'string' && m.name) item.name = m.name.slice(0, 300);
+    if (m.size) item.size = Number(m.size) || 0;
+    if (typeof m.provider === 'string' && m.provider) item.provider = m.provider.slice(0, 32);
+    if (typeof m.title === 'string' && m.title) item.title = m.title.slice(0, 300);
+    out.push(item);
+  }
+  return out.length ? out : undefined;
+}
 
 export function randomHex(bytes) {
   return crypto.randomBytes(bytes).toString('hex');
@@ -147,6 +206,16 @@ function sanitizeNode(raw) {
   for (const field of NODE_FIELDS) {
     if (raw[field] !== undefined) out[field] = raw[field];
   }
+  if (raw.rich !== undefined) {
+    const rich = sanitizeRich(raw.rich);
+    if (rich) out.rich = rich;
+    else delete out.rich;
+  }
+  if (raw.media !== undefined) {
+    const media = sanitizeMedia(raw.media);
+    if (media) out.media = media;
+    else delete out.media;
+  }
   if (Array.isArray(raw.children) && raw.children.length) {
     out.children = raw.children.map(sanitizeNode);
   }
@@ -162,6 +231,28 @@ function sanitizeData(data) {
   if (Array.isArray(data.arrows) && data.arrows.length) out.arrows = data.arrows;
   if (Array.isArray(data.summaries) && data.summaries.length) out.summaries = data.summaries;
   return out;
+}
+
+function wrapDocHtml(body) {
+  return `<!doctype html><html lang="zh-CN"><head><meta charset="utf-8"><style>
+  *{box-sizing:border-box}
+  body{font-family:"Microsoft YaHei","PingFang SC","Noto Sans SC",system-ui,sans-serif;color:#1f2328;line-height:1.75;font-size:15px;padding:22px 28px;margin:0;max-width:900px}
+  h1,h2,h3,h4{line-height:1.35;margin:1.1em 0 .5em;font-weight:600}
+  h1{font-size:1.55em;border-bottom:1px solid #e3e6ea;padding-bottom:.3em}
+  h2{font-size:1.28em}
+  h3{font-size:1.1em}
+  p{margin:.55em 0}
+  code{background:#f3f5f8;border-radius:4px;padding:.12em .36em;font-family:Consolas,"Courier New",monospace;font-size:.92em}
+  pre{background:#f6f8fa;border-radius:8px;padding:12px 14px;overflow:auto}
+  pre code{background:none;padding:0}
+  blockquote{margin:.8em 0;padding:.2em 1em;border-left:3px solid #d7dce3;color:#57606a;background:#fafbfc}
+  table{border-collapse:collapse;margin:.8em 0;display:block;overflow-x:auto}
+  th,td{border:1px solid #d0d7de;padding:5px 10px;text-align:left}
+  th{background:#f6f8fa}
+  img{max-width:100%}
+  a{color:#2f6fed}
+  hr{border:0;border-top:1px solid #e3e6ea;margin:1.2em 0}
+  </style></head><body>${body}</body></html>`;
 }
 
 function slugify(title) {
@@ -277,10 +368,12 @@ export class Vault {
   /** 保存图片 / GIF / 视频等二进制资源，按内容哈希去重，返回可引用的 url 与尺寸 */
   saveAsset(buffer, { mime = '', filename = '' } = {}) {
     if (!buffer || !buffer.length) throw new Error('文件内容为空');
-    let ext = extFromName(filename);
-    if (!ASSET_MIME_BY_EXT[ext]) ext = ASSET_EXT_BY_MIME[String(mime).toLowerCase()] || '';
+    let ext = normalizeExt(extFromName(filename));
+    if (!ASSET_MIME_BY_EXT[ext]) ext = normalizeExt(ASSET_EXT_BY_MIME[String(mime).toLowerCase()] || '');
     if (!ASSET_MIME_BY_EXT[ext]) {
-      throw new Error(`不支持的文件类型：${mime || ext || '未知'}（支持 png / jpg / gif / webp / svg / bmp / mp4 / webm）`);
+      throw new Error(
+        `不支持的文件类型：${mime || ext || '未知'}（支持 png / jpg / gif / webp / svg / bmp / mp4 / webm / md / txt / pdf / docx / doc）`
+      );
     }
     const hash = crypto.createHash('sha256').update(buffer).digest('hex').slice(0, 20);
     const fileName = `${hash}.${ext}`;
@@ -292,15 +385,17 @@ export class Vault {
       fs.renameSync(tmp, full);
     }
     const isVideo = ext === 'mp4' || ext === 'webm';
+    const docKind = DOC_KIND_BY_EXT[ext] || '';
     const result = {
       url: `/assets/${fileName}`,
       name: filename || fileName,
       size: buffer.length,
       mime: ASSET_MIME_BY_EXT[ext],
       fileName,
-      kind: isVideo ? 'video' : 'image',
+      kind: isVideo ? 'video' : docKind ? 'document' : 'image',
     };
-    if (!isVideo) {
+    if (docKind) result.docKind = docKind;
+    if (!isVideo && !docKind) {
       const dims = imageDimensions(buffer, ext) || { width: 240, height: 160 };
       const display = fitImageSize(dims.width, dims.height) || { width: 240, height: 160 };
       result.naturalWidth = dims.width;
@@ -309,6 +404,46 @@ export class Vault {
       result.height = display.height;
     }
     return result;
+  }
+
+  /** 读取并转换文档附件用于在线预览：Markdown / TXT / PDF / Word(.docx) */
+  async previewAsset(fileName) {
+    const safeName = String(fileName || '');
+    const asset = this.assetPath(safeName);
+    if (!asset) throw Object.assign(new Error('资源不存在'), { status: 404 });
+    if (!this.previewCache) this.previewCache = new Map();
+    if (this.previewCache.has(safeName)) return this.previewCache.get(safeName);
+    const ext = normalizeExt(extFromName(safeName));
+    const buf = fs.readFileSync(asset.path);
+    let out;
+    if (ext === 'md') {
+      const { marked } = await import('marked');
+      const body = marked.parse(buf.toString('utf8'), { gfm: true, breaks: false, async: false });
+      out = { kind: 'html', format: 'markdown', title: safeName, html: wrapDocHtml(body) };
+    } else if (ext === 'txt') {
+      out = { kind: 'text', title: safeName, text: buf.toString('utf8') };
+    } else if (ext === 'docx') {
+      const mammoth = (await import('mammoth')).default;
+      const result = await mammoth.convertToHtml({ buffer: buf });
+      out = {
+        kind: 'html',
+        format: 'docx',
+        title: safeName,
+        html: wrapDocHtml(result.value || '<p>（文档内容为空）</p>'),
+        warnings: Array.isArray(result.messages) ? result.messages.length : 0,
+      };
+    } else if (ext === 'pdf') {
+      out = { kind: 'pdf', title: safeName, url: `/assets/${safeName}` };
+    } else if (ext === 'doc') {
+      throw Object.assign(
+        new Error('旧版 .doc 无法在线预览，请用 Word 另存为 .docx 后上传；也可以直接下载查看'),
+        { status: 415 }
+      );
+    } else {
+      out = { kind: 'unsupported', title: safeName, message: '该类型不支持在线预览，请下载后查看' };
+    }
+    this.previewCache.set(safeName, out);
+    return out;
   }
 
   assetPath(fileName) {
@@ -449,7 +584,7 @@ export class Vault {
     const rec = this.maps.get(id);
     if (!rec) return null;
     if (typeof patch.title === 'string' && patch.title.trim()) rec.title = patch.title.trim();
-    if (patch.data) rec.data = sanitizeData(patch.data);
+    if (patch.data) rec.data = this.pruneRichLinks(id, sanitizeData(patch.data));
     rec.links = this.pruneLinks(id, rec.data, patch.links ?? rec.links);
     rec.updatedAt = new Date().toISOString();
     this.write(rec);
@@ -457,14 +592,54 @@ export class Vault {
     return this.get(id);
   }
 
+  /** 清掉 rich 行内链接里指向已不存在的图/节点的链接标记（保留文字） */
+  pruneRichLinks(mapId, data) {
+    walkNodes(data.nodeData, (node) => {
+      if (!Array.isArray(node.rich)) return;
+      for (const r of node.rich) {
+        if (typeof r.l !== 'string' || !r.l.startsWith('mindlink://')) continue;
+        const to = r.l.slice('mindlink://'.length);
+        const sep = to.indexOf(':');
+        if (sep <= 0) {
+          delete r.l;
+          continue;
+        }
+        const targetMapId = to.slice(0, sep);
+        const targetNodeId = to.slice(sep + 1);
+        const targetMap = targetMapId === mapId ? { data } : this.maps.get(targetMapId);
+        if (!targetMap || !findNode(targetMap.data?.nodeData, targetNodeId)) delete r.l;
+      }
+    });
+    return data;
+  }
+
+  stripRichLinksByPrefix(rec, prefix) {
+    let changed = false;
+    walkNodes(rec.data?.nodeData, (node) => {
+      if (!Array.isArray(node.rich)) return;
+      for (const r of node.rich) {
+        if (typeof r.l === 'string' && r.l.startsWith(prefix)) {
+          delete r.l;
+          changed = true;
+        }
+      }
+      if (changed && node.rich.length) {
+        node.rich = node.rich.map((r) => ({ ...r })).filter((r) => r.t);
+      }
+    });
+    return changed;
+  }
+
   delete(id) {
     const rec = this.maps.get(id);
     if (!rec) return false;
     fs.rmSync(path.join(this.dir, rec.fileName), { force: true });
     this.maps.delete(id);
-    // 清掉其他图里指向它的链接
+    // 清掉其他图里指向它的链接（含节点行内链接标记）
     for (const m of this.maps.values()) {
-      if (this.removeLinksByPrefix(m, `${id}:`)) {
+      const linksChanged = this.removeLinksByPrefix(m, `${id}:`);
+      const richChanged = this.stripRichLinksByPrefix(m, `mindlink://${id}:`);
+      if (linksChanged || richChanged) {
         m.updatedAt = new Date().toISOString();
         this.write(m);
       }

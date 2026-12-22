@@ -20,7 +20,7 @@ const MIME = {
   '.png': 'image/png',
   '.ico': 'image/x-icon',
 };
-const MAX_BODY = 50 * 1024 * 1024;
+const MAX_BODY = 200 * 1024 * 1024;
 
 function sendJson(res, status, data) {
   const body = JSON.stringify(data);
@@ -73,10 +73,34 @@ function serveFile(res, filePath, options = {}) {
   }
   if (!stat.isFile()) return sendText(res, 404, 'Not Found');
   const type = options.mime || MIME[path.extname(filePath).toLowerCase()] || 'application/octet-stream';
+  const cacheControl = options.cacheControl || 'no-cache';
+  // 视频拖进度需要 Range（206）；无 Range 时退化为整文件 200
+  if (options.range) {
+    const m = /^bytes=(\d*)-(\d*)$/.exec(String(options.range).trim());
+    if (m && (m[1] !== '' || m[2] !== '')) {
+      const start = m[1] === '' ? Math.max(0, stat.size - Number(m[2])) : Number(m[1]);
+      const end = m[1] === '' || m[2] === '' ? stat.size - 1 : Math.min(Number(m[2]), stat.size - 1);
+      if (Number.isFinite(start) && Number.isFinite(end) && start <= end && start < stat.size) {
+        res.writeHead(206, {
+          'Content-Type': type,
+          'Content-Length': end - start + 1,
+          'Content-Range': `bytes ${start}-${end}/${stat.size}`,
+          'Accept-Ranges': 'bytes',
+          'Cache-Control': cacheControl,
+        });
+        fs.createReadStream(filePath, { start, end }).pipe(res);
+        return;
+      }
+      res.writeHead(416, { 'Content-Range': `bytes */${stat.size}` });
+      res.end();
+      return;
+    }
+  }
   res.writeHead(200, {
     'Content-Type': type,
     'Content-Length': stat.size,
-    'Cache-Control': options.cacheControl || 'no-cache',
+    'Accept-Ranges': 'bytes',
+    'Cache-Control': cacheControl,
   });
   fs.createReadStream(filePath).pipe(res);
 }
@@ -118,7 +142,13 @@ export function createHttpServer(vault) {
         return serveFile(res, asset.path, {
           mime: asset.mime,
           cacheControl: 'public, max-age=31536000, immutable',
+          range: req.headers.range,
         });
+      }
+
+      if (method === 'GET' && pathname === '/api/asset-preview') {
+        const preview = await vault.previewAsset(url.searchParams.get('file') || '');
+        return sendJson(res, 200, preview);
       }
 
       // ---------- API ----------

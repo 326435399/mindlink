@@ -165,7 +165,149 @@ test('资源保存：哈希去重 + GIF 原样保留 + 尺寸返回', () => {
   const stored = vault.assetPath(a.url.split('/').pop());
   assert.ok(stored);
   assert.deepEqual(fs.readFileSync(stored.path), gif);
-  assert.throws(() => vault.saveAsset(Buffer.from('x'), { mime: 'text/plain', filename: 'a.txt' }), /不支持/);
+  assert.throws(() => vault.saveAsset(Buffer.from('x'), { mime: 'application/zip', filename: 'a.zip' }), /不支持/);
+});
+
+function fakeDocx(text) {
+  return Buffer.from(
+    zipSync({
+      '[Content_Types].xml': strToU8(
+        '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>' +
+          '<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types">' +
+          '<Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/>' +
+          '<Default Extension="xml" ContentType="application/xml"/>' +
+          '<Override PartName="/word/document.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.document.main+xml"/>' +
+          '</Types>'
+      ),
+      '_rels/.rels': strToU8(
+        '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>' +
+          '<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">' +
+          '<Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument" Target="word/document.xml"/>' +
+          '</Relationships>'
+      ),
+      'word/document.xml': strToU8(
+        '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>' +
+          '<w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"><w:body>' +
+          `<w:p><w:r><w:t>${text}</w:t></w:r></w:p>` +
+          '</w:body></w:document>'
+      ),
+    })
+  );
+}
+
+test('节点 rich 与 media 字段：保存、重载、裁剪无效字段', () => {
+  const { dir, vault } = tempVault();
+  const a = vault.create('富文本图');
+  const map = vault.get(a.id);
+  const rootId = map.data.nodeData.id;
+  map.data.nodeData.children = [
+    {
+      id: 'n1',
+      topic: '抓住动作的精髓',
+      rich: [
+        { t: '抓住', b: true },
+        { t: '动作', c: '#d93025', evil: 'x' },
+        { t: '的精髓' },
+      ],
+      media: [
+        { kind: 'video', url: '/assets/abc.mp4', name: 'demo.mp4', size: 10 },
+        { kind: 'url', provider: 'bilibili', url: 'https://www.bilibili.com/video/BV1xx411c7mD', title: '参考' },
+        { kind: 'markdown', url: '/assets/def.md', name: '笔记.md' },
+        { url: '' },
+        null,
+      ],
+    },
+    { id: 'n2', topic: '空格式' },
+  ];
+  const saved = vault.save(a.id, { data: map.data, links: {} });
+  assert.ok(saved);
+  const reloaded = new Vault(dir).get(a.id);
+  const [n1, n2] = reloaded.data.nodeData.children;
+  assert.deepEqual(n1.rich, [
+    { t: '抓住', b: true },
+    { t: '动作', c: '#d93025' },
+    { t: '的精髓' },
+  ]);
+  assert.equal(n1.media.length, 3);
+  assert.equal(n1.media[1].provider, 'bilibili');
+  // 文本与 rich 不一致时 rich 会被保留到前端再合并；空 media 不落盘
+  assert.equal(n2.rich, undefined);
+  assert.equal(n2.media, undefined);
+  assert.ok(rootId);
+});
+
+test('rich 行内链接：目标删除后自动清理链接标记，保留文字', () => {
+  const { vault } = tempVault();
+  const target = vault.create('目标图');
+  const tMap = vault.get(target.id);
+  tMap.data.nodeData.children = [{ id: 't1', topic: '目标节点' }];
+  vault.save(target.id, { data: tMap.data, links: {} });
+
+  const src = vault.create('来源图');
+  const sMap = vault.get(src.id);
+  sMap.data.nodeData.children = [
+    {
+      id: 's1',
+      topic: '先看目标节点再说',
+      rich: [
+        { t: '先看' },
+        { t: '目标节点', l: `mindlink://${target.id}:t1` },
+        { t: '再说' },
+      ],
+    },
+  ];
+  // 行内链接同时登记到 links，反向链接才能被统计到
+  const saved = vault.save(src.id, {
+    data: sMap.data,
+    links: { s1: [{ to: `${target.id}:t1` }] },
+  });
+  assert.equal(saved.links.s1.length, 1);
+  assert.equal(vault.backlinks(target.id, 't1').length, 1);
+  assert.equal(saved.data.nodeData.children[0].rich[1].l, `mindlink://${target.id}:t1`);
+
+  // 删除目标整张图 → 来源图的行内链接标记与 links 一起被清理
+  vault.delete(target.id);
+  const after = vault.get(src.id);
+  assert.equal(after.links.s1, undefined);
+  assert.equal(after.data.nodeData.children[0].rich[1].l, undefined);
+  assert.equal(after.data.nodeData.children[0].rich.map((r) => r.t).join(''), '先看目标节点再说');
+});
+
+test('文档附件：md / txt / docx 预览转换，pdf 原样返回，doc 给出提示', async () => {
+  const { vault } = tempVault();
+  const md = vault.saveAsset(Buffer.from('# 标题\n\n- **要点**：抓帧\n'), { mime: 'text/markdown', filename: '笔记.md' });
+  assert.equal(md.kind, 'document');
+  assert.equal(md.docKind, 'markdown');
+  const mdPreview = await vault.previewAsset(md.fileName);
+  assert.equal(mdPreview.kind, 'html');
+  assert.match(mdPreview.html, /<h1[^>]*>标题<\/h1>/);
+  assert.match(mdPreview.html, /<strong>要点<\/strong>/);
+
+  const txt = vault.saveAsset(Buffer.from('纯文本 内容'), { mime: 'text/plain', filename: '记录.txt' });
+  assert.equal(txt.docKind, 'text');
+  const txtPreview = await vault.previewAsset(txt.fileName);
+  assert.equal(txtPreview.kind, 'text');
+  assert.equal(txtPreview.text, '纯文本 内容');
+
+  const docx = vault.saveAsset(fakeDocx('来自 Word 的段落'), { mime: '', filename: '方案.docx' });
+  assert.equal(docx.docKind, 'docx');
+  const docxPreview = await vault.previewAsset(docx.fileName);
+  assert.equal(docxPreview.kind, 'html');
+  assert.match(docxPreview.html, /来自 Word 的段落/);
+
+  const pdf = vault.saveAsset(Buffer.from('%PDF-1.4 fake'), { mime: 'application/pdf', filename: '图纸.pdf' });
+  assert.equal(pdf.docKind, 'pdf');
+  const pdfPreview = await vault.previewAsset(pdf.fileName);
+  assert.equal(pdfPreview.kind, 'pdf');
+  assert.equal(pdfPreview.url, pdf.url);
+
+  const doc = vault.saveAsset(Buffer.from('old doc bytes'), { mime: '', filename: '旧版.doc' });
+  await assert.rejects(() => vault.previewAsset(doc.fileName), /另存为 \.docx/);
+
+  const video = vault.saveAsset(Buffer.from('fake video bytes'), { mime: 'video/mp4', filename: '演示.mp4' });
+  assert.equal(video.kind, 'video');
+  assert.equal(video.width, undefined);
+  await assert.rejects(() => vault.previewAsset('../../package.json'), /资源不存在/);
 });
 
 test('导入带图片与 GIF 的 xmind：资源落到 assets，节点 image 带尺寸', () => {
