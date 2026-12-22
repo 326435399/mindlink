@@ -372,6 +372,17 @@ body.side-collapsed .sidebar-resizer { display: none; }
   align-items: initial; justify-content: initial;
 }
 .lightbox.actual .lb-stage img { max-width: none; max-height: none; width: auto; height: auto; margin: 0 auto; }
+.lb-open {
+  flex: none; height: 26px; padding: 0 10px; border-radius: 7px; cursor: pointer;
+  background: rgba(255, 255, 255, .14); border: 1px solid rgba(255, 255, 255, .38); color: #fff; font-size: 11px;
+}
+.lb-open:hover { background: rgba(255, 255, 255, .28); }
+.modal-head-tools { display: flex; align-items: center; gap: 8px; flex: none; }
+.mm-open {
+  flex: none; height: 26px; padding: 0 10px; border-radius: 7px; cursor: pointer; white-space: nowrap;
+  background: var(--panel-2); border: 1px solid var(--border); color: var(--text); font-size: 11px;
+}
+.mm-open:hover { border-color: var(--accent); color: var(--accent); background: var(--accent-soft); }
 .lb-bar {
   margin-top: 10px; color: rgba(255, 255, 255, .86); font-size: 12px; display: flex; gap: 16px;
   align-items: center; max-width: 92vw; flex-wrap: wrap; justify-content: center;

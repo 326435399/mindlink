@@ -10,7 +10,7 @@
 <body>
   <div id="app">
     <header id="topbar">
-      <div class="brand" id="brand">MindLink</div>
+      <div class="brand" id="brand" title="操作约定：单击 = 内置打开 / 跳转；Shift+单击 = 用系统默认程序 / 新窗口打开；右键 = 更多菜单；中键拖动 = 平移画布；F = 聚焦选中节点">MindLink</div>
       <div class="nav">
         <button id="btnBack" class="icon-btn" title="后退 / 撤销上一步跳转（Ctrl+Z）" disabled>←</button>
         <button id="btnForward" class="icon-btn" title="前进 / 重做跳转（Ctrl+Y）" disabled>→</button>
@@ -68,7 +68,7 @@
           <span>节点</span>
           <span class="side-head-tools"><button id="btnInspToggle" class="icon-btn small" title="收起节点面板（腾出更多编辑空间）">»</button></span>
         </div>
-        <div id="inspectorEmpty" class="hint">选中一个节点，查看它的备注、跳转链接和反向引用。</div>
+        <div id="inspectorEmpty" class="hint">选中一个节点，查看它的备注、跳转链接和反向引用。<br><br>统一约定：<b>单击</b> = 内置查看 / 跳转 · <b>Shift+单击</b> = 用系统默认程序 / 新窗口打开 · <b>右键</b> = 更多菜单</div>
         <div id="inspectorBody" class="hidden">
           <div class="field">
             <div class="label">主题</div>
@@ -82,7 +82,7 @@
               <button id="btnRemoveImage" class="btn small hidden" type="button">移除图片</button>
             </div>
             <input id="imageFileInput" type="file" accept="image/png,image/jpeg,image/gif,image/webp,image/svg+xml,image/bmp" hidden>
-            <div class="hint-inline">支持 PNG / JPG / GIF 动图；点击图片可放大；也可 Ctrl+V 粘贴或把图片拖到节点上</div>
+            <div class="hint-inline">支持 PNG / JPG / GIF 动图；<b>单击图片</b>：内置放大 · <b>Shift+单击</b>：用系统默认程序打开 · 右键：查看大图 / 外部打开 / 复制；也可 Ctrl+V 粘贴或把图片拖到节点上</div>
           </div>
           <div class="field">
             <div class="label">视频与文档</div>
@@ -94,7 +94,7 @@
             <button id="btnAddUrl" class="btn small wide" type="button">＋ 外部视频链接（B站 / YouTube / 直链）</button>
             <input id="videoFileInput" type="file" accept="video/*,.mp4,.webm,.m4v,.mov,.mkv,.ts,.m2ts,.mts,.avi,.wmv,.flv,.ogv,.ogg,.3gp,.mpg,.mpeg" hidden>
             <input id="docFileInput" type="file" accept=".md,.markdown,.txt,.pdf,.docx,.doc" hidden>
-            <div class="hint-inline">文档支持 Markdown / TXT / PDF / Word(.docx)；视频支持 mp4 / webm / mkv / ts / avi / mov / flv / wmv 等常见格式（部分格式自动转成 mp4 播放），也可把文件拖到节点上</div>
+            <div class="hint-inline">文档支持 Markdown / TXT / PDF / Word(.docx)；视频支持 mp4 / webm / mkv / ts / avi / mov / flv / wmv 等常见格式（部分格式自动转成 mp4 播放），也可把文件拖到节点上。<br><b>单击</b>：内置阅读 / 播放 · <b>Shift+单击</b>：用系统默认程序打开 · <b>右键</b>：更多菜单</div>
           </div>
           <div class="field">
             <div class="label">备注 <span class="label-tip">（可被全局搜索）</span></div>
@@ -148,9 +148,18 @@
 
     <!-- 节点图片右键菜单（左键选中并拖拽缩放，右键查看大图 / 复制） -->
     <div id="imgMenu" class="img-menu hidden">
-      <button id="imView" class="im-item" type="button">🔍 查看大图</button>
+      <button id="imView" class="im-item" type="button">🔍 查看大图（内置）</button>
+      <button id="imExternal" class="im-item" type="button">↗ 用系统默认程序打开</button>
       <button id="imCopy" class="im-item" type="button">📋 复制图片</button>
-      <div class="im-tip">复制后可直接粘贴到微信 / 文档 / 设计软件</div>
+      <div class="im-tip">Shift+单击图片可直接用系统默认程序打开；复制后可直接粘贴到微信 / 文档 / 设计软件</div>
+    </div>
+
+    <!-- 右侧附件行右键菜单（内置查看 / 外部打开 / 移除） -->
+    <div id="mediaRowMenu" class="img-menu hidden" role="menu">
+      <button id="mrOpen" class="im-item" type="button">👁 内置查看 / 播放（单击）</button>
+      <button id="mrExternal" class="im-item" type="button">↗ 用系统默认程序打开（Shift+单击）</button>
+      <div class="im-sep"></div>
+      <button id="mrRemove" class="im-item" type="button">× 移除附件</button>
     </div>
 
     <!-- 图片放大灯箱 -->
@@ -159,7 +168,8 @@
       <div id="lbStage" class="lb-stage"><img id="lbImg" alt="图片预览"></div>
       <div class="lb-bar">
         <span id="lbCaption"></span>
-        <span class="lb-hint">点击图片切换「适应窗口 / 原始大小」· Esc 关闭</span>
+        <button id="lbOpen" class="lb-open" type="button" title="用系统默认程序打开这张图片（等同 Shift+单击图片）">↗ 用系统默认程序打开</button>
+        <span class="lb-hint">点击图片切换「适应窗口 / 原始大小」· Shift+单击用系统默认程序打开 · Esc 关闭</span>
       </div>
     </div>
 
@@ -168,7 +178,10 @@
       <div class="modal-box wide">
         <div class="modal-head">
           <span id="mediaModalTitle">预览</span>
-          <button id="mediaModalClose" class="icon-btn" title="关闭">×</button>
+          <span class="modal-head-tools">
+            <button id="mediaModalExternal" class="mm-open hidden" type="button" title="用系统默认程序打开原文件（等同 Shift+单击）">↗ 用系统默认程序打开</button>
+            <button id="mediaModalClose" class="icon-btn" title="关闭">×</button>
+          </span>
         </div>
         <div id="mediaModalBody" class="media-modal-body"></div>
       </div>
@@ -182,7 +195,7 @@
           <button id="urlModalClose" class="icon-btn" title="关闭">×</button>
         </div>
         <input id="urlInput" type="url" placeholder="粘贴视频链接：B站 / YouTube / mp4、webm 直链…" autocomplete="off">
-        <div class="hint-inline">支持 B 站视频页、YouTube 链接和 mp4 / webm 直链；会在节点里生成一张可点击播放的卡片。B 站短链 b23.tv 请先打开取完整链接。</div>
+        <div class="hint-inline">支持 B 站视频页、YouTube 链接和 mp4 / webm 直链；会在节点里生成一张可点击播放的卡片（单击 = 内置播放器播放，Shift+单击 = 浏览器打开视频网页）。B 站短链 b23.tv 请先打开取完整链接。</div>
         <div class="url-actions">
           <button id="urlCancel" class="btn" type="button">取消</button>
           <button id="urlConfirm" class="btn primary" type="button">添加</button>
