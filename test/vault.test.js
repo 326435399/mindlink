@@ -454,21 +454,52 @@ test('网络图建链接 linkNodes：跨图 / 同图 / 去重 / 防自链 / 校�
   assert.deepEqual(r1.from, { mapId: a.id, nodeId: 'a1' });
   assert.deepEqual(r1.to, { mapId: b.id, nodeId: 'b1' });
   assert.deepEqual(vault.get(a.id).links.a1, [{ to: `${b.id}:b1` }]);
+  // 双向：目标节点的出链里同时出现源节点，两边都能直接跳
+  assert.deepEqual(vault.get(b.id).links.b1, [{ to: `${a.id}:a1` }]);
   assert.equal(vault.backlinks(b.id, 'b1').length, 1);
   assert.equal(vault.backlinks(b.id, 'b1')[0].nodeId, 'a1');
-  assert.ok(vault.graph().links.some((e) => e.kind === 'link' && e.source === `${a.id}:a1` && e.target === `${b.id}:b1`));
+  assert.equal(vault.backlinks(a.id, 'a1').length, 1);
+  assert.equal(vault.backlinks(a.id, 'a1')[0].nodeId, 'b1');
+  assert.equal(r1.bidirectional, true);
+  assert.equal(r1.createdForward, true);
+  assert.equal(r1.createdReverse, true);
+  assert.deepEqual(r1.changedMaps.map((m) => m.id).sort(), [a.id, b.id].sort());
+  // 网络图里双向条目合并成一条边，并标记 bidirectional，不会重复算两条链接或两个箭头
+  const linkEdges = vault.graph().links.filter((e) => e.kind === 'link');
+  assert.equal(linkEdges.length, 1);
+  assert.equal(linkEdges[0].bidirectional, true);
+  assert.deepEqual([linkEdges[0].source, linkEdges[0].target], [`${a.id}:a1`, `${b.id}:b1`]);
 
   // 重复建立：不重复写入、不改动 updatedAt
+  const beforeDup = vault.get(a.id).updatedAt;
   const r2 = vault.linkNodes(a.id, 'a1', b.id, 'b1');
   assert.equal(r2.ok, true);
   assert.equal(r2.created, false);
+  assert.equal(r2.createdForward, false);
+  assert.equal(r2.createdReverse, false);
   assert.equal(vault.get(a.id).links.a1.length, 1);
+  assert.equal(vault.get(b.id).links.b1.length, 1);
+  assert.equal(vault.get(a.id).updatedAt, beforeDup);
   assert.ok(vault.get(a.id).resolvedLinks.a1[0].exists);
 
-  // 同图：a1 → a2（节点 ID 跨图可能重名，必须带图 ID 区分）
+  // 同图：a1 ↔ a2（节点 ID 跨图可能重名，必须带图 ID 区分）；两边出链同时写入
   const r3 = vault.linkNodes(a.id, 'a1', a.id, 'a2');
   assert.equal(r3.created, true);
+  assert.deepEqual(r3.changedMaps.map((m) => m.id), [a.id]);
   assert.deepEqual(vault.get(a.id).links.a1.map((l) => l.to), [`${b.id}:b1`, `${a.id}:a2`]);
+  assert.deepEqual(vault.get(a.id).links.a2, [{ to: `${a.id}:a1` }]);
+  assert.equal(vault.graph().links.filter((e) => e.kind === 'link').length, 2);
+
+  // 只有单向旧数据时再建立一次：只补反向条目，正向不重复写，created 为 true
+  const mb2 = vault.get(b.id);
+  vault.save(b.id, { data: mb2.data, links: {} }); // 模拟旧数据只有 a1 → b1，没有 b1 → a1
+  assert.equal(vault.get(b.id).links.b1, undefined);
+  const repair = vault.linkNodes(a.id, 'a1', b.id, 'b1');
+  assert.equal(repair.created, true);
+  assert.equal(repair.createdForward, false);
+  assert.equal(repair.createdReverse, true);
+  assert.deepEqual(vault.get(a.id).links.a1.map((l) => l.to), [`${b.id}:b1`, `${a.id}:a2`]);
+  assert.deepEqual(vault.get(b.id).links.b1, [{ to: `${a.id}:a1` }]);
 
   // 防自链
   const self = vault.linkNodes(a.id, 'a1', a.id, 'a1');
@@ -483,9 +514,56 @@ test('网络图建链接 linkNodes：跨图 / 同图 / 去重 / 防自链 / 校�
   assert.equal(vault.linkNodes(a.id, 'a1', 'nope', 'b1').status, 404);
   assert.equal(vault.linkNodes(a.id, 'a1', b.id, 'nope').status, 404);
 
-  // 重新加载：链接已落盘，指向目标图被删后自动清理
+  // 重新加载：双向链接都已落盘，指向目标图被删后自动清理
   const reloaded = new Vault(dir);
   assert.deepEqual(reloaded.get(a.id).links.a1, [{ to: `${b.id}:b1` }, { to: `${a.id}:a2` }]);
+  assert.deepEqual(reloaded.get(b.id).links.b1, [{ to: `${a.id}:a1` }]);
+  assert.deepEqual(reloaded.get(a.id).links.a2, [{ to: `${a.id}:a1` }]);
   reloaded.delete(b.id);
   assert.deepEqual(reloaded.get(a.id).links.a1, [{ to: `${a.id}:a2` }]);
+  assert.deepEqual(reloaded.get(a.id).links.a2, [{ to: `${a.id}:a1` }]);
+});
+
+test('移除双链 unlinkNodes：两边出链一起删，并清掉节点文字里的行内链接标记', () => {
+  const { vault } = tempVault();
+  const a = vault.create('图甲');
+  const b = vault.create('图乙');
+  const ma = vault.get(a.id);
+  ma.data.nodeData.children = [{ id: 'a1', topic: '甲一' }];
+  vault.save(a.id, { data: ma.data, links: {} });
+  const mb = vault.get(b.id);
+  mb.data.nodeData.children = [{ id: 'b1', topic: '乙一' }];
+  vault.save(b.id, { data: mb.data, links: {} });
+
+  vault.linkNodes(a.id, 'a1', b.id, 'b1');
+  // 给 a1 加一段行内链接文字，模拟从文字建立的链接
+  const cur = vault.get(a.id);
+  cur.data.nodeData.children[0].topic = '去乙一看看';
+  cur.data.nodeData.children[0].rich = [
+    { t: '去' },
+    { t: '乙一', l: `mindlink://${b.id}:b1` },
+    { t: '看看' },
+  ];
+  vault.save(a.id, { data: cur.data, links: cur.links });
+  assert.deepEqual(vault.get(a.id).links.a1, [{ to: `${b.id}:b1` }]);
+
+  const res = vault.unlinkNodes(a.id, 'a1', b.id, 'b1');
+  assert.equal(res.ok, true);
+  assert.equal(res.removed, true);
+  assert.deepEqual(res.changedMaps.map((m) => m.id).sort(), [a.id, b.id].sort());
+  assert.equal(vault.get(a.id).links.a1, undefined);
+  assert.equal(vault.get(b.id).links.b1, undefined);
+  // 文字保留，行内链接标记被清掉；没有其它格式时整个 rich 被删
+  const after = vault.get(a.id);
+  assert.equal(after.data.nodeData.children[0].topic, '去乙一看看');
+  assert.equal(after.data.nodeData.children[0].rich, undefined);
+  // 再移除一次：无变化不报错
+  const again = vault.unlinkNodes(a.id, 'a1', b.id, 'b1');
+  assert.equal(again.ok, true);
+  assert.equal(again.removed, false);
+
+  // 校验
+  assert.equal(vault.unlinkNodes('', 'a1', b.id, 'b1').status, 400);
+  assert.equal(vault.unlinkNodes('nope', 'a1', b.id, 'b1').status, 404);
+  assert.equal(vault.unlinkNodes(a.id, 'a1', a.id, 'a1').status, 400);
 });

@@ -244,16 +244,55 @@ test('HTTP API：POST /api/links 在两个节点间建立知识链接', async ()
     const got = await fetch(`${base}/api/maps/${a.id}`).then((r) => r.json());
     assert.deepEqual(got.links.s1, [{ to: `${b.id}:t1` }]);
     assert.equal(got.resolvedLinks.s1[0].label, '目标');
+    // 双向：目标节点所在记录也立刻有回指链接，且 resolvedLinks 能解析
+    const gotB = await fetch(`${base}/api/maps/${b.id}`).then((r) => r.json());
+    assert.deepEqual(gotB.links.t1, [{ to: `${a.id}:s1` }]);
+    assert.equal(gotB.resolvedLinks.t1[0].label, '起点');
+    assert.equal(created.changedMaps.length, 2);
     const backs = await fetch(`${base}/api/backlinks?mapId=${b.id}&nodeId=t1`).then((r) => r.json());
     assert.equal(backs.backlinks[0].nodeId, 's1');
+    const backsA = await fetch(`${base}/api/backlinks?mapId=${a.id}&nodeId=s1`).then((r) => r.json());
+    assert.equal(backsA.backlinks[0].nodeId, 't1');
     const graph = await fetch(`${base}/api/graph`).then((r) => r.json());
-    assert.equal(graph.links.some((e) => e.kind === 'link' && e.source === `${a.id}:s1` && e.target === `${b.id}:t1`), true);
+    const linkEdges = graph.links.filter((e) => e.kind === 'link');
+    assert.equal(linkEdges.length, 1);
+    assert.equal(linkEdges[0].bidirectional, true);
+    assert.deepEqual([linkEdges[0].source, linkEdges[0].target], [`${a.id}:s1`, `${b.id}:t1`]);
 
-    // 再建同一条：200 且不重复
+    // 再建同一条：200 且不重复（两边都仍只有一条）
     const dupRes = await post({ from: { mapId: a.id, nodeId: 's1' }, to: { mapId: b.id, nodeId: 't1' } });
     assert.equal(dupRes.status, 200);
     assert.equal((await dupRes.json()).created, false);
     assert.equal((await fetch(`${base}/api/maps/${a.id}`).then((r) => r.json())).links.s1.length, 1);
+    assert.equal((await fetch(`${base}/api/maps/${b.id}`).then((r) => r.json())).links.t1.length, 1);
+
+    // 移除双向链接：两边出链一起消失，graph 不再有这条知识边
+    const rm = await fetch(`${base}/api/links/remove`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ from: { mapId: b.id, nodeId: 't1' }, to: { mapId: a.id, nodeId: 's1' } }),
+    });
+    assert.equal(rm.status, 200);
+    const rmBody = await rm.json();
+    assert.equal(rmBody.removed, true);
+    assert.equal((await fetch(`${base}/api/maps/${a.id}`).then((r) => r.json())).links.s1, undefined);
+    assert.equal((await fetch(`${base}/api/maps/${b.id}`).then((r) => r.json())).links.t1, undefined);
+    const graph2 = await fetch(`${base}/api/graph`).then((r) => r.json());
+    assert.equal(graph2.links.some((e) => e.kind === 'link'), false);
+    // 再移除一次：200 removed=false；缺参数 400
+    const rmAgain = await fetch(`${base}/api/links/remove`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ from: { mapId: b.id, nodeId: 't1' }, to: { mapId: a.id, nodeId: 's1' } }),
+    });
+    assert.equal(rmAgain.status, 200);
+    assert.equal((await rmAgain.json()).removed, false);
+    const rmBad = await fetch(`${base}/api/links/remove`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ from: { mapId: a.id } }),
+    });
+    assert.equal(rmBad.status, 400);
 
     // 自链 400；缺节点 404；缺参数 400
     assert.equal((await post({ from: { mapId: a.id, nodeId: 's1' }, to: { mapId: a.id, nodeId: 's1' } })).status, 400);

@@ -593,7 +593,7 @@ export class Vault {
     return this.get(id);
   }
 
-  /** 在网络图里直接建立一条知识链接：源节点 → 目标节点（只改唯一数据源里的 links） */
+  /** 双向知识链接：source ↔ target 两边都写入出链（同图写同一记录，跨图分别写两份记录） */
   linkNodes(fromMapId, fromNodeId, toMapId, toNodeId) {
     const fail = (status, error) => ({ ok: false, status, error });
     const src = String(fromMapId || '');
@@ -608,25 +608,141 @@ export class Vault {
     if (!findNode(from.data?.nodeData, sNode)) return fail(404, '源节点不存在');
     if (!findNode(to.data?.nodeData, dNode)) return fail(404, '目标节点不存在');
     if (src === dst && sNode === dNode) return fail(400, '不能把节点链接到它自己');
-    const clean = this.pruneLinks(from.id, from.data, from.links || {});
-    const targetKey = `${dst}:${dNode}`;
-    const arr = Array.isArray(clean[sNode]) ? clean[sNode] : [];
-    const created = !arr.some((l) => l && l.to === targetKey);
-    if (created) {
-      arr.push({ to: targetKey });
-      clean[sNode] = arr;
+    const sourceKey = `${from.id}:${sNode}`;
+    const targetKey = `${to.id}:${dNode}`;
+
+    const addDir = (rec, nodeId, key) => {
+      const clean = this.pruneLinks(rec.id, rec.data, rec.links || {});
+      const arr = Array.isArray(clean[nodeId]) ? clean[nodeId] : [];
+      const added = !arr.some((l) => l && l.to === key);
+      if (added) {
+        arr.push({ to: key });
+        clean[nodeId] = arr;
+        rec.links = clean;
+        return true;
+      }
+      rec.links = clean;
+      return false;
+    };
+
+    const now = new Date().toISOString();
+    let forwardCreated = false;
+    let reverseCreated = false;
+    const changed = new Set();
+    if (from.id === to.id) {
+      // 同图：两条方向都在同一份 links 上，一起改完再写一次盘
+      const clean = this.pruneLinks(from.id, from.data, from.links || {});
+      const arrF = Array.isArray(clean[sNode]) ? clean[sNode] : [];
+      const arrT = Array.isArray(clean[dNode]) ? clean[dNode] : [];
+      forwardCreated = !arrF.some((l) => l && l.to === targetKey);
+      reverseCreated = !arrT.some((l) => l && l.to === sourceKey);
+      if (forwardCreated) { arrF.push({ to: targetKey }); clean[sNode] = arrF; }
+      if (reverseCreated) { arrT.push({ to: sourceKey }); clean[dNode] = arrT; }
       from.links = clean;
-      from.updatedAt = new Date().toISOString();
-      this.write(from);
+      if (forwardCreated || reverseCreated) {
+        from.updatedAt = now;
+        this.write(from);
+        changed.add(from);
+      }
+    } else {
+      forwardCreated = addDir(from, sNode, targetKey);
+      reverseCreated = addDir(to, dNode, sourceKey);
+      if (forwardCreated) { from.updatedAt = now; this.write(from); changed.add(from); }
+      if (reverseCreated) { to.updatedAt = now; this.write(to); changed.add(to); }
     }
     return {
       ok: true,
-      created,
+      created: forwardCreated || reverseCreated,
+      createdForward: forwardCreated,
+      createdReverse: reverseCreated,
+      bidirectional: true,
       mapId: from.id,
       from: { mapId: from.id, nodeId: sNode },
       to: { mapId: to.id, nodeId: dNode },
       updatedAt: from.updatedAt,
       nodeCount: countNodes(from.data?.nodeData),
+      changedMaps: [...changed].map((rec) => ({
+        id: rec.id,
+        updatedAt: rec.updatedAt,
+        nodeCount: countNodes(rec.data?.nodeData),
+      })),
+    };
+  }
+
+  /** 移除一条知识链接（含它的双向条目，以及节点文字里对应的行内链接标记） */
+  unlinkNodes(fromMapId, fromNodeId, toMapId, toNodeId) {
+    const fail = (status, error) => ({ ok: false, status, error });
+    const src = String(fromMapId || '');
+    const sNode = String(fromNodeId || '');
+    const dst = String(toMapId || '');
+    const dNode = String(toNodeId || '');
+    if (!src || !sNode || !dst || !dNode) return fail(400, '缺少源节点或目标节点');
+    const from = this.maps.get(src);
+    const to = this.maps.get(dst);
+    if (!from) return fail(404, '源 Neuron 不存在');
+    if (!to) return fail(404, '目标 Neuron 不存在');
+    const fromNode = findNode(from.data?.nodeData, sNode);
+    const toNode = findNode(to.data?.nodeData, dNode);
+    if (!fromNode) return fail(404, '源节点不存在');
+    if (!toNode) return fail(404, '目标节点不存在');
+    if (src === dst && sNode === dNode) return fail(400, '不能把节点链接到它自己');
+
+    const sourceKey = `${from.id}:${sNode}`;
+    const targetKey = `${to.id}:${dNode}`;
+    const stripRich = (node, href) => {
+      if (!Array.isArray(node.rich)) return false;
+      let hit = false;
+      for (const r of node.rich) {
+        if (r && typeof r === 'object' && r.l === href) {
+          delete r.l;
+          hit = true;
+        }
+      }
+      if (hit && !node.rich.some((r) => r && (r.b || r.c || r.l))) delete node.rich;
+      return hit;
+    };
+    const dropDir = (rec, nodeId, key) => {
+      const arr = rec.links?.[nodeId];
+      if (!Array.isArray(arr)) return false;
+      const kept = arr.filter((l) => l?.to !== key);
+      if (kept.length === arr.length) return false;
+      if (kept.length) rec.links[nodeId] = kept;
+      else delete rec.links[nodeId];
+      return true;
+    };
+
+    const now = new Date().toISOString();
+    const changed = new Set();
+    let removed = false;
+    if (from.id === to.id) {
+      let hit = false;
+      if (dropDir(from, sNode, targetKey)) hit = true;
+      if (dropDir(from, dNode, sourceKey)) hit = true;
+      if (stripRich(fromNode, `mindlink://${targetKey}`)) hit = true;
+      if (stripRich(toNode, `mindlink://${sourceKey}`)) hit = true;
+      removed = hit;
+      if (hit) { from.updatedAt = now; this.write(from); changed.add(from); }
+    } else {
+      let hitFrom = false;
+      if (dropDir(from, sNode, targetKey)) hitFrom = true;
+      if (stripRich(fromNode, `mindlink://${targetKey}`)) hitFrom = true;
+      if (hitFrom) { from.updatedAt = now; this.write(from); changed.add(from); }
+      let hitTo = false;
+      if (dropDir(to, dNode, sourceKey)) hitTo = true;
+      if (stripRich(toNode, `mindlink://${sourceKey}`)) hitTo = true;
+      if (hitTo) { to.updatedAt = now; this.write(to); changed.add(to); }
+      removed = hitFrom || hitTo;
+    }
+    return {
+      ok: true,
+      removed,
+      from: { mapId: from.id, nodeId: sNode },
+      to: { mapId: to.id, nodeId: dNode },
+      changedMaps: [...changed].map((rec) => ({
+        id: rec.id,
+        updatedAt: rec.updatedAt,
+        nodeCount: countNodes(rec.data?.nodeData),
+      })),
     };
   }
 
@@ -791,9 +907,22 @@ export class Vault {
     const edges = [];
     const nodeByKey = new Map();
     const edgeSeen = new Set();
+    const linkByPair = new Map(); // 知识链接无向配对：双向条目合并为一条边并标记 bidirectional
     const addEdge = (source, target, kind) => {
       if (!source || !target || source === target) return;
       if (!nodeByKey.has(source) || !nodeByKey.has(target)) return;
+      if (kind === 'link') {
+        const pair = source < target ? `${source}\u0000${target}` : `${target}\u0000${source}`;
+        const existing = linkByPair.get(pair);
+        if (existing) {
+          if (!(existing.source === source && existing.target === target)) existing.bidirectional = true;
+          return;
+        }
+        const edge = { source, target, kind, bidirectional: false };
+        linkByPair.set(pair, edge);
+        edges.push(edge);
+        return;
+      }
       const key = `${kind}|${source}|${target}`;
       if (edgeSeen.has(key)) return;
       edgeSeen.add(key);

@@ -241,15 +241,32 @@ export function createHttpServer(vault) {
         return sendJson(res, 200, { backlinks: vault.backlinks(mapId, nodeId) });
       }
 
-      // 网络图里选中两个节点直接建知识链接：源节点 → 目标节点
+      // 建立双向知识链接：源节点 ↔ 目标节点（两边都写入出链；跨图时两份记录一起更新）
       if (method === 'POST' && pathname === '/api/links') {
         const body = await readJson(req);
         const result = vault.linkNodes(body?.from?.mapId, body?.from?.nodeId, body?.to?.mapId, body?.to?.nodeId);
         if (!result.ok) return sendJson(res, result.status || 400, { error: result.error });
         if (result.created) {
-          broadcast({ type: 'map-saved', id: result.mapId, updatedAt: result.updatedAt, nodeCount: result.nodeCount }, clientOf(req));
+          const source = clientOf(req);
+          for (const m of result.changedMaps || []) {
+            broadcast({ type: 'map-saved', id: m.id, updatedAt: m.updatedAt, nodeCount: m.nodeCount }, source);
+          }
         }
         return sendJson(res, result.created ? 201 : 200, result);
+      }
+
+      // 移除知识链接（同时移除对方的双向条目与两边行内链接标记）
+      if (method === 'POST' && pathname === '/api/links/remove') {
+        const body = await readJson(req);
+        const result = vault.unlinkNodes(body?.from?.mapId, body?.from?.nodeId, body?.to?.mapId, body?.to?.nodeId);
+        if (!result.ok) return sendJson(res, result.status || 400, { error: result.error });
+        if (result.removed) {
+          const source = clientOf(req);
+          for (const m of result.changedMaps || []) {
+            broadcast({ type: 'map-saved', id: m.id, updatedAt: m.updatedAt, nodeCount: m.nodeCount }, source);
+          }
+        }
+        return sendJson(res, 200, result);
       }
 
       if (method === 'POST' && pathname === '/api/assets') {
