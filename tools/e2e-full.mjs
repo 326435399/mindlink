@@ -3,7 +3,9 @@
 // - 只读实例：直接打开真实 vault（792 张真实脑图 / 487 个文件夹 / 23 万+ 节点），验证读取、搜索、网络图、附件；
 // - 写入实例：克隆真实库中的代表脑图（含真实图片附件）+ 测试夹具，验证全部写操作与浏览器交互；
 // - 不修改真实 vault；在隔离的临时库里测试新建/编辑/删除/导入/导出/粘贴等。
-// 运行：node tools/e2e-full.mjs [--out docs/功能测试报告.md]
+// 运行：node tools/e2e-full.mjs [--out <Markdown 报告路径，默认 kb/e2e-full-report.md>]
+// - 默认写到 kb/（不进 git），避免每次跑验收都把已跟踪的 docs/功能测试报告.md 改脏；
+// - 需要更新 docs/功能测试报告.md 时显式传 --out docs/功能测试报告.md
 import { spawn, spawnSync } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
@@ -13,6 +15,10 @@ import puppeteer from 'puppeteer-core';
 import { zipSync, strToU8 } from 'fflate';
 
 const ROOT = process.cwd();
+// --out <path>：Markdown 报告输出路径（相对仓库根）；不传则写 kb/e2e-full-report.md
+const outIdx = process.argv.indexOf('--out');
+const outArg = outIdx >= 0 && process.argv[outIdx + 1] && !process.argv[outIdx + 1].startsWith('--') ? process.argv[outIdx + 1] : '';
+const REPORT_OUT = path.resolve(ROOT, outArg || path.join('kb', 'e2e-full-report.md'));
 const REAL_VAULT = path.join(ROOT, 'vault');
 const FIX = path.join(ROOT, 'kb', 'fixtures');
 const PIC = path.join(FIX, 'pic.png');
@@ -3238,8 +3244,10 @@ async function main() {
     for (const it of g.items) lines.push(`| ${it.id} | ${it.name.replace(/\|/g, '\\|')} | ${it.ok ? '✅ 通过' : '❌ 失败'} | ${String(it.detail || '').replace(/\|/g, '\\|').replace(/\n/g, ' ')} |`);
     lines.push('');
   }
-  fs.writeFileSync(path.join(ROOT, 'docs', '功能测试报告.md'), lines.join('\n'), 'utf8');
+  fs.mkdirSync(path.dirname(REPORT_OUT), { recursive: true });
+  fs.writeFileSync(REPORT_OUT, lines.join('\n'), 'utf8');
   console.log(`\n========== ${passed}/${total} 通过 ==========`);
+  console.log(`报告：${path.relative(ROOT, REPORT_OUT)}`);
   if (passed !== total) process.exitCode = 1;
 }
 
