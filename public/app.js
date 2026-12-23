@@ -305,11 +305,6 @@ function activateMaterial(item, e) {
   return openMaterialInDoc(norm);
 }
 
-// 兼容旧调用名（内部都走注册表策略）
-function openMediaByClick(item, e) {
-  return activateMaterial(item, e);
-}
-
 // ---------------- 复制文本 / 资源文件路径 / 打开文件所在位置 ----------------
 async function copyText(text) {
   const value = String(text ?? '');
@@ -2193,11 +2188,6 @@ function truncateText(text, max = 24) {
   return t.length > max ? t.slice(0, max - 1) + '…' : t;
 }
 
-function docSpecForItem(item, extra = {}) {
-  const spec = materialDocSpec(item, extra);
-  return spec;
-}
-
 function docPanelKey(spec) {
   return materialPanelKey(spec);
 }
@@ -2602,10 +2592,6 @@ function openMediaItem(item) {
   return openMaterialInDoc(item);
 }
 
-function openDocumentItem(item) {
-  return openMaterialInDoc(item);
-}
-
 function playerUrlForItem(item, startAt = 0) {
   const p = new URLSearchParams();
   p.set('title', item.name || item.title || '视频播放');
@@ -2651,13 +2637,6 @@ function openLightbox(src, { caption } = {}) {
   state.lightboxSrc = src;
   const panel = openDocPanel({ docKind: 'image', title: caption || '图片', src, caption: caption || '' });
   return panel;
-}
-
-function closeLightbox() {
-  const id = state.lastDocPanelId;
-  const p = id ? dock?.getPanel(id) : null;
-  if (p && p.kind === 'doc' && p.params?.docKind === 'image') dock.close(id);
-  state.lightboxSrc = '';
 }
 
 // ---------------- 图片 / GIF：单击在脑图原位放大（不离开画布、不打断阅读）；Shift+单击才进资料窗口 ----------------
@@ -5858,10 +5837,6 @@ function applyLayoutTemplate(id) {
   syncDockedGraphs(state.currentMapId);
   toast(toastText);
   return true;
-}
-
-function applyQuickSplit(kind) {
-  applyLayoutTemplate(kind === 'ref' ? 'ref-right' : 'graph-right');
 }
 
 async function saveDockLayoutPrompt() {
