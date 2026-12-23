@@ -4480,7 +4480,7 @@ function setupHostBridge() {
 }
 
 // ============================================================
-// 顶栏「File ▾」下拉菜单：文件相关（新建 / 打开 / 导入 XMind / 保存 / 另存为 .lcyx）
+// 顶栏「文件 ▾」下拉菜单：文件相关（新建 / 打开 / 导入 XMind / 保存 / 另存为 .lcyx）
 // 以后新增文件操作只要往 fileMenuItems() 里加一项，菜单自动出现
 // ============================================================
 let fileMenuEl = null;
@@ -4525,7 +4525,7 @@ function openFileMenu() {
   closeDockMenu();
   closeFileMenu();
   const menu = make('div', 'dock-menu file-menu');
-  menu.appendChild(make('div', 'dm-label', '文件（File）'));
+  menu.appendChild(make('div', 'dm-label', '文件'));
   for (const item of fileMenuItems()) {
     if (item.sep) { menu.appendChild(make('div', 'dm-sep')); continue; }
     const row = make('button', 'fm-row');
@@ -4738,7 +4738,7 @@ async function openGuideDemoMap() {
         { id: 'g4d', topic: '拖标签可分屏 / 合并；拖出变浮动窗；拖出窗口变独立窗口' },
       ] },
       { id: 'g5', topic: '5️⃣ 文件与保存', expanded: true, children: [
-        { id: 'g5a', topic: '顶栏「File ▾」：新建 / 打开 .lcyx / 导入 XMind / 保存 / 另存为 .lcyx' },
+        { id: 'g5a', topic: '顶栏「文件 ▾」：新建 / 打开 .lcyx / 导入 XMind / 保存 / 另存为 .lcyx' },
         { id: 'g5b', topic: '顶栏「保存」按钮随时手动保存（Ctrl+S）；平时改完约 0.5 秒自动保存' },
       ] },
       { id: 'g6', topic: '6️⃣ 帮助与更多', expanded: false, children: [

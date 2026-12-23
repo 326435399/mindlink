@@ -247,7 +247,7 @@ body.embed #topbar { border-bottom-color: var(--border); }
 .dock-menu .wm-dock:hover { background: var(--accent-soft); border-color: var(--accent-border); }
 
 
-/* 顶栏统一「File ▾」菜单（文件相关：新建 / 打开 / 导入 XMind / 保存 / 另存为 .lcyx） */
+/* 顶栏统一「文件 ▾」菜单（文件相关：新建 / 打开 / 导入 XMind / 保存 / 另存为 .lcyx） */
 .dock-menu.file-menu { width: 356px; padding: 4px; }
 .dock-menu .fm-row {
   width: 100%; display: flex; align-items: center; gap: 8px; padding: 6px 8px; margin: 1px 0;
