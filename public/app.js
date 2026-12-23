@@ -1802,12 +1802,20 @@ async function doSaveNow(mapId) {
     };
     state.maps = state.maps.map((m) => (m.id === saved.id ? summary : m));
     renderMapList();
-    const t = new Date();
-    const hh = String(t.getHours()).padStart(2, '0');
-    const mm = String(t.getMinutes()).padStart(2, '0');
-    const ss = String(t.getSeconds()).padStart(2, '0');
-    setSaveStatus(`已保存 ${hh}:${mm}:${ss}`);
-    if (recovered) toast('已自动重新保存成功（之前保存失败的内容已落盘）', 2800);
+    // 本次 PUT 落盘的是发请求那一刻的内容：若保存期间用户又改了（dirty 被 scheduleSave 重新置回 true），
+    // 这条「已保存」确认就比本地内容旧了——不能显示「已保存」/ 不能弹「已重新保存成功」，保持「未保存…」等下一轮保存确认
+    // （旧确认不得给新改动背书；否则用户看着「已保存 14:32」关窗，而 14:32 之后那次改动其实还没写盘）
+    const editedDuringSave = state.currentMapId === mapId && state.dirty;
+    if (editedDuringSave) {
+      setSaveStatus('未保存…');
+    } else {
+      const t = new Date();
+      const hh = String(t.getHours()).padStart(2, '0');
+      const mm = String(t.getMinutes()).padStart(2, '0');
+      const ss = String(t.getSeconds()).padStart(2, '0');
+      setSaveStatus(`已保存 ${hh}:${mm}:${ss}`);
+      if (recovered) toast('已自动重新保存成功（之前保存失败的内容已落盘）', 2800);
+    }
     if (state.pendingExternalMapId === state.currentMapId) setTimeout(() => { applyPendingExternal(); }, 30);
     // 同时用 BroadcastChannel 通知同浏览器的其它窗口（与 SSE 互为兜底，响应更快）
     try {
@@ -4905,7 +4913,9 @@ async function manualSave() {
   if (!state.dirty) { toast('已是最新保存（没有未保存的修改）', 1600); return true; }
   try {
     await saveNow();
-    toast('已保存');
+    // 保存期间用户又改动了：Ctrl+S 那一刻的内容确实已落盘，但更新的改动还没存完，不能只说「已保存」让人以为可以关窗
+    if (state.dirty) toast('已保存；保存期间的新改动会自动接着保存', 2600);
+    else toast('已保存');
     return true;
   } catch (err) {
     toast('保存失败：' + (err.message || err));
