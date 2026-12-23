@@ -258,7 +258,8 @@ test('HTTP API：POST /api/links 在两个节点间建立知识链接', async ()
     const linkEdges = graph.links.filter((e) => e.kind === 'link');
     assert.equal(linkEdges.length, 1);
     assert.equal(linkEdges[0].bidirectional, true);
-    assert.deepEqual([linkEdges[0].source, linkEdges[0].target], [`${a.id}:s1`, `${b.id}:t1`]);
+    // 边的 source / target 方向由两端随机地图 ID 归一化决定，这里只断言两端集合，避免随机 ID 抖动
+    assert.deepEqual([linkEdges[0].source, linkEdges[0].target].sort(), [`${a.id}:s1`, `${b.id}:t1`].sort());
 
     // 再建同一条：200 且不重复（两边都仍只有一条）
     const dupRes = await post({ from: { mapId: a.id, nodeId: 's1' }, to: { mapId: b.id, nodeId: 't1' } });

@@ -524,7 +524,8 @@ test('网络图建链接 linkNodes：跨图 / 同图 / 去重 / 防自链 / 校�
   const linkEdges = vault.graph().links.filter((e) => e.kind === 'link');
   assert.equal(linkEdges.length, 1);
   assert.equal(linkEdges[0].bidirectional, true);
-  assert.deepEqual([linkEdges[0].source, linkEdges[0].target], [`${a.id}:a1`, `${b.id}:b1`]);
+  // 边的 source / target 方向由两端随机地图 ID 归一化决定，这里只断言两端集合，避免随机 ID 抖动
+  assert.deepEqual([linkEdges[0].source, linkEdges[0].target].sort(), [`${a.id}:a1`, `${b.id}:b1`].sort());
 
   // 重复建立：不重复写入、不改动 updatedAt
   const beforeDup = vault.get(a.id).updatedAt;
