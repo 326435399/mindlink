@@ -1878,13 +1878,17 @@ export class Vault {
     let changed = false;
     walkNodes(rec.data?.nodeData, (node) => {
       if (!Array.isArray(node.rich)) return;
+      let nodeChanged = false;
       for (const r of node.rich) {
         if (typeof r.l === 'string' && r.l.startsWith(prefix)) {
           delete r.l;
-          changed = true;
+          nodeChanged = true;
         }
       }
-      if (changed && node.rich.length) {
+      if (!nodeChanged) return;
+      changed = true;
+      // 只重建真正被改动的节点（旧实现在闭包共享 changed，命中后其余节点也会被无谓地 map + filter 克隆一遍）
+      if (node.rich.length) {
         node.rich = node.rich.map((r) => ({ ...r })).filter((r) => r.t);
       }
     });

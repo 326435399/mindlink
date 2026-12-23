@@ -819,3 +819,31 @@ test('附件类型向前兼容：未知但合法的 kind 原样保留，非法 k
   const reloaded = new Vault(vault.dir).get(meta.id);
   assert.deepEqual(reloaded.data.nodeData.children[0].media.map((m) => m.kind), ['audio', 'hologram-3d', 'file', 'video']);
 });
+
+test('删除被引用脑图：stripRichLinksByPrefix 只重建真正被改动的节点行内富文本（无关节点保持原对象）', () => {
+  const { vault } = tempVault();
+  const target = vault.create('被链接目标');
+  const src = vault.create('链接来源');
+  const srcMap = vault.get(src.id);
+  srcMap.data.nodeData.children = [
+    { id: 'c1', topic: '指向目标的链接', rich: [{ t: '指向', b: true }, { t: '目标', l: `mindlink://${target.id}:t1` }] },
+    { id: 'c2', topic: '无关节点', rich: [{ t: '无关' }] },
+  ];
+  srcMap.links = { c1: [{ to: `${target.id}:t1` }] };
+  vault.save(src.id, { data: srcMap.data, links: srcMap.links });
+
+  const before = vault.maps.get(src.id).data.nodeData.children;
+  const untouchedNode = before[1];
+  const untouchedRich = before[1].rich;
+
+  assert.ok(vault.delete(target.id));
+  const after = vault.maps.get(src.id).data.nodeData.children;
+  assert.deepEqual(after[0].rich, [{ t: '指向', b: true }, { t: '目标' }], '指向被删图的行内链接标记应移除');
+  assert.equal(after[1], untouchedNode, '未被改动的节点对象不应被替换');
+  assert.equal(after[1].rich, untouchedRich, '未被改动的节点不应重建 rich 数组');
+
+  // 落盘后重新加载结果一致（与旧实现对外表现相同，仅少做无谓克隆）
+  const reloaded = new Vault(vault.dir).get(src.id);
+  assert.deepEqual(reloaded.data.nodeData.children[0].rich, [{ t: '指向', b: true }, { t: '目标' }]);
+  assert.deepEqual(reloaded.data.nodeData.children[1].rich, [{ t: '无关' }]);
+});
