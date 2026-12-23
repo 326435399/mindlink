@@ -168,6 +168,37 @@ async function main() {
   const header = Buffer.alloc(15); header[0] = 0xff; header[1] = 0x15; header[2] = 0xfe;
   fs.writeFileSync(path.join(blobDir, '575'), Buffer.concat([header, v8.serialize(cacheObj)]));
 
+  // 新版 XMind 剪贴板缓存（LevelDB WriteBatch）：多行标题节点 + 图片（对应 0.3.7 修复的粘贴错位场景）
+  const FRAG_LDB = '1798032157885-5796';
+  const MULTILINE_TITLE = '如果我们用宏观一点的角度来看\n动画当前主要是用于对现实的复刻和进一步夸张化(所以根源在于像)\n所以核心:抓住动作的精髓';
+  const ldbDir = path.join(xmindProfile, 'IndexedDB', 'file__0.indexeddb.leveldb');
+  fs.mkdirSync(ldbDir, { recursive: true });
+  const encVarint = (n) => { const out = []; while (n >= 0x80) { out.push((n & 0x7f) | 0x80); n >>>= 7; } out.push(n); return Buffer.from(out); };
+  const ldbRecord = (payload) => { const h = Buffer.alloc(7); h.writeUInt16LE(payload.length, 4); h[6] = 1; return Buffer.concat([h, payload]); };
+  const ldbBatch = (entries) => {
+    const head = Buffer.alloc(12); head.writeUInt32LE(entries.length, 8);
+    const parts = [head];
+    for (const [k, v] of entries) parts.push(Buffer.from([1]), encVarint(k.length), k, encVarint(v.length), v);
+    return Buffer.concat(parts);
+  };
+  const ldbCache = {
+    doc: {
+      content: [{ id: 's-ldb', class: 'sheet', rootTopic: { id: 'r-ldb', class: 'topic', children: { attached: [{
+        id: 'ldb1', title: '关于动画的思考', image: { src: 'xap:resources/ldb.png', width: 240, height: 140 },
+        children: { attached: [
+          { id: 'ldb2', title: MULTILINE_TITLE },
+          { id: 'ldb3', title: '动画能分为几种类型?', children: { attached: [
+            { id: 'ldb4', title: '类人' }, { id: 'ldb5', title: '动物' }, { id: 'ldb6', title: '植物' }, { id: 'ldb7', title: '物件?' },
+          ] } },
+        ] },
+      }] } } }],
+      metadata: { dataStructureVersion: '3', _VKPortableDocumentFragmentId: FRAG_LDB },
+      resources: [],
+    },
+    resources: { 'resources/ldb.png': pngBytes },
+  };
+  fs.writeFileSync(path.join(ldbDir, '000123.log'), ldbRecord(ldbBatch([[Buffer.from('\x00\x01\x01\x01\x01xmind_clipboard', 'latin1'), v8.serialize(ldbCache)]])));
+
   console.log('启动真实数据写入测试服务…');
   mutSrv = await startServer(mutPort, tmpVault, { MINDLINK_XMIND_PROFILE: xmindProfile });
   const mutApi = apiFn(mutBase);
@@ -726,6 +757,66 @@ async function main() {
     const img = await fetch(mutBase + pasted.image.url);
     assert(img.status === 200 && Buffer.from(await img.arrayBuffer()).length === pngBytes.length, '粘贴图片内容不符');
     return `层级 + 真实 PNG ${pasted.image.width}x${pasted.image.height}`;
+  });
+  await step('C9b', 'XMind 粘贴多行标题（新版 LevelDB 缓存 / 无缓存 HTML 回退）：多行节点保持为一个节点不乱拆、层级不乱串', async () => {
+    const created = await mutApi('/api/maps', jsonOpt('POST', { title: '多行粘贴测试', folder: '' }));
+    await mutApi('/api/maps/' + created.id, jsonOpt('PUT', {
+      title: '多行粘贴测试',
+      data: { nodeData: { id: 'pr', topic: '粘贴根', children: [
+        { id: 'ptA', topic: '缓存粘贴目标' },
+        { id: 'ptB', topic: '回退粘贴目标' },
+      ] }, direction: 1 },
+      links: {},
+    }));
+    try {
+      const p = await newPage(`${mutBase}/?mapId=${created.id}`);
+      await p.waitForFunction(() => window.MindLinkHost && document.querySelectorAll('#map .me-tpc').length >= 3, { timeout: 15000 });
+      await sleep(400);
+      const pasteAt = async (topic, html, plain) => {
+        const box = await (await nodeBoxOf(p, topic)).boundingBox();
+        await p.mouse.click(box.x + box.width / 2, box.y + box.height / 2);
+        await sleep(300);
+        await p.evaluate((h, t) => {
+          const dt = new DataTransfer(); dt.setData('text/html', h); dt.setData('text/plain', t);
+          document.dispatchEvent(new ClipboardEvent('paste', { clipboardData: dt, bubbles: true, cancelable: true }));
+        }, html, plain);
+      };
+      const waitChild = async (targetId, minNodes = 1) => {
+        let rec = null;
+        for (let i = 0; i < 30; i++) {
+          await sleep(250);
+          rec = await apiMap(mutApi, created.id);
+          const t = rec.data.nodeData.children.find((c) => c.id === targetId);
+          if (t?.children?.length && JSON.stringify(t.children).length > 40) return { rec, t };
+        }
+        return { rec, t: rec?.data.nodeData.children.find((c) => c.id === targetId) };
+      };
+      // XMind 真实纯文本格式：多行标题的换行后没有前导 Tab（旧解析会拆成多个同级 / 错位节点）
+      const brokenPlain = `关于动画的思考\n${MULTILINE_TITLE}\n\t动画能分为几种类型?\n\t\t类人\n\t\t动物\n\t\t植物\n\t\t物件?`;
+      const xmindHtml = (fid) => `<div xmind-vk-document-fragment-id="${fid}"><ul><li><p>关于动画的思考</p><ul><li><p>${MULTILINE_TITLE}</p></li><li><p>动画能分为几种类型?</p><ul><li><p>类人</p></li><li><p>动物</p></li><li><p>植物</p></li><li><p>物件?</p></li></ul></li></ul></li></ul></div>`;
+
+      // 1) LevelDB 剪贴板缓存命中：还原多行节点（保持一个节点）、层级与图片
+      await pasteAt('缓存粘贴目标', xmindHtml(FRAG_LDB), brokenPlain);
+      const a = await waitChild('ptA');
+      const rootA = a.t?.children?.[0];
+      assert(a.t?.children?.length === 1 && rootA?.topic === '关于动画的思考', '缓存粘贴后顶层应只有「关于动画的思考」一个节点：' + JSON.stringify(a.t?.children));
+      assert(rootA.children?.length === 2 && rootA.children[0]?.topic === MULTILINE_TITLE, '多行标题应保持为一个子节点（不能拆成多个）：' + JSON.stringify(rootA.children));
+      assert(rootA.children[1]?.topic === '动画能分为几种类型?' && rootA.children[1].children?.length === 4, '「动画能分为几种类型?」层级 / 子节点错误：' + JSON.stringify(rootA.children[1]));
+      assert(rootA.image?.url?.startsWith('/assets/'), 'LevelDB 缓存里的图片未还原：' + JSON.stringify(rootA.image));
+
+      // 2) 缓存失配（如网页版 / 缓存被清）：回退解析也必须优先 HTML，多行标题仍是同一个节点、层级正确
+      await pasteAt('回退粘贴目标', xmindHtml('999999999-1'), brokenPlain);
+      const b = await waitChild('ptB');
+      const rootB = b.t?.children?.[0];
+      assert(b.t?.children?.length === 1 && rootB?.topic === '关于动画的思考', 'HTML 回退粘贴后顶层应只有一个节点（旧版按纯文本会拆出多个同级）：' + JSON.stringify(b.t?.children));
+      assert(rootB.children?.length === 2 && rootB.children[0]?.topic === MULTILINE_TITLE, 'HTML 回退时多行标题应保持为一个节点：' + JSON.stringify(rootB.children));
+      assert(rootB.children[1]?.topic === '动画能分为几种类型?' && rootB.children[1].children?.map((c) => c.topic).join(',') === '类人,动物,植物,物件?', 'HTML 回退层级错误：' + JSON.stringify(rootB.children[1]));
+      await p.close();
+      return 'LevelDB 缓存命中（多行 1 节点 + 图片 + 层级正确）+ 缓存失配回退 HTML（同样保持多行标题与层级）OK';
+    } finally {
+      for (const q of await browser.pages()) if (q !== page && q.url().includes('127.0.0.1:5241')) await q.close().catch(() => {});
+      await mutApi('/api/maps/' + created.id, { method: 'DELETE' }).catch(() => {});
+    }
   });
   await step('C10', '图片 / 视频右键：编辑模式拖动缩放、删除图片、视频尺寸保存', async () => {
     // 用两张真实副本之一创建媒体测试脑图
@@ -2593,6 +2684,134 @@ async function main() {
     } finally {
       for (const q of await browser.pages()) if (q !== page && q.url().includes('127.0.0.1:5241')) await q.close().catch(() => {});
       await mutApi('/api/maps/' + created.id, { method: 'DELETE' }).catch(() => {});
+    }
+  });
+
+  await step('C30', '节点右键拆分为新脑图：子树（含多行/备注）进新文件、原位置留下跳转链接节点（双向互链）、书签迁移、外部/内部链接改指新图', async () => {
+    const srcMeta = await mutApi('/api/maps', jsonOpt('POST', { title: '拆分测试源', folder: '测试/Maya' }));
+    const otherMeta = await mutApi('/api/maps', jsonOpt('POST', { title: '拆分外链图', folder: '测试' }));
+    const otherRec0 = await apiMap(mutApi, otherMeta.id);
+    const otherRootId = otherRec0.data.nodeData.id;
+    const srcData = { nodeData: { id: 'sroot', topic: '拆分测试源', children: [
+      { id: 'keep', topic: '保留节点', hyperLink: `mindlink://${srcMeta.id}:t1` },
+      { id: 'target', topic: '思考/杂谈', note: '拆分节点备注', children: [
+        { id: 't1', topic: '关于动画的思考', hyperLink: `mindlink://${srcMeta.id}:t2`, children: [
+          { id: 't11', topic: '如果我们用宏观一点的角度来看\n动画当前主要用于复刻\n所以核心:抓住动作的精髓' },
+        ] },
+        { id: 't2', topic: '动画能分为几种类型?', children: [
+          { id: 't21', topic: '类人' }, { id: 't22', topic: '动物' }, { id: 't23', topic: '植物' }, { id: 't24', topic: '物件?' },
+        ] },
+      ] },
+    ] }, direction: 1 };
+    await mutApi('/api/maps/' + srcMeta.id, jsonOpt('PUT', {
+      title: '拆分测试源', data: srcData,
+      links: { t11: [{ to: `${srcMeta.id}:t2` }], keep: [{ to: `${srcMeta.id}:t1` }, { to: `${otherMeta.id}:${otherRootId}` }] },
+      bookmarks: [
+        { id: 'sb1', name: '子树书签', nodeId: 't1', view: { x: 0, y: 0, scale: 1.1, dx: 0, dy: 0 } },
+        { id: 'sb2', name: '保留书签', nodeId: 'keep', view: { x: 0, y: 0, scale: 1, dx: 0, dy: 0 } },
+      ],
+    }));
+    // 其它脑图的链接与节点 hyperLink 指向源图子树节点（源图节点已存在，保存不会被 prune）
+    await mutApi('/api/maps/' + otherMeta.id, jsonOpt('PUT', {
+      title: '拆分外链图',
+      data: { nodeData: { id: otherRootId, topic: '拆分外链图', hyperLink: `mindlink://${srcMeta.id}:t1` }, direction: 1 },
+      links: { [otherRootId]: [{ to: `${srcMeta.id}:t1` }] },
+    }));
+    let newMapId = null;
+    try {
+      const p = await newPage(`${mutBase}/?mapId=${srcMeta.id}`);
+      await p.waitForFunction(() => window.MindLinkHost && document.querySelectorAll('#map .me-tpc').length >= 8, { timeout: 15000 });
+      await sleep(500);
+      // 右键「思考/杂谈」→ 出现「拆分为新脑图（保留链接）」
+      const tbox = await (await nodeBoxOf(p, '思考/杂谈')).boundingBox();
+      await p.mouse.click(tbox.x + Math.min(40, tbox.width / 2), tbox.y + 12, { button: 'right' });
+      await p.waitForFunction(() => !!document.getElementById('ml-ctx-split'), { timeout: 6000 });
+      const menuTxt = await p.$eval('#ml-ctx-split', (e) => e.textContent + ' | ' + (e.title || ''));
+      assert(/拆分为新脑图/.test(menuTxt) && /保留链接/.test(menuTxt), '节点右键菜单缺少拆分为新脑图：' + menuTxt);
+      await p.evaluate(() => document.getElementById('ml-ctx-split').click());
+      // 等待服务端出现新脑图 + 当前页刷新出链接占位节点
+      let newMeta = null;
+      for (let i = 0; i < 40; i++) {
+        await sleep(250);
+        const list = await mutApi('/api/maps');
+        newMeta = list.maps.find((m) => m.title === '思考/杂谈' && m.folder === '测试/Maya');
+        if (newMeta) break;
+      }
+      assert(newMeta, '未创建新脑图文件「思考/杂谈」（应放在同文件夹 测试/Maya）');
+      newMapId = newMeta.id;
+      await p.waitForFunction((mapId) => {
+        const nodes = [...document.querySelectorAll('#map .me-tpc')];
+        return nodes.some((el) => el.nodeObj?.hyperLink === mapId) || nodes.some((el) => String(el.nodeObj?.hyperLink || '').startsWith('mindlink://'));
+      }, { timeout: 12000 }, newMeta.id).catch(() => {});
+      await p.waitForFunction(() => /已拆分为新脑图/.test(document.getElementById('toast')?.textContent || ''), { timeout: 12000 });
+
+      // 源图：原位置变成链接节点（新 id、无子节点、hyperLink 指向新图根）
+      const srcAfter = await apiMap(mutApi, srcMeta.id);
+      const sc = srcAfter.data.nodeData.children;
+      assert(sc.length === 2 && sc[0].id === 'keep' && sc[1].topic === '思考/杂谈', '源图根子节点应变成 [保留节点, 链接占位节点]：' + JSON.stringify(sc.map((c) => [c.id, c.topic])));
+      const ph = sc[1];
+      assert(ph.id !== 'target' && !ph.children?.length, '占位节点应为新 id 且不带子节点：' + JSON.stringify(ph));
+      const newRootId = (await apiMap(mutApi, newMeta.id)).data.nodeData.id;
+      assert(ph.hyperLink === `mindlink://${newMeta.id}:${newRootId}`, '占位节点 hyperLink 未指向新脑图根节点：' + ph.hyperLink);
+      assert(srcAfter.links[ph.id]?.[0]?.to === `${newMeta.id}:${newRootId}` && srcAfter.links[ph.id]?.[1]?.to === `${newMeta.id}:${newRootId}` ? true : srcAfter.links[ph.id]?.some((l) => l.to === `${newMeta.id}:${newRootId}`), '占位节点与目标之间缺少链接：' + JSON.stringify(srcAfter.links[ph.id]));
+      assert(srcAfter.links.keep?.some((l) => l.to === `${newMeta.id}:t1`) && srcAfter.links.keep?.some((l) => l.to === `${otherMeta.id}:${otherRootId}`), '源图保留节点的链接未改指新图：' + JSON.stringify(srcAfter.links.keep));
+      assert(sc[0].hyperLink === `mindlink://${newMeta.id}:t1`, '源图保留节点 hyperLink 未同步改指新图：' + sc[0].hyperLink);
+      assert(srcAfter.bookmarks.map((b) => b.id).sort().join(',') === 'sb2', '源图书签应只剩保留节点的：' + JSON.stringify(srcAfter.bookmarks.map((b) => b.id)));
+      assert(!srcAfter.links.target && !srcAfter.links.t1 && !srcAfter.links.t11, '被拆分子树的出链应已迁走：' + JSON.stringify(Object.keys(srcAfter.links)));
+
+      // 新图：根 = 原子树（多行节点 / 备注完整），根 ↔ 占位节点互链，子树内部链接 / 书签迁入
+      const moved = await apiMap(mutApi, newMeta.id);
+      const mr = moved.data.nodeData;
+      assert(mr.id === newRootId && mr.topic === '思考/杂谈' && mr.note === '拆分节点备注', '新图根节点内容不完整：' + JSON.stringify({ id: mr.id, topic: mr.topic, note: mr.note }));
+      assert(mr.children?.map((c) => c.id).join(',') === 't1,t2' && mr.children[0].children?.[0]?.id === 't11', '新图子树节点 / 层级不完整：' + JSON.stringify(mr.children?.map((c) => [c.id, c.children?.map((x) => x.id)])));
+      assert(mr.children[0].children[0].topic === '如果我们用宏观一点的角度来看\n动画当前主要用于复刻\n所以核心:抓住动作的精髓', '新图多行节点文字损坏');
+      assert(moved.links[newRootId]?.some((l) => l.to === `${srcMeta.id}:${ph.id}`), '新图根节点缺少回链：' + JSON.stringify(moved.links[newRootId]));
+      assert(moved.links.t11?.length === 1 && moved.links.t11[0].to === `${newMeta.id}:t2`, '子树内部链接未改指新图：' + JSON.stringify(moved.links.t11));
+      assert(moved.bookmarks.length === 1 && moved.bookmarks[0].id === 'sb1' && moved.bookmarks[0].nodeId === 't1' && moved.bookmarks[0].view.scale === 1.1, '书签未随子树迁移：' + JSON.stringify(moved.bookmarks));
+
+      // 其它脑图指向子树节点的链接 / hyperLink 改指新图
+      const otherAfter = await apiMap(mutApi, otherMeta.id);
+      assert(otherAfter.links[otherRootId]?.[0]?.to === `${newMeta.id}:t1`, '其它脑图指向子树节点的链接未改指新图：' + JSON.stringify(otherAfter.links[otherRootId]));
+      assert(otherAfter.data.nodeData.hyperLink === `mindlink://${newMeta.id}:t1`, '其它脑图节点 hyperLink 未同步：' + otherAfter.data.nodeData.hyperLink);
+
+      // 页面：新图出现在左侧库；占位节点有 🔗 角标；点击角标跳到新图并聚焦根节点
+      const domInfo = await p.evaluate((tit) => {
+        const el = [...document.querySelectorAll('#map .me-tpc')].find((n) => n.nodeObj?.topic === tit && n.nodeObj?.hyperLink);
+        return {
+          found: !!el,
+          hyperLink: el?.nodeObj?.hyperLink || '',
+          badge: !!el?.querySelector('.ml-link-badge'),
+          selected: window.MindLinkHost.getContext()?.nodeId || '',
+        };
+      }, '思考/杂谈');
+      assert(domInfo.found && String(domInfo.hyperLink).startsWith('mindlink://') && domInfo.badge, '页面未渲染链接占位节点 / 🔗 角标：' + JSON.stringify(domInfo));
+      assert(domInfo.selected && domInfo.selected !== 'target', '拆分后应选中新的链接占位节点：' + JSON.stringify(domInfo));
+      // 点击占位节点的 🔗 角标 → 跳到新脑图根节点
+      await p.evaluate((tit) => {
+        const el = [...document.querySelectorAll('#map .me-tpc')].find((n) => n.nodeObj?.topic === tit && n.nodeObj?.hyperLink);
+        el.querySelector('.ml-link-badge')?.click();
+      }, '思考/杂谈');
+      await p.waitForFunction((id, nodeId) => {
+        const c = window.MindLinkHost?.getContext?.();
+        return c?.mapId === id && c?.nodeId === nodeId;
+      }, { timeout: 10000 }, newMeta.id, newRootId);
+      const ctx = await p.evaluate(() => window.MindLinkHost.getContext());
+      assert(ctx.mapId === newMeta.id && ctx.nodeId === newRootId && ctx.topic === '思考/杂谈', '点击占位节点链接未跳到新脑图根节点：' + JSON.stringify(ctx));
+
+      // 根节点右键不应出现拆分项（根就是整个文件）
+      const rootBox = await (await nodeBoxOf(p, '思考/杂谈')).boundingBox();
+      await p.mouse.click(rootBox.x + Math.min(30, rootBox.width / 2), rootBox.y + 10, { button: 'right' });
+      await p.waitForFunction(() => document.querySelector('#map .context-menu, .context-menu'), { timeout: 5000 }).catch(() => {});
+      await sleep(350);
+      const rootHasSplit = await p.evaluate(() => !!document.getElementById('ml-ctx-split'));
+      assert(!rootHasSplit, '根节点右键不应出现「拆分为新脑图」');
+      await p.keyboard.press('Escape');
+
+      await p.close();
+      return `新图 思考/杂谈（t1/t2 + 多行节点 + 备注）· 占位链接节点 ${ph.id} · 双向链接 · 书签/内部/外部链接改指 · 点击角标跳转根节点 OK`;
+    } finally {
+      for (const q of await browser.pages()) if (q !== page && q.url().includes('127.0.0.1:5241')) await q.close().catch(() => {});
+      for (const id of [srcMeta.id, otherMeta.id, newMapId].filter(Boolean)) await mutApi('/api/maps/' + id, { method: 'DELETE' }).catch(() => {});
     }
   });
 
