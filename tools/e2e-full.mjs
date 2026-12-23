@@ -53,6 +53,7 @@ async function step(id, name, fn) {
     return true;
   } catch (err) {
     const msg = err?.message || String(err);
+    if (process.env.E2E_STACK) console.error(err?.stack || err);
     curGroup.items.push({ id, name, ok: false, detail: msg });
     console.log(`  ❌ ${id} ${name} — ${msg}`);
     return false;
@@ -446,6 +447,7 @@ async function main() {
     const page = await browser.newPage();
     page.on('pageerror', (e) => errors.push('pageerror ' + url + ': ' + e.message));
     page.on('console', (m) => { if (m.type() === 'error') errors.push('console ' + url + ': ' + m.text().slice(0, 240)); });
+    page.on('response', (r) => { if (r.status() === 404) errors.push('404 ' + url + ': ' + r.url()); });
     page.on('dialog', (d) => d.accept().catch(() => {}));
     await page.goto(url, { waitUntil: 'domcontentloaded' });
     return page;
@@ -565,7 +567,8 @@ async function main() {
   });
   await step('C4', '新建脑图（应用内对话框；Electron 无 prompt 兼容）', async () => {
     const before = (await mutApi('/api/maps')).maps.length;
-    await page.click('#btnNew');
+    await page.click('#btnFile'); await sleep(200);
+    await page.click('#fm-new');
     await page.waitForFunction(() => !document.getElementById('libModal').classList.contains('hidden'), { timeout: 3000 });
     await page.evaluate(() => { document.querySelector('#libModalBody input').value = '测试主脑图'; });
     await page.click('#libModalOk');
@@ -573,7 +576,8 @@ async function main() {
     const after = (await mutApi('/api/maps')).maps.length;
     assert(after === before + 1, '新建未落库');
     // 取消不应新增
-    await page.click('#btnNew');
+    await page.click('#btnFile'); await sleep(200);
+    await page.click('#fm-new');
     await page.waitForFunction(() => !document.getElementById('libModal').classList.contains('hidden'), { timeout: 3000 });
     await page.click('#libModalCancel');
     await sleep(300);
@@ -846,20 +850,41 @@ async function main() {
     assert(!list.maps.some((m) => m.id === created.id), '删除脑图未生效');
     return '重命名 / 移动 / 删除 均在界面上完成';
   });
-  await step('C12', '侧栏与节点面板折叠 / 展开、Ctrl+K 搜索聚焦', async () => {
+  await step('C12', '边缘箭头收起 / 展开侧栏与节点面板、Ctrl+K 搜索聚焦', async () => {
     await page.bringToFront();
-    await page.click('#btnSideToggle');
-    await sleep(150);
-    assert(await page.evaluate(() => document.body.classList.contains('side-collapsed') && !document.getElementById('btnEmbedSide').classList.contains('hidden')), '侧栏折叠失败');
-    await page.click('#btnEmbedSide'); await sleep(150);
-    assert(await page.evaluate(() => !document.body.classList.contains('side-collapsed')), '侧栏展开失败');
-    await page.click('#btnInspToggle'); await sleep(150);
-    assert(await page.evaluate(() => document.body.classList.contains('insp-collapsed') && !document.getElementById('btnInspOpen').classList.contains('hidden')), '节点面板折叠失败');
-    await page.click('#btnInspOpen'); await sleep(150);
+    const arrows = async () => page.evaluate(() => ({
+      side: { text: document.getElementById('edgeSideToggle')?.textContent, title: document.getElementById('edgeSideToggle')?.title, collapsed: document.getElementById('edgeSideToggle')?.classList.contains('is-collapsed'), sideCollapsed: document.body.classList.contains('side-collapsed'), sideW: Math.round(document.getElementById('sidebar').getBoundingClientRect().width) },
+      insp: { text: document.getElementById('edgeInspToggle')?.textContent, title: document.getElementById('edgeInspToggle')?.title, collapsed: document.getElementById('edgeInspToggle')?.classList.contains('is-collapsed'), inspCollapsed: document.body.classList.contains('insp-collapsed'), inspW: Math.round(document.getElementById('inspector').getBoundingClientRect().width) },
+      noOldTopbar: !document.querySelector('#btnEmbedSide:not([hidden])') && !document.querySelector('#btnInspOpen:not([hidden])') && !document.getElementById('btnSideToggle') && !document.getElementById('btnInspToggle'),
+    }));
+    let a = await arrows();
+    assert(a.noOldTopbar, '顶栏「库 / 节点」与面板头旧按钮应已移除：' + JSON.stringify(a));
+    const sideW0 = a.side.sideW;
+    await page.click('#edgeSideToggle'); await sleep(220);
+    a = await arrows();
+    assert(a.side.sideCollapsed && a.side.sideW === 0 && a.side.text === '›' && a.side.collapsed && /展开/.test(a.side.title), '最左箭头未收起侧栏：' + JSON.stringify(a.side));
+    await page.click('#edgeSideToggle'); await sleep(220);
+    a = await arrows();
+    assert(!a.side.sideCollapsed && Math.abs(a.side.sideW - sideW0) <= 2 && a.side.text === '‹' && !a.side.collapsed && /收起/.test(a.side.title), '最左箭头未展开侧栏：' + JSON.stringify(a.side));
+    const inspW0 = a.insp.inspW;
+    await page.click('#edgeInspToggle'); await sleep(220);
+    a = await arrows();
+    assert(a.insp.inspCollapsed && a.insp.inspW === 0 && a.insp.text === '‹' && a.insp.collapsed && /展开/.test(a.insp.title), '最右箭头未收起节点面板：' + JSON.stringify(a.insp));
+    await page.click('#edgeInspToggle'); await sleep(220);
+    a = await arrows();
+    assert(!a.insp.inspCollapsed && Math.abs(a.insp.inspW - inspW0) <= 2 && a.insp.text === '›' && !a.insp.collapsed && /收起/.test(a.insp.title), '最右箭头未展开节点面板：' + JSON.stringify(a.insp));
+    // 箭头固定贴在最左 / 最右边缘，竖向居中
+    const geo = await page.evaluate(() => {
+      const vw = innerWidth, vh = innerHeight;
+      const l = document.getElementById('edgeSideToggle').getBoundingClientRect();
+      const r = document.getElementById('edgeInspToggle').getBoundingClientRect();
+      return { l: { left: l.left, cy: l.top + l.height / 2, w: l.width }, r: { right: r.right, cy: r.top + r.height / 2, w: r.width }, vw, vh };
+    });
+    assert(Math.abs(geo.l.left) <= 1 && Math.abs(geo.r.right - geo.vw) <= 1 && Math.abs(geo.l.cy - geo.vh / 2) < 40 && Math.abs(geo.r.cy - geo.vh / 2) < 40, '边缘箭头未贴在最左 / 最右边缘：' + JSON.stringify(geo));
     await page.keyboard.down('Control'); await page.keyboard.press('KeyK'); await page.keyboard.up('Control');
     await sleep(200);
     assert(await page.evaluate(() => document.activeElement?.id === 'searchInput'), 'Ctrl+K 未聚焦搜索框');
-    return '折叠/展开 + Ctrl+K 正常';
+    return '边缘箭头（‹/› 切换 · 贴左右边缘 · 文字提示）折叠/展开 + Ctrl+K 正常';
   });
   await step('C13', '画布缩放 / 中键平移 / F 聚焦', async () => {
     await page.bringToFront();
@@ -915,7 +940,8 @@ async function main() {
     await p2.bringToFront();
     // 无头浏览器没有系统保存框：禁用 showSaveFilePicker，走浏览器下载回退分支
     await p2.evaluate(() => { try { window.showSaveFilePicker = undefined; } catch { /* ignore */ } });
-    await p2.click('#btnSaveFile');
+    await p2.click('#btnFile'); await sleep(220);
+    await p2.click('#fm-saveas');
     let file = '';
     for (let i = 0; i < 40; i++) {
       const files = fs.readdirSync(downloadDir).filter((f) => f.endsWith('.lcyx'));
@@ -1117,7 +1143,8 @@ async function main() {
       await page.evaluate((id) => window.MindLinkHost.openMap(id), ids.zongmu);
       await page.waitForFunction((id) => window.MindLinkHost.getContext().mapId === id, { timeout: 10000 }, ids.zongmu);
       await sleep(400);
-      await page.click('#btnGraphWin');
+      await page.click('#btnOpenWin'); await sleep(250);
+      await page.click('.win-menu .wm-row[data-kind="graph"] .wm-main');
       let gw = null;
       for (let i = 0; i < 40; i++) {
         const pages = await browser.pages();
@@ -1178,7 +1205,8 @@ async function main() {
   await step('C16', '参考窗（独立完整工作窗口）与多窗口 SSE 同步', async () => {
     const beforePages = (await browser.pages()).length;
     await page.bringToFront();
-    await page.click('#btnRefWin');
+    await page.click('#btnOpenWin'); await sleep(250);
+    await page.click('.win-menu .wm-row[data-kind="ref"] .wm-main');
     let refPage = null;
     for (let i = 0; i < 30; i++) {
       const pages = await browser.pages();
@@ -1360,18 +1388,68 @@ async function main() {
       const expDx = Math.round(clampV(savedView.dx, offscreen.w / 2)), expDy = Math.round(clampV(savedView.dy, offscreen.h / 2));
       assert(landed.sel === 'b1' && Math.abs(landed.scale - savedView.scale) < 0.05 && Math.abs(landed.dx - expDx) <= 2 && Math.abs(landed.dy - expDy) <= 2,
         '书签跳转位置偏移（离屏节点点击后未回到保存位置）：' + JSON.stringify({ savedView, exp: { dx: expDx, dy: expDy }, landed, offscreen }));
-      // 再加 9 个 → 两页（每页 8 个）
-      await p.evaluate(() => { for (let i = 1; i <= 9; i++) window.__mindlink.addBookmarkAtCurrentView('分页书签' + i); });
-      await sleep(700);
+      // 再加 22 个 → 共 23 个，两页（每页 20 个彩色小书签）
+      await p.evaluate(() => { for (let i = 1; i <= 22; i++) window.__mindlink.addBookmarkAtCurrentView('分页书签' + i); });
+      await sleep(900);
       let pg = await p.evaluate(() => ({ n: window.__mindlink.state.bookmarks.length, page: window.__mindlink.state.bookmarkPage, pager: document.querySelector('.bm-page')?.textContent, chips: [...document.querySelectorAll('.bm-chip .bm-name')].map((e) => e.textContent) }));
-      assert(pg.n === 10 && pg.page === 1 && /2 \/ 2/.test(pg.pager) && pg.chips.length === 2, '书签分页异常：' + JSON.stringify(pg));
+      assert(pg.n === 23 && pg.page === 1 && /2 \/ 2/.test(pg.pager) && pg.chips.length === 3, '书签分页异常（每页 20 个）：' + JSON.stringify(pg));
       await p.evaluate(() => document.querySelector('.bm-page')?.click()); await sleep(350);
-      pg = await p.evaluate(() => ({ page: window.__mindlink.state.bookmarkPage, pager: document.querySelector('.bm-page')?.textContent, first: document.querySelector('.bm-chip .bm-name')?.textContent }));
-      assert(pg.page === 0 && /1 \/ 2/.test(pg.pager) && pg.first === '书签节点一', '书签翻到上一页异常：' + JSON.stringify(pg));
+      pg = await p.evaluate(() => ({ page: window.__mindlink.state.bookmarkPage, pager: document.querySelector('.bm-page')?.textContent, first: document.querySelector('.bm-chip .bm-name')?.textContent, chips: document.querySelectorAll('.bm-chip').length }));
+      assert(pg.page === 0 && /1 \/ 2/.test(pg.pager) && pg.first === '书签节点一' && pg.chips === 20, '书签翻到上一页异常：' + JSON.stringify(pg));
+      // 彩色小书签样式 + 悬停往上弹起显示文字（一排窄书签可放很多个）
+      await p.mouse.move(700, 450); await sleep(280); // 先把鼠标移开，测静止状态
+      const look = await p.evaluate(() => {
+        const chips = [...document.querySelectorAll('.bm-chip')];
+        const colors = [...new Set(chips.map((c) => getComputedStyle(c).backgroundColor))];
+        const c = chips[0]; const r = c.getBoundingClientRect();
+        const pop = c.querySelector('.bm-pop');
+        return {
+          n: chips.length, colors: colors.length, w: Math.round(r.width), h: Math.round(r.height),
+          bg: getComputedStyle(c).backgroundColor, popVis: pop ? getComputedStyle(pop).visibility : '', popOpacity: pop ? Number(getComputedStyle(pop).opacity) : 1,
+          popName: pop?.querySelector('.bm-pop-name')?.textContent || '', nameInPop: (pop?.querySelector('.bm-pop-name')?.textContent || '') === (c.querySelector('.bm-name')?.textContent || ''),
+          stripOverflow: getComputedStyle(document.querySelector('.bm-strip')).overflow,
+        };
+      });
+      assert(look.n === 20 && look.colors >= 6 && look.bg !== 'rgba(0, 0, 0, 0)' && look.w >= 24 && look.w <= 32 && look.h <= 26 && look.popVis === 'hidden' && look.popOpacity === 0 && look.nameInPop, '彩色小书签样式 / 一页 20 个异常：' + JSON.stringify(look));
+      const chip0 = await p.evaluate(() => { const c = document.querySelector('.bm-chip'); const r = c.getBoundingClientRect(); return { x: r.left + r.width / 2, y: r.top + r.height / 2 }; });
+      await p.mouse.move(chip0.x, chip0.y); await sleep(320);
+      const hovered = await p.evaluate(() => {
+        const c = document.querySelector('.bm-chip'); const pop = c.querySelector('.bm-pop'); const ps = getComputedStyle(pop); const cr = c.getBoundingClientRect(); const pr = pop.getBoundingClientRect();
+        return { vis: ps.visibility, opacity: Number(ps.opacity), popName: pop.querySelector('.bm-pop-name')?.textContent || '', popSub: pop.querySelector('.bm-pop-sub')?.textContent || '', transform: getComputedStyle(c).transform, chipTop: Math.round(cr.top), popTop: Math.round(pr.top), popBottom: Math.round(pr.bottom), popW: Math.round(pr.width) };
+      });
+      const lifted = (() => { const m = /matrix\(([^)]+)\)/.exec(hovered.transform); if (!m) return 0; const v = m[1].split(',').map(Number); return v.length === 6 ? v[5] : 0; })();
+      assert(hovered.vis === 'visible' && hovered.opacity > 0.9 && hovered.popName === '书签节点一' && /书签节点一/.test(hovered.popSub) && lifted <= -5 && hovered.popBottom <= hovered.chipTop - 4, '悬停书签未往上弹起并显示文字：' + JSON.stringify({ ...hovered, lifted }));
+      await p.mouse.move(700, 450); await sleep(200);
+      // 书签搜索栏：按名称筛选（跨页列出全部匹配）；按节点标题也能搜；Esc 清空恢复翻页
+      await p.click('.bm-search-input'); await p.type('.bm-search-input', '分页书签22'); await sleep(400);
+      const searched = await p.evaluate(() => ({ chips: [...document.querySelectorAll('.bm-chip .bm-name')].map((e) => e.textContent), match: document.querySelector('.bm-match')?.textContent || '', total: document.querySelector('.bm-total')?.textContent || '', pager: !!document.querySelector('.bm-page'), focused: document.activeElement?.classList.contains('bm-search-input') }));
+      assert(searched.chips.length === 1 && searched.chips[0] === '分页书签22' && searched.match === '匹配 1' && /匹配 1 \/ 共 23/.test(searched.total) && !searched.pager && searched.focused, '书签搜索栏按名称筛选异常：' + JSON.stringify(searched));
+      await p.evaluate(() => { const i = document.querySelector('.bm-search-input'); i.value = ''; i.dispatchEvent(new Event('input', { bubbles: true })); }); await sleep(300);
+      await p.type('.bm-search-input', '书签节点'); await sleep(350);
+      const searched2 = await p.evaluate(() => ({ chips: [...document.querySelectorAll('.bm-chip .bm-name')].map((e) => e.textContent), match: document.querySelector('.bm-match')?.textContent || '', total: document.querySelector('.bm-total')?.textContent || '' }));
+      assert(searched2.chips.includes('书签节点一') && searched2.chips.length === 23 && searched2.match === '匹配 23' && /匹配 23 \/ 共 23/.test(searched2.total), '书签搜索应按节点标题命中全部书签：' + JSON.stringify({ n: searched2.chips?.length, head: searched2.chips?.slice(0, 3), match: searched2.match, total: searched2.total }));
+      // 搜索结果里右键改名仍然可用（书签可以自己修改名字）
+      await p.evaluate(() => { const c = [...document.querySelectorAll('.bm-chip')].find((e) => e.querySelector('.bm-name')?.textContent === '分页书签22'); c.dispatchEvent(new MouseEvent('contextmenu', { bubbles: true, cancelable: true, clientX: 300, clientY: 500 })); });
+      await sleep(250);
+      await p.evaluate(() => document.querySelector('.bm-menu .im-item[data-act="rename"]')?.click());
+      await p.waitForFunction(() => !document.getElementById('promptModal').classList.contains('hidden'), { timeout: 3000 });
+      await p.evaluate(() => { document.getElementById('promptInput').value = '搜索里改的书签'; });
+      await p.evaluate(() => document.getElementById('promptOk')?.click()); await sleep(550);
+      const renamedBySearch = await p.evaluate(() => ({ name: window.__mindlink.state.bookmarks.find((b) => b.name === '搜索里改的书签')?.name || '', chips: [...document.querySelectorAll('.bm-chip .bm-name')].map((e) => e.textContent) }));
+      assert(renamedBySearch.name === '搜索里改的书签', '搜索结果里改名书签失败：' + JSON.stringify(renamedBySearch));
+      await p.click('.bm-search-input'); await p.keyboard.press('Escape'); await sleep(420);
+      const clearedSearch = await p.evaluate(() => ({ q: window.__mindlink.state.bookmarkQuery, pager: document.querySelector('.bm-page')?.textContent || '', chips: document.querySelectorAll('.bm-chip').length, match: !!document.querySelector('.bm-match') }));
+      assert(clearedSearch.q === '' && /1 \/ 2/.test(clearedSearch.pager) && clearedSearch.chips === 20 && !clearedSearch.match, 'Esc 未清空书签搜索 / 未恢复分页：' + JSON.stringify(clearedSearch));
+      // 清空按钮也能恢复
+      await p.click('.bm-search-input'); await p.type('.bm-search-input', '不存在xyz'); await sleep(350);
+      const noneHit = await p.evaluate(() => ({ empty: document.querySelector('.bm-empty')?.textContent || '', clear: !!document.querySelector('.bm-search-clear') }));
+      assert(/没有找到匹配/.test(noneHit.empty) && noneHit.clear, '书签搜索无结果提示 / 清空按钮缺失：' + JSON.stringify(noneHit));
+      await p.click('.bm-search-clear'); await sleep(350);
+      assert(await p.evaluate(() => window.__mindlink.state.bookmarkQuery === '' && document.querySelectorAll('.bm-chip').length === 20 && !!document.querySelector('.bm-page')), '清空按钮未恢复书签分页');
       await p.evaluate(() => document.querySelector('.bm-page')?.click()); await sleep(350);
       // 真实右键第二页最后一个书签 → 菜单含放到上一页 / 放到最前 / 放到末尾 / 删除等
       const chipBox = await p.evaluate(() => {
-        const c = [...document.querySelectorAll('.bm-chip')].find((e) => e.querySelector('.bm-name')?.textContent === '分页书签9');
+        const c = [...document.querySelectorAll('.bm-chip')].find((e) => e.querySelector('.bm-name')?.textContent === '搜索里改的书签');
         const r = c.getBoundingClientRect(); const x = r.left + r.width / 2, y = r.top + r.height / 2;
         return { x, y, hit: document.elementFromPoint(x, y)?.closest?.('.bm-chip') ? 'chip' : (document.elementFromPoint(x, y)?.className || '') };
       });
@@ -1380,8 +1458,8 @@ async function main() {
       const acts = await p.evaluate(() => [...document.querySelectorAll('.bm-menu .im-item')].map((b) => b.dataset.act));
       assert(['jump', 'rename', 'update', 'first', 'prev-page', 'last', 'delete'].every((a) => acts.includes(a)) && !acts.includes('next-page'), '第二页书签右键菜单项异常：' + JSON.stringify(acts));
       await p.evaluate(() => document.querySelector('.bm-menu .im-item[data-act="prev-page"]')?.click()); await sleep(500);
-      let moved = await p.evaluate(() => ({ names: window.__mindlink.state.bookmarks.map((b) => b.name), idx: window.__mindlink.state.bookmarks.findIndex((b) => b.name === '分页书签9'), page: window.__mindlink.state.bookmarkPage, pager: document.querySelector('.bm-page')?.textContent }));
-      assert(moved.idx === 7 && moved.page === 0 && /1 \/ 2/.test(moved.pager), '"放到上一页"未把书签放到第 1 页末尾：' + JSON.stringify(moved));
+      let moved = await p.evaluate(() => ({ names: window.__mindlink.state.bookmarks.map((b) => b.name), idx: window.__mindlink.state.bookmarks.findIndex((b) => b.name === '搜索里改的书签'), page: window.__mindlink.state.bookmarkPage, pager: document.querySelector('.bm-page')?.textContent }));
+      assert(moved.idx === 19 && moved.page === 0 && /1 \/ 2/.test(moved.pager), '"放到上一页"未把书签放到第 1 页末尾：' + JSON.stringify(moved));
       // 右键 → 改名（弹窗输入）
       await p.evaluate(() => {
         const c = document.querySelector('.bm-chip');
@@ -1447,7 +1525,7 @@ async function main() {
       await sleep(450);
       const afterDrag = await p.evaluate(() => window.__mindlink.state.bookmarks.map((b) => b.name));
       assert(dragRes && dragRes.na && dragRes.nb, '当前页书签不足，无法测试拖动：' + JSON.stringify(dragRes));
-      assert(afterDrag.indexOf(dragRes.na) > afterDrag.indexOf(dragRes.nb) && afterDrag.length === 10, '书签拖动排序未生效：' + JSON.stringify({ dragRes, afterDrag }));
+      assert(afterDrag.indexOf(dragRes.na) > afterDrag.indexOf(dragRes.nb) && afterDrag.length === 23, '书签拖动排序未生效：' + JSON.stringify({ dragRes, afterDrag }));
       // 删除（右键当前页最后一个书签，保留「改名后的书签」）
       const delInfo = await p.evaluate(() => {
         const chips = [...document.querySelectorAll('.bm-chip')];
@@ -1463,13 +1541,13 @@ async function main() {
       // 随文件保存：等待自动保存后从服务端读取书签，再刷新页面确认恢复
       await sleep(900);
       const rec = await apiMap(mutApi, created.id);
-      assert(rec.bookmarks?.length === 9 && rec.bookmarks.some((b) => b.name === '改名后的书签'), '书签未随脑图保存到服务端：' + JSON.stringify(rec.bookmarks?.map((b) => b.name)));
+      assert(rec.bookmarks?.length === 22 && rec.bookmarks.some((b) => b.name === '改名后的书签'), '书签未随脑图保存到服务端：' + JSON.stringify(rec.bookmarks?.map((b) => b.name)));
       const savedBk = rec.bookmarks.find((b) => b.name === '改名后的书签');
       await p.reload({ waitUntil: 'domcontentloaded' });
       await p.waitForFunction(() => window.__mindlink && document.querySelectorAll('#map .me-tpc').length >= 3, { timeout: 15000 });
       await sleep(700);
       const restored = await p.evaluate(() => ({ chips: document.querySelectorAll('.bm-chip').length, pager: document.querySelector('.bm-page')?.textContent, bm: window.__mindlink.state.bookmarks.length, badges: document.querySelectorAll('.ml-bookmark-badge').length }));
-      assert(restored.bm === 9 && restored.chips === 8 && /1 \/ 2/.test(restored.pager) && restored.badges === 2, '刷新后书签未恢复（节点一、节点二各应有书签角标）：' + JSON.stringify(restored));
+      assert(restored.bm === 22 && restored.chips === 20 && /1 \/ 2/.test(restored.pager) && restored.badges === 2, '刷新后书签未恢复（节点一、节点二各应有书签角标）：' + JSON.stringify(restored));
       // Shift+单击书签 = 在新窗口打开这个节点（参考窗）
       const beforePages = (await browser.pages()).length;
       const chipFirst = await p.evaluate(() => { const c = document.querySelector('.bm-chip'); const r = c.getBoundingClientRect(); return { x: r.left + r.width / 2, y: r.top + r.height / 2 }; });
@@ -1667,7 +1745,7 @@ async function main() {
       mk = await dragTab('网络图', mapRect2.left, mapRect2.cy);
       assert(mk.hidden === false && mk.side === 'left', '拖标签到左边缘未出现左右分屏提示：' + JSON.stringify(mk));
       sum = await p.evaluate(() => window.__dock.summary());
-      assert(sum.groups.length === 2 && sum.groups[0].tabs.some((t) => /^graph-/.test(t)), '拖标签到左边缘分屏失败：' + JSON.stringify(sum));
+      assert(sum.groups.length === 2 && sum.groups[0].tabs.some((t) => sum.panels.find((x) => x.id === t)?.kind === 'graph'), '拖标签到左边缘分屏失败：' + JSON.stringify(sum));
       // 浮动窗：浮动 → 拖动标题栏 → 拖右下角缩放 → 点 ⧉ 停靠回主窗口
       const gid = await p.evaluate(() => [...window.__dock.panels.values()].find((x) => x.kind === 'graph')?.id);
       await p.evaluate((id) => window.__dock.float(id), gid); await sleep(450);
@@ -1729,8 +1807,9 @@ async function main() {
         tabsVisible: [...document.querySelectorAll('.dock-tabs')].filter((t) => getComputedStyle(t).display !== 'none').length,
         bookmarkBarHidden: document.getElementById('bookmarkBar').classList.contains('hidden'),
         btnDock: getComputedStyle(document.getElementById('btnDock')).display,
+        btnOpenWin: getComputedStyle(document.getElementById('btnOpenWin')).display,
       }));
-      assert(innerSum.embed && innerSum.panels.length === 1 && innerSum.panels[0] === 'map' && innerSum.frames === 0 && innerSum.tabsVisible === 0 && innerSum.bookmarkBarHidden && innerSum.btnDock === 'none',
+      assert(innerSum.embed && innerSum.panels.length === 1 && innerSum.panels[0] === 'map' && innerSum.frames === 0 && innerSum.tabsVisible === 0 && innerSum.bookmarkBarHidden && innerSum.btnDock === 'none' && innerSum.btnOpenWin === 'none',
         '停靠参考视图内不应嵌套主窗口的停靠面板（应只显示脑图并进入嵌入模式）：' + JSON.stringify(innerSum));
       const nestedGuard = await rf.evaluate(() => { const r = window.__mindlink.openDockPanel('ref', {}); return { blocked: r === null, panels: window.__dock.summary().panels.map((x) => x.kind) }; });
       assert(nestedGuard.blocked && nestedGuard.panels.length === 1, '参考视图内应禁止再嵌套参考视图：' + JSON.stringify(nestedGuard));
@@ -1866,6 +1945,389 @@ async function main() {
     } finally {
       await mutApi('/api/maps/' + created.id, { method: 'DELETE' }).catch(() => {});
       for (const q of await browser.pages()) if (q !== page && q.url().includes('127.0.0.1:5241')) await q.close().catch(() => {});
+    }
+  });
+
+  await step('C24', '内置布局模板：左脑图·右上资料窗口·右下网络图 / 右上资料窗口·右下参考视图 / 三栏带鱼屏 / 只脑图；资料窗口自动接住单击的资料（同窗替换 / 切模板保留 / 刷新恢复）', async () => {
+    const created = await mutApi('/api/maps', jsonOpt('POST', { title: '布局模板测试', folder: '' }));
+    const data = { nodeData: { id: 'lr', topic: '布局根', children: [
+      { id: 'lim', topic: '资料节点', image: { url: assets.pic.url, width: 200, height: 125 }, media: [
+        { kind: 'markdown', url: assets.md.url, name: 'note.md' },
+      ] },
+      { id: 'lt', topic: '文字节点' },
+    ] }, direction: 1 };
+    await mutApi('/api/maps/' + created.id, jsonOpt('PUT', { title: '布局模板测试', data, links: {} }));
+    try {
+      const p = await newPage(`${mutBase}/?mapId=${created.id}`);
+      await p.waitForFunction(() => window.__mindlink && window.__dock && document.querySelectorAll('#map .me-tpc').length >= 3, { timeout: 15000 });
+      await p.evaluate(() => window.__dock.reset());
+      await sleep(500);
+      await p.evaluate(() => document.getElementById('btnDock').click()); await sleep(250);
+      const menuTexts = await p.evaluate(() => [...document.querySelectorAll('.dock-menu .dm-item')].map((b) => b.textContent));
+      const must = ['只脑图（默认铺满）', '左脑图 · 右网络图', '左脑图 · 右参考视图', '左脑图 · 右上资料窗口 · 右下网络图', '左脑图 · 右上资料窗口 · 右下参考视图', '左脑图 · 右上网络图 · 右下参考视图', '三栏（带鱼屏）：左脑图 · 中参考视图 · 右网络图', '资料窗口（拖资料 / 点资料在这里打开）'];
+      const missing = must.filter((m) => !menuTexts.some((t) => t.includes(m)));
+      assert(!missing.length, '布局菜单缺少内置模板 / 资料窗口项：' + JSON.stringify({ missing, menuTexts }));
+      // 一键模板：左脑图 · 右上资料窗口 · 右下网络图
+      await p.evaluate(() => [...document.querySelectorAll('.dock-menu .dm-item')].find((b) => /右上资料窗口 · 右下网络图/.test(b.textContent))?.click());
+      await sleep(1300);
+      const tpl1 = await p.evaluate(() => {
+        const s = window.__dock.summary(); const lay = window.__dock.layout;
+        const groups = [...document.querySelectorAll('.dock-group')].map((g) => { const r = g.getBoundingClientRect(); return { tabs: [...g.querySelectorAll('.dock-tab .dt-label')].map((t) => t.textContent), r: { x: Math.round(r.x), y: Math.round(r.y), w: Math.round(r.width), h: Math.round(r.height) } }; });
+        return {
+          s, root: { dir: lay.dir, sizes: lay.sizes.map((v) => +v.toFixed(2)) },
+          right: lay.children?.[1] ? { dir: lay.children[1].dir, sizes: lay.children[1].sizes?.map((v) => +v.toFixed(2)) } : null,
+          slot: !!document.querySelector('.dock-panel .docp-slot'), slotStage: !!document.querySelector('.dock-panel .docp-slot-stage'),
+          slotText: document.querySelector('.docp-slot-h')?.textContent || '', chips: [...document.querySelectorAll('.docp-slot-chip')].map((e) => e.textContent.trim()),
+          groups, graphFrame: !!document.querySelector('.dock-panel iframe.dock-frame[title="Neuron 网络图"]'), floats: s.floats.length,
+          inspCollapsed: document.body.classList.contains('insp-collapsed'),
+          inspBodyHidden: getComputedStyle(document.getElementById('inspector')).width === '0px',
+          inspArrow: document.getElementById('edgeInspToggle')?.textContent || '',
+          inspArrowCollapsed: document.getElementById('edgeInspToggle')?.classList.contains('is-collapsed'),
+          mapCanvasW: Math.round(document.getElementById('map').getBoundingClientRect().width),
+        };
+      });
+      assert(tpl1.inspCollapsed && tpl1.inspBodyHidden && tpl1.inspArrow === '‹' && tpl1.inspArrowCollapsed, '应用多面板模板后应自动收起左侧画布旁的「节点」面板（最右边缘箭头变 ‹，点它或顶栏外可展开），让左脑图占满整列：' + JSON.stringify({ c: tpl1.inspCollapsed, h: tpl1.inspBodyHidden, a: tpl1.inspArrow }));
+      assert(tpl1.root.dir === 'row' && Math.abs(tpl1.root.sizes[0] - 0.58) < 0.02 && Math.abs(tpl1.root.sizes[1] - 0.42) < 0.02, '模板「左脑图 · 右列」比例不对：' + JSON.stringify(tpl1.root));
+      assert(tpl1.right?.dir === 'col' && tpl1.right.sizes?.length === 2 && Math.abs(tpl1.right.sizes[0] - 0.52) < 0.03, '模板右列应上下分屏（上资料窗口 / 下网络图）：' + JSON.stringify(tpl1.right));
+      assert(tpl1.s.panels.length === 3 && tpl1.s.panels.some((x) => x.kind === 'doc') && tpl1.s.panels.some((x) => x.kind === 'graph') && tpl1.floats === 0, '模板面板异常：' + JSON.stringify(tpl1.s));
+      assert(tpl1.slot && tpl1.slotStage && /把资料拖到这里/.test(tpl1.slotText) && tpl1.chips.length >= 4, '模板应带空「资料窗口」槽位（可拖资料）：' + JSON.stringify({ slot: tpl1.slot, stage: tpl1.slotStage, text: tpl1.slotText, chips: tpl1.chips }));
+      assert(tpl1.graphFrame, '模板右下网络图 iframe 未加载');
+      const gMap = tpl1.groups.find((g) => g.tabs.some((t) => /脑图/.test(t)));
+      const gDoc = tpl1.groups.find((g) => g.tabs.some((t) => /资料窗口/.test(t)));
+      const gGraph = tpl1.groups.find((g) => g.tabs.some((t) => /网络图/.test(t)));
+      assert(gMap && gDoc && gGraph, '模板缺少 脑图 / 资料窗口 / 网络图 分组：' + JSON.stringify(tpl1.groups));
+      assert(gMap.r.h > 500 && gDoc.r.x > gMap.r.x + gMap.r.w - 4, '布局应左脑图（整高）· 右列：' + JSON.stringify({ gMap: gMap.r, gDoc: gDoc.r }));
+      assert(Math.abs(gDoc.r.x - gGraph.r.x) <= 4 && Math.abs(gDoc.r.w - gGraph.r.w) <= 4 && gDoc.r.y + gDoc.r.h <= gGraph.r.y + 3 && gDoc.r.h > 120 && gGraph.r.h > 120, '右上应为资料窗口、右下为网络图：' + JSON.stringify({ gDoc: gDoc.r, gGraph: gGraph.r }));
+      // 单击脑图里的图片 → 直接在右上「资料窗口」打开（不弹浮窗）
+      const clickImg = async () => { const n = await nodeBoxOf(p, '资料节点'); const img = await n.$('img'); const ib = await img.boundingBox(); await p.mouse.click(ib.x + ib.width / 2, ib.y + ib.height / 2); };
+      await clickImg(); await sleep(900);
+      const inSlot = await p.evaluate(() => {
+        const img = document.querySelector('.dock-panel .docp-img');
+        const grp = img?.closest('.dock-group');
+        return { floats: document.querySelectorAll('.dock-float').length, imgSrc: img?.getAttribute('src') || '', title: grp?.querySelector('.dock-tab.active .dt-label')?.textContent || [...(grp?.querySelectorAll('.dock-tab .dt-label') || [])].map((t) => t.textContent).join('|'), tabs: [...(grp?.querySelectorAll('.dock-tab .dt-label') || [])].map((t) => t.textContent) };
+      });
+      assert(inSlot.floats === 0 && inSlot.imgSrc.endsWith(assets.pic.url) && inSlot.tabs.some((t) => /^资料窗口 · /.test(t)), '模板的右上资料窗口未接住单击的图片（或仍弹了浮窗）：' + JSON.stringify(inSlot));
+      // 点文档 → 同一资料窗口替换成文档
+      await p.evaluate(() => document.querySelector('#map .ml-doc-chip')?.click()); await sleep(900);
+      const inSlot2 = await p.evaluate(() => ({ hasDoc: !!document.querySelector('.dock-panel .docp-doc-stage'), hasImg: !!document.querySelector('.dock-panel .docp-img'), floats: document.querySelectorAll('.dock-float').length, panelKinds: window.__dock.summary().panels.map((x) => x.kind) }));
+      assert(inSlot2.hasDoc && !inSlot2.hasImg && inSlot2.floats === 0 && inSlot2.panelKinds.filter((k) => k === 'doc').length === 1, '单击文档未替换到同一个资料窗口：' + JSON.stringify(inSlot2));
+      // 切到「右上资料窗口 · 右下参考视图」：资料窗口里已打开的资料保留，右下换成参考视图
+      await p.evaluate(() => window.__mindlink.applyLayoutTemplate('doc-ref')); await sleep(1500);
+      const tpl2 = await p.evaluate(() => ({
+        kinds: window.__dock.summary().panels.map((x) => x.kind),
+        hasDocContent: !!document.querySelector('.dock-panel .docp-doc-stage') || !!document.querySelector('.dock-panel .docp-img'),
+        slotEmpty: !!document.querySelector('.docp-slot'),
+        docTitle: [...document.querySelectorAll('.dock-tab .dt-label')].map((t) => t.textContent).find((t) => /^资料窗口/.test(t)) || '',
+        graphFrames: document.querySelectorAll('.dock-panel iframe.dock-frame[title="Neuron 网络图"]').length,
+        refFrames: [...document.querySelectorAll('.dock-panel iframe.dock-frame')].filter((f) => /embed=1/.test(f.src || '')).length,
+      }));
+      assert(!tpl2.kinds.includes('graph') && tpl2.kinds.includes('ref') && tpl2.graphFrames === 0 && tpl2.refFrames === 1, '切换模板后右下应变为参考视图：' + JSON.stringify(tpl2));
+      assert(tpl2.hasDocContent && !tpl2.slotEmpty && /^资料窗口 · /.test(tpl2.docTitle), '切换模板时资料窗口里已打开的资料应保留：' + JSON.stringify(tpl2));
+      // 三栏（带鱼屏）
+      await p.evaluate(() => window.__mindlink.applyLayoutTemplate('triple')); await sleep(1300);
+      const tpl3 = await p.evaluate(() => { const lay = window.__dock.layout; const gs = [...document.querySelectorAll('.dock-group')].map((g) => { const r = g.getBoundingClientRect(); return { x: Math.round(r.x), w: Math.round(r.width), tabs: [...g.querySelectorAll('.dock-tab .dt-label')].map((t) => t.textContent) }; }); return { dir: lay.dir, sizes: lay.sizes.map((v) => +v.toFixed(2)), cols: lay.children?.length, gs, kinds: window.__dock.summary().panels.map((x) => x.kind) }; });
+      assert(tpl3.dir === 'row' && tpl3.cols === 3 && tpl3.gs.length === 3 && Math.abs(tpl3.sizes[0] - 0.42) < 0.02 && tpl3.kinds.includes('ref') && tpl3.kinds.includes('graph') && tpl3.gs[0].x < tpl3.gs[1].x && tpl3.gs[1].x < tpl3.gs[2].x, '三栏（带鱼屏）模板异常：' + JSON.stringify(tpl3));
+      // 切回「左脑图 · 右上资料窗口 · 右下网络图」并放入图片 → 自动保存后刷新：模板布局 + 资料窗口内容都恢复
+      await p.evaluate(() => window.__mindlink.applyLayoutTemplate('doc-graph')); await sleep(1300);
+      await clickImg(); await sleep(900);
+      assert(await p.evaluate(() => !!document.querySelector('.dock-panel .docp-img') && !document.querySelector('.dock-float')), '切回模板后单击图片未进入资料窗口');
+      await sleep(900);
+      await p.reload({ waitUntil: 'domcontentloaded' });
+      await p.waitForFunction(() => window.__mindlink && window.__dock && document.querySelectorAll('#map .me-tpc').length >= 3, { timeout: 15000 });
+      await sleep(1100);
+      const restoredTpl = await p.evaluate(() => ({ kinds: window.__dock.summary().panels.map((x) => x.kind), hasImg: !!document.querySelector('.dock-panel .docp-img'), slot: !!document.querySelector('.docp-slot'), layDir: window.__dock.layout?.dir, rightDir: window.__dock.layout?.children?.[1]?.dir }));
+      assert(restoredTpl.kinds.includes('doc') && restoredTpl.kinds.includes('graph') && restoredTpl.hasImg && !restoredTpl.slot && restoredTpl.layDir === 'row' && restoredTpl.rightDir === 'col', '刷新后模板布局 / 资料窗口内容未恢复：' + JSON.stringify(restoredTpl));
+      // 只脑图（铺满）
+      await p.evaluate(() => window.__mindlink.applyLayoutTemplate('solo')); await sleep(800);
+      const solo = await p.evaluate(() => window.__dock.summary());
+      assert(solo.groups.length === 1 && solo.groups[0].tabs.length === 1 && solo.groups[0].tabs[0] === 'map' && solo.panels.length === 1 && solo.floats.length === 0, '只脑图模板未清空附加面板：' + JSON.stringify(solo));
+      // 菜单「资料窗口（拖资料 / 点资料在这里打开）」：直接多出一个停靠的资料窗口槽位，点图片进它
+      await p.evaluate(() => document.getElementById('btnDock').click()); await sleep(250);
+      await p.evaluate(() => [...document.querySelectorAll('.dock-menu .dm-item')].find((b) => /资料窗口（拖资料/.test(b.textContent))?.click());
+      await sleep(1000);
+      const slot2 = await p.evaluate(() => ({ slot: !!document.querySelector('.dock-panel .docp-slot'), kinds: window.__dock.summary().panels.map((x) => x.kind), groups: window.__dock.summary().groups.length }));
+      assert(slot2.slot && slot2.kinds.includes('doc'), '菜单「资料窗口（拖资料）」未打开停靠的资料窗口槽位：' + JSON.stringify(slot2));
+      await clickImg(); await sleep(800);
+      assert(await p.evaluate(() => !!document.querySelector('.dock-panel .docp-img') && !document.querySelector('.dock-float')), '手动打开的资料窗口槽位未接住单击的图片');
+      // 关掉资料窗口标签后：单击资料恢复为浮动资料窗（旧行为不受影响）
+      await p.evaluate(() => { const t = [...document.querySelectorAll('.dock-tab')].find((x) => /^资料窗口/.test(x.querySelector('.dt-label')?.textContent || '')); t?.querySelector('.dt-close')?.click(); });
+      await sleep(500);
+      await clickImg(); await sleep(800);
+      const afterClose = await p.evaluate(() => ({ floatCount: document.querySelectorAll('.dock-float').length, floatImg: !!document.querySelector('.dock-float .docp-img'), dockedDoc: window.__dock.summary().panels.some((x) => x.kind === 'doc' && !x.float), groups: window.__dock.summary().groups.length, slot: !!document.querySelector('.dock-panel .docp-slot') }));
+      assert(afterClose.floatImg && afterClose.floatCount === 1 && !afterClose.dockedDoc && !afterClose.slot && afterClose.groups === 1, '关掉资料窗口槽位后单击图片应恢复浮动资料窗：' + JSON.stringify(afterClose));
+      await p.evaluate(() => window.__dock.reset());
+      await mutApi('/api/maps/' + created.id, { method: 'DELETE' }).catch(() => {});
+      return '菜单 8 项模板 / 左脑图·右上资料窗口·右下网络图（几何 + 槽位 + 自动接住图片·文档同窗替换）/ 切模板保留资料 / 三栏带鱼屏 / 刷新恢复模板与内容 / 只脑图 / 手动资料窗口槽位 / 关掉后恢复浮动 OK';
+    } finally {
+      await mutApi('/api/maps/' + created.id, { method: 'DELETE' }).catch(() => {});
+      for (const q of await browser.pages()) if (q !== page && q.url().includes('127.0.0.1:5241')) await q.close().catch(() => {});
+    }
+  });
+
+  await step('C25', '顶栏统一「窗口 ▾」下拉菜单：参考窗 / 网络图 / 资料窗口（资料视口）三种；单击新窗口 / 浮动，Shift+单击或「⧉ 拼入」拼进主窗口；开关与嵌入隐藏', async () => {
+    const p = await newPage(`${mutBase}/?mapId=${ids.zhishi}`);
+    await p.waitForFunction(() => window.__mindlink && window.__dock && document.querySelectorAll('#map .me-tpc').length > 0, { timeout: 15000 });
+    await p.evaluate(() => window.__dock.reset()); await sleep(500);
+    try {
+      const top = await p.evaluate(() => ({
+        hasMenuBtn: !!document.getElementById('btnOpenWin'), label: document.getElementById('btnOpenWin')?.textContent?.trim() || '',
+        old: ['btnRefWin', 'btnGraphWin'].filter((id) => document.getElementById(id)),
+      }));
+      assert(top.hasMenuBtn && /窗口/.test(top.label) && top.old.length === 0, '顶栏未合并为「窗口 ▾」下拉菜单（旧按钮应移除）：' + JSON.stringify(top));
+      await p.click('#btnOpenWin'); await sleep(250);
+      const menu = await p.evaluate(() => [...document.querySelectorAll('.win-menu .wm-row')].map((r) => ({ kind: r.dataset.kind, label: r.querySelector('.wm-label')?.textContent || '', desc: r.querySelector('.wm-desc')?.textContent || '', dock: r.querySelector('.wm-dock')?.textContent || '' })));
+      assert(menu.length === 3 && menu.map((m) => m.label).join('/') === '参考窗/网络图/资料窗口' && menu.every((m) => /拼入/.test(m.dock) && m.desc), '窗口菜单三种视口 / 拼入按钮 / 说明缺失：' + JSON.stringify(menu));
+      // 资料窗口：单击 = 浮动资料窗口（待放入资料，可拖资料进去）；Esc 关闭
+      await p.click('.win-menu .wm-row[data-kind="doc"] .wm-main'); await sleep(800);
+      const docFloat = await p.evaluate(() => ({ float: !!document.querySelector('.dock-float .docp-slot'), stage: !!document.querySelector('.dock-float .docp-slot-stage'), title: document.querySelector('.dock-float .df-title')?.textContent || '', kinds: window.__dock.summary().panels.map((x) => x.kind), floats: window.__dock.summary().floats.length }));
+      assert(docFloat.float && docFloat.stage && /资料窗口/.test(docFloat.title) && docFloat.floats === 1, '窗口菜单「资料窗口」单击未打开浮动资料窗口：' + JSON.stringify(docFloat));
+      await p.keyboard.press('Escape'); await sleep(400);
+      assert(await p.evaluate(() => !document.querySelector('.dock-float')), 'Esc 未关闭浮动资料窗口');
+      // 资料窗口「⧉ 拼入」= 停靠成主窗口里的资料窗口面板
+      await p.click('#btnOpenWin'); await sleep(250);
+      await p.click('.win-menu .wm-row[data-kind="doc"] .wm-dock'); await sleep(900);
+      const docDocked = await p.evaluate(() => ({ slot: !!document.querySelector('.dock-panel .docp-slot'), floats: document.querySelectorAll('.dock-float').length, kinds: window.__dock.summary().panels.map((x) => x.kind), groups: window.__dock.summary().groups.length }));
+      assert(docDocked.slot && docDocked.floats === 0 && docDocked.kinds.filter((k) => k === 'doc').length === 1 && docDocked.groups >= 2, '窗口菜单「资料窗口 · ⧉ 拼入」未停靠成面板：' + JSON.stringify(docDocked));
+      await p.evaluate(() => window.__dock.reset()); await sleep(450);
+      // Shift+单击「网络图」= 拼进主窗口作为网络图面板（不新开窗口）
+      const pagesBefore = (await browser.pages()).length;
+      await p.click('#btnOpenWin'); await sleep(250);
+      const gbox = await p.evaluate(() => { const r = document.querySelector('.win-menu .wm-row[data-kind="graph"] .wm-main').getBoundingClientRect(); return { x: r.left + r.width / 2, y: r.top + r.height / 2 }; });
+      await p.keyboard.down('Shift'); await p.mouse.click(gbox.x, gbox.y); await p.keyboard.up('Shift');
+      await sleep(1000);
+      const gDock = await p.evaluate(() => ({ kinds: window.__dock.summary().panels.map((x) => x.kind), frame: !!document.querySelector('.dock-panel iframe.dock-frame[title="Neuron 网络图"]') }));
+      assert(gDock.kinds.includes('graph') && gDock.frame && (await browser.pages()).length === pagesBefore, 'Shift+单击「网络图」未拼入主窗口（或误开新窗口）：' + JSON.stringify(gDock));
+      await p.evaluate(() => window.__dock.reset()); await sleep(450);
+      // 参考窗「⧉ 拼入」= 停靠参考视图面板（不新开窗口）
+      await p.click('#btnOpenWin'); await sleep(250);
+      await p.click('.win-menu .wm-row[data-kind="ref"] .wm-dock'); await sleep(1300);
+      const rDock = await p.evaluate(() => ({ kinds: window.__dock.summary().panels.map((x) => x.kind), frame: [...document.querySelectorAll('.dock-panel iframe.dock-frame')].some((f) => /embed=1/.test(f.src || '')) }));
+      assert(rDock.kinds.includes('ref') && rDock.frame && (await browser.pages()).length === pagesBefore, '窗口菜单「参考窗 · ⧉ 拼入」未停靠为参考视图：' + JSON.stringify(rDock));
+      await p.evaluate(() => window.__dock.reset()); await sleep(450);
+      // 单击「网络图」= 新开独立网络图窗口
+      await p.click('#btnOpenWin'); await sleep(250);
+      await p.click('.win-menu .wm-row[data-kind="graph"] .wm-main'); await sleep(1300);
+      const gwin = (await browser.pages()).find((q) => q !== p && q.url().includes('/graph?'));
+      assert(gwin && gwin.url().includes(ids.zhishi), '窗口菜单单击「网络图」未打开独立网络图窗口：' + (gwin?.url() || 'none'));
+      await gwin.close();
+      // Esc / 点外面关闭菜单
+      await p.bringToFront();
+      await p.click('#btnOpenWin'); await sleep(200);
+      assert(await p.evaluate(() => !!document.querySelector('.win-menu')), '窗口菜单未打开');
+      await p.keyboard.press('Escape'); await sleep(200);
+      assert(await p.evaluate(() => !document.querySelector('.win-menu')), 'Esc 未关闭窗口菜单');
+      await p.click('#btnOpenWin'); await sleep(200);
+      await p.mouse.click(700, 450); await sleep(200);
+      assert(await p.evaluate(() => !document.querySelector('.win-menu')), '点外面未关闭窗口菜单');
+      // 嵌入视图（停靠参考视图 iframe）里隐藏「窗口 ▾」「布局 ▾」
+      await p.evaluate(() => window.__mindlink.openDockPanel('ref', { mapId: window.__mindlink.state.currentMapId }));
+      let rf = null;
+      for (let i = 0; i < 30; i++) { rf = p.frames().find((f) => f !== p.mainFrame() && f.url().includes('embed=1') && f.url().includes('ref=1')); if (rf) break; await sleep(200); }
+      assert(rf, '嵌入参考视图 iframe 未加载');
+      await rf.waitForFunction(() => window.__mindlink && window.__dock, { timeout: 15000 });
+      const embedBtns = await rf.evaluate(() => ({ open: getComputedStyle(document.getElementById('btnOpenWin')).display, dock: getComputedStyle(document.getElementById('btnDock')).display }));
+      assert(embedBtns.open === 'none' && embedBtns.dock === 'none', '嵌入视图应隐藏「窗口 ▾」「布局 ▾」按钮：' + JSON.stringify(embedBtns));
+      await p.evaluate(() => window.__dock.reset());
+      return '窗口菜单 3 项（参考窗/网络图/资料窗口）· 说明+⧉拼入 · 资料窗口浮动/停靠 · Shift+单击拼入网络图 · 拼入参考视图 · 新窗口网络图 · Esc/点外关闭 · 嵌入隐藏 OK';
+    } finally {
+      for (const q of await browser.pages()) if (q !== page && q.url().includes('127.0.0.1:5241')) await q.close().catch(() => {});
+    }
+  });
+
+  await step('C26', '顶栏「File ▾」文件菜单（新建 / 打开 / 导入 XMind / 保存 / 另存为 .lcyx，无导出全部）+ 「保存」按钮 + 菜单互斥 / Esc 关闭', async () => {
+    const created = await mutApi('/api/maps', jsonOpt('POST', { title: '文件菜单测试', folder: '' }));
+    const data = { nodeData: { id: 'fr', topic: '文件根', children: [{ id: 'f1', topic: '文件节点一' }, { id: 'f2', topic: '文件节点二' }] }, direction: 1 };
+    await mutApi('/api/maps/' + created.id, jsonOpt('PUT', { title: '文件菜单测试', data, links: {} }));
+    try {
+      const p = await newPage(`${mutBase}/?mapId=${created.id}`);
+      await p.waitForFunction(() => window.__mindlink && window.__dock && document.querySelectorAll('#map .me-tpc').length >= 3, { timeout: 15000 });
+      await p.evaluate(() => window.__dock.reset()); await sleep(500);
+      const top = await p.evaluate(() => ({
+        file: document.getElementById('btnFile')?.textContent?.trim(), save: document.getElementById('btnSave')?.textContent?.trim(), savePrimary: document.getElementById('btnSave')?.classList.contains('primary'),
+        old: ['btnNew', 'btnSaveFile', 'btnExport', 'btnSideToggle', 'btnInspToggle', 'btnEmbedSide', 'btnInspOpen'].filter((id) => document.getElementById(id)),
+        topBtns: [...document.querySelectorAll('#topbar .actions .btn:not(.hidden)')].map((b) => b.textContent.trim()),
+        fileInputs: !!document.getElementById('fileImport') && !!document.getElementById('backupImport'),
+      }));
+      assert(top.file === 'File ▾' && top.save === '保存' && top.savePrimary && top.old.length === 0 && top.fileInputs && !top.topBtns.some((t) => /新建|导入|打开|另存|导出全部/.test(t)),
+        '顶栏文件按钮未合并为「File ▾」+ 保存按钮（旧按钮应移除）：' + JSON.stringify(top));
+      // 打开 File 菜单：5 个文件项，无「导出全部」
+      await p.click('#btnFile'); await sleep(250);
+      const fm = await p.evaluate(() => ({
+        open: !!document.querySelector('.file-menu'),
+        items: [...document.querySelectorAll('.file-menu .fm-row')].map((r) => ({ id: r.dataset.item, label: r.querySelector('.fm-label')?.textContent || '', desc: r.querySelector('.fm-desc')?.textContent || '', key: r.querySelector('.fm-key')?.textContent || '' })),
+        sep: document.querySelectorAll('.file-menu .dm-sep').length,
+        text: document.querySelector('.file-menu')?.textContent || '',
+      }));
+      assert(fm.open && fm.items.map((i) => i.id).join(',') === 'new,open,import,save,saveas' && fm.sep >= 1 && fm.items.every((i) => i.desc), 'File 菜单项不完整（应为 新建 / 打开 / 导入 XMind / 保存 / 另存为）：' + JSON.stringify(fm));
+      assert(!/导出全部|export/i.test(fm.text) && !fm.items.some((i) => i.id === 'export'), '「导出全部」已移除，不应出现在 File 菜单：' + fm.text);
+      assert(fm.items.find((i) => i.id === 'open').key === 'Ctrl+O' && fm.items.find((i) => i.id === 'save').key === 'Ctrl+S' && fm.items.find((i) => i.id === 'saveas').key === 'Ctrl+Shift+S', 'File 菜单快捷键标注缺失：' + JSON.stringify(fm.items.map((i) => [i.id, i.key])));
+      // Esc 关闭菜单；点外面关闭菜单
+      await p.keyboard.press('Escape'); await sleep(200);
+      assert(await p.evaluate(() => !document.querySelector('.file-menu')), 'Esc 未关闭 File 菜单');
+      await p.click('#btnFile'); await sleep(200);
+      await p.mouse.click(700, 450); await sleep(200);
+      assert(await p.evaluate(() => !document.querySelector('.file-menu')), '点外面未关闭 File 菜单');
+      // 菜单互斥：File 打开时点窗口菜单会关掉 File；窗口菜单打开时点 File 会关掉窗口菜单
+      await p.click('#btnFile'); await sleep(180);
+      await p.click('#btnOpenWin'); await sleep(220);
+      assert(await p.evaluate(() => !document.querySelector('.file-menu') && !!document.querySelector('.win-menu')), 'File 菜单与窗口菜单未互斥（A）');
+      await p.click('#btnFile'); await sleep(220);
+      assert(await p.evaluate(() => !!document.querySelector('.file-menu') && !document.querySelector('.win-menu')), 'File 菜单与窗口菜单未互斥（B）');
+      await p.keyboard.press('Escape'); await sleep(180);
+      // 「保存」按钮：有未保存改动时立即保存（不等自动保存 500ms 防抖）
+      await p.evaluate(() => { window.__mindlink.state.selectedNodeId = 'f1'; });
+      await p.evaluate(() => window.__mindlink.addBookmarkAtCurrentView('保存按钮书签'));
+      await sleep(60);
+      const dirtyBefore = await p.evaluate(() => ({ dirty: window.__mindlink.state.dirty, status: document.getElementById('saveStatus').textContent }));
+      await p.click('#btnSave');
+      await sleep(380);
+      const savedNow = await p.evaluate(() => ({ dirty: window.__mindlink.state.dirty, status: document.getElementById('saveStatus').textContent, toast: document.getElementById('toast').textContent }));
+      const rec = await apiMap(mutApi, created.id);
+      assert(dirtyBefore.dirty && /已保存/.test(savedNow.status) && !savedNow.dirty && /已保存/.test(savedNow.toast) && rec.bookmarks?.some((b) => b.name === '保存按钮书签'),
+        '「保存」按钮未立即保存 / 未提示：' + JSON.stringify({ dirtyBefore, savedNow, n: rec.bookmarks?.length }));
+      // 没有新改动时点保存：提示「已是最新保存」，不报错
+      await p.click('#btnSave'); await sleep(250);
+      const cleanSave = await p.evaluate(() => ({ toast: document.getElementById('toast').textContent, status: document.getElementById('saveStatus').textContent }));
+      assert(/已是最新保存/.test(cleanSave.toast), '无改动时点保存应提示已是最新保存：' + JSON.stringify(cleanSave));
+      // 正在编辑节点文字时点保存：拦下并提示先确认 / 取消
+      const h = await p.evaluateHandle(() => [...document.querySelectorAll('#map .me-tpc')].find((e) => e.nodeObj?.id === 'f1'));
+      const bb = await h.asElement().boundingBox();
+      await p.mouse.click(bb.x + 12, bb.y + bb.height / 2); await sleep(250);
+      await p.keyboard.press('F2');
+      await p.waitForFunction(() => !!document.querySelector('#input-box'), { timeout: 4000 });
+      // 编辑中触发「保存」逻辑（脚本点击按钮，不靠鼠标失焦提交编辑）：会拦下并提示先确认 / 取消，不会把半截文字存盘
+      await p.evaluate(() => document.getElementById('btnSave').click());
+      await sleep(300);
+      const editingSave = await p.evaluate(() => ({ toast: document.getElementById('toast').textContent, editing: !!document.querySelector('#input-box'), dirty: window.__mindlink.state.dirty }));
+      assert(/正在编辑节点文字/.test(editingSave.toast) && editingSave.editing, '编辑节点文字时保存未拦下并提示：' + JSON.stringify(editingSave));
+      await p.keyboard.press('Escape'); await sleep(300);
+      // 再按真实鼠标点「保存」：点击会让编辑框失焦提交文字，然后保存成功
+      await p.keyboard.press('F2');
+      await p.waitForFunction(() => !!document.querySelector('#input-box'), { timeout: 4000 });
+      await p.keyboard.down('Control'); await p.keyboard.press('KeyA'); await p.keyboard.up('Control');
+      await p.keyboard.type('文件节点一改');
+      await p.click('#btnSave'); await sleep(700);
+      const savedAfterEdit = await p.evaluate(() => ({ toast: document.getElementById('toast').textContent, editing: !!document.querySelector('#input-box'), dirty: window.__mindlink.state.dirty, topics: [...document.querySelectorAll('#map .me-tpc')].map((e) => e.nodeObj?.topic || '') }));
+      const recAfterEdit = await apiMap(mutApi, created.id);
+      const savedData = JSON.stringify(recAfterEdit.data?.nodeData || {});
+      assert(!savedAfterEdit.editing && !savedAfterEdit.dirty && savedAfterEdit.topics.includes('文件节点一改') && /文件节点一改/.test(savedData), '编辑中直接点「保存」未提交并保存新文字：' + JSON.stringify({ savedAfterEdit, toast: savedAfterEdit.toast }));
+      // File 菜单「新建脑图」：打开应用内新建对话框（取消）
+      await p.click('#btnFile'); await sleep(200);
+      await p.click('#fm-new');
+      await p.waitForFunction(() => !document.getElementById('libModal').classList.contains('hidden'), { timeout: 3000 });
+      await p.click('#libModalCancel'); await sleep(250);
+      await p.evaluate(() => window.__dock.reset());
+      await mutApi('/api/maps/' + created.id, { method: 'DELETE' }).catch(() => {});
+      return 'File ▾ 菜单 5 项（新建/打开·Ctrl+O/导入 XMind/保存·Ctrl+S/另存为·Ctrl+Shift+S，无导出全部）+ 保存按钮立即保存 / 无改动 / 编辑中拦下 + 互斥与关闭 OK';
+    } finally {
+      await mutApi('/api/maps/' + created.id, { method: 'DELETE' }).catch(() => {});
+      for (const q of await browser.pages()) if (q !== page && q.url().includes('127.0.0.1:5241')) await q.close().catch(() => {});
+    }
+  });
+
+  await step('C27', '帮助 ▾ 菜单（新手指引 + 使用说明，可上窗口 / 拼入面板）+ 新手指引页 + 一键生成「新手指引 · 范例脑图」（图片 / 文档 / 视频 / 双链 / 书签 / 备注）+ F1', async () => {
+    const beforeMaps = (await mutApi('/api/maps')).maps.filter((m) => m.title === '新手指引 · 范例脑图').length;
+    try {
+      const p = await newPage(`${mutBase}/?mapId=${ids.zhishi}`);
+      await p.waitForFunction(() => window.__mindlink && window.__dock && document.querySelectorAll('#map .me-tpc').length > 0, { timeout: 15000 });
+      await p.evaluate(() => window.__dock.reset()); await sleep(500);
+      // 顶栏：帮助 ▾ 取代单独「说明」按钮
+      const top = await p.evaluate(() => ({ btn: document.getElementById('btnHelpWin')?.textContent?.trim(), old: !!document.getElementById('btnHelp'), order: [...document.querySelectorAll('#topbar .actions .btn:not(.hidden)')].map((b) => b.textContent.trim()).filter((t) => !/新建|导入|打开|另存|导出/.test(t)) }));
+      assert(top.btn === '帮助 ▾' && !top.old, '顶栏应为「帮助 ▾」菜单（旧「说明」按钮移除）：' + JSON.stringify(top));
+      await p.click('#btnHelpWin'); await sleep(250);
+      const menu = await p.evaluate(() => ({
+        open: !!document.querySelector('.help-menu'),
+        rows: [...document.querySelectorAll('.help-menu .wm-row')].map((r) => ({ kind: r.dataset.kind, label: r.querySelector('.wm-label')?.textContent || '', desc: r.querySelector('.wm-desc')?.textContent || '', dock: r.querySelector('.wm-dock')?.textContent || '' })),
+      }));
+      assert(menu.open && menu.rows.length === 2 && menu.rows[0].kind === 'guide' && /新手指引（F1）/.test(menu.rows[0].label) && menu.rows[1].kind === 'help' && /使用说明/.test(menu.rows[1].label) && menu.rows.every((r) => /拼入/.test(r.dock) && r.desc), '帮助菜单应含 新手指引 / 使用说明（带拼入按钮与说明）：' + JSON.stringify(menu));
+      await p.keyboard.press('Escape'); await sleep(200);
+      assert(await p.evaluate(() => !document.querySelector('.help-menu')), 'Esc 未关闭帮助菜单');
+      // 帮助 → 新手指引 · ⧉ 拼入 = 主窗口里作为面板打开
+      await p.click('#btnHelpWin'); await sleep(220);
+      const gbox = await p.evaluate(() => { const r = document.querySelector('#hm-guide-dock').getBoundingClientRect(); return { x: r.left + r.width / 2, y: r.top + r.height / 2 }; });
+      await p.mouse.click(gbox.x, gbox.y); await sleep(800);
+      let gfr = null;
+      for (let i = 0; i < 40; i++) { gfr = p.frames().find((f) => f !== p.mainFrame() && /\/static\/guide\.html/.test(f.url())); if (gfr) break; await sleep(200); }
+      assert(gfr, '新手指引面板 iframe 未加载');
+      await gfr.waitForFunction(() => !!document.getElementById('btnOpenDemo'), { timeout: 12000 });
+      const guide = await gfr.evaluate(() => ({
+        cards: document.querySelectorAll('.grid .card').length, sections: document.querySelectorAll('.section-title').length,
+        hasDemo: /新手指引 · 范例/.test(document.body.innerText), hasAll: ['基本编辑', '双向链接', '网络图', '停靠布局', '资料窗口', '书签', '参考窗', '文件与保存', '帮助'].every((k) => document.body.innerText.includes(k)),
+        shortcuts: document.querySelectorAll('table.keys tbody tr').length, embed: document.body.classList.contains('embed'), demoBtn: document.getElementById('btnOpenDemo')?.textContent || '',
+      }));
+      assert(guide.cards >= 10 && guide.hasDemo && guide.hasAll && guide.shortcuts >= 8 && guide.embed && /打开范例脑图/.test(guide.demoBtn), '新手指引页内容不完整：' + JSON.stringify(guide));
+      // 指引里点「打开范例脑图」→ 主窗口创建并打开范例脑图（图片 / 文档 / 视频 / 双链 / 书签 / 备注）
+      await gfr.evaluate(() => document.getElementById('btnOpenDemo').click());
+      await p.waitForFunction(() => window.__mindlink.state.title === '新手指引 · 范例脑图' && window.__mindlink.state.bookmarks?.length === 1, { timeout: 20000 });
+      await sleep(900);
+      const demo = await p.evaluate(() => {
+        const nodes = [...document.querySelectorAll('#map .me-tpc')];
+        const find = (t) => nodes.find((e) => (e.nodeObj?.topic || '').includes(t));
+        const g2a = find('起点：有跳转双链');
+        const g3a = find('书签示例');
+        return {
+          id: window.__mindlink.state.currentMapId, nodes: nodes.length,
+          image: !!document.querySelector('#map .me-tpc img'), videoChip: !!document.querySelector('#map .ml-video-wrap'), docChip: !!document.querySelector('#map .ml-doc-chip'),
+          linkBadge: g2a?.querySelector(':scope > .ml-link-badge')?.textContent || '', mark: g2a?.nodeObj?.mark || '',
+          bookmarkBadge: g3a?.querySelector(':scope > .ml-bookmark-badge')?.textContent || '', bookmarks: window.__mindlink.state.bookmarks.map((b) => b.name),
+          noteNode: !!find('备注：写一条备注'), markFocus: !!find('5️⃣ 文件与保存'),
+        };
+      });
+      assert(demo.nodes >= 20 && demo.image && demo.videoChip && demo.docChip, '范例脑图应包含图片 / 视频 / 文档演示节点：' + JSON.stringify(demo));
+      assert(/🔗/.test(demo.linkBadge) && demo.mark === '重点' && demo.bookmarkBadge === '🔖' && demo.bookmarks.includes('书签示例') && demo.noteNode, '范例脑图的双链 / 标记 / 书签 / 备注未生效：' + JSON.stringify(demo));
+      // 服务端记录：links / bookmarks / 图片与文档附件 URL 已落盘
+      const rec = await apiMap(mutApi, demo.id);
+      const recStr = JSON.stringify(rec.data?.nodeData || {});
+      assert(rec.bookmarks?.length === 1 && rec.links?.g2a?.some((l) => String(l.to || l.url || '').endsWith(':g2b')) && /\/assets\//.test(recStr), '范例脑图书签 / 双链 / 附件未保存到服务端：' + JSON.stringify({ bm: rec.bookmarks?.length, links: rec.links?.g2a }));
+      // 点范例里的 🔗 角标跳到终点；点底部书签跳回书签示例
+      const lb = await p.evaluate(() => { const el = [...document.querySelectorAll('#map .me-tpc')].find((e) => (e.nodeObj?.topic || '').includes('起点：有跳转双链')); const b = el?.querySelector(':scope > .ml-link-badge'); if (!b) return null; const r = b.getBoundingClientRect(); return { x: r.left + r.width / 2, y: r.top + r.height / 2 }; });
+      assert(lb, '范例「起点」节点缺少 🔗 角标');
+      await p.mouse.click(lb.x, lb.y); await sleep(700);
+      assert(await p.evaluate(() => window.__mindlink.state.selectedNodeId === 'g2b'), '点范例 🔗 未跳到「终点」节点');
+      const chip = await p.evaluate(() => { const c = document.querySelector('.bm-chip'); const r = c.getBoundingClientRect(); return { x: r.left + r.width / 2, y: r.top + r.height / 2 }; });
+      await p.mouse.click(chip.x, chip.y); await sleep(900);
+      assert(await p.evaluate(() => window.__mindlink.state.selectedNodeId === 'g3a'), '点范例底部书签未跳回「书签示例」节点');
+      // 再次打开范例：复用同一份（不重复创建）
+      const again = await p.evaluate(() => window.__mindlink.openGuideDemoMap());
+      await sleep(600);
+      const list = (await mutApi('/api/maps')).maps.filter((m) => m.title === '新手指引 · 范例脑图');
+      assert(again === true && list.length === 1 && beforeMaps + 1 === list.length, '再次打开范例应复用同一份（不重复创建）：' + JSON.stringify({ beforeMaps, now: list.length, again }));
+      // F1 → 打开新手指引面板（复用已有）；关闭指引标签
+      await p.keyboard.press('F1'); await sleep(400);
+      assert(await p.evaluate(() => window.__dock.summary().panels.some((x) => x.kind === 'guide')), 'F1 未打开新手指引面板');
+      await p.evaluate(() => { const t = [...document.querySelectorAll('.dock-tab')].find((x) => /新手指引/.test(x.querySelector('.dt-label')?.textContent || '')); t?.querySelector('.dt-close')?.click(); }); await sleep(450);
+      await p.evaluate(() => window.__dock.reset()); await sleep(450);
+      // 帮助菜单：单击「新手指引」= 独立指引窗口；单击「使用说明」= /help 窗口；⧉ 拼入 使用说明 = 停靠说明面板
+      const beforePages = (await browser.pages()).length;
+      await p.click('#btnHelpWin'); await sleep(220);
+      await p.click('#hm-guide'); await sleep(700);
+      let gwin = null;
+      for (let i = 0; i < 30; i++) { gwin = (await browser.pages()).find((q) => q !== p && /\/static\/guide\.html/.test(q.url())); if (gwin) break; await sleep(200); }
+      assert(gwin && (await browser.pages()).length === beforePages + 1, '帮助菜单「新手指引」单击未打开独立指引窗口');
+      await gwin.close();
+      await p.bringToFront();
+      await p.click('#btnHelpWin'); await sleep(220);
+      await p.click('#hm-help-dock'); await sleep(1000);
+      let hfr = null;
+      for (let i = 0; i < 30; i++) { hfr = p.frames().find((f) => f !== p.mainFrame() && /\/help/.test(f.url())); if (hfr) break; await sleep(200); }
+      assert(hfr && await p.evaluate(() => window.__dock.summary().panels.some((x) => x.kind === 'help')), '帮助菜单「使用说明 · ⧉ 拼入」未停靠为说明面板');
+      await p.bringToFront();
+      await p.click('#btnHelpWin'); await sleep(220);
+      await p.click('#hm-help'); await sleep(800);
+      let hwin = null;
+      for (let i = 0; i < 30; i++) { hwin = (await browser.pages()).find((q) => q !== p && /\/help$/.test(new URL(q.url()).pathname)); if (hwin) break; await sleep(200); }
+      assert(hwin, '帮助菜单「使用说明」单击未打开独立说明窗口');
+      await hwin.close();
+      await p.evaluate(() => window.__dock.reset());
+      await p.close();
+      return '帮助 ▾ 菜单（新手指引·F1 / 使用说明，可窗口或拼入面板）+ 指引页 10 张功能卡 + 范例脑图（20+ 节点 · 图片/视频/文档 · 🔗 跳转 · 🔖 书签 · 备注 · 复用不重复）+ F1 OK';
+    } finally {
+      for (const q of await browser.pages()) if (q !== page && q.url().includes('127.0.0.1:5241')) await q.close().catch(() => {});
+      // 清理本次测试创建的范例脑图（避免污染其它用例）
+      try {
+        const list = (await mutApi('/api/maps')).maps.filter((m) => m.title === '新手指引 · 范例脑图');
+        for (const m of list) await mutApi('/api/maps/' + m.id, { method: 'DELETE' }).catch(() => {});
+      } catch { /* ignore */ }
     }
   });
 

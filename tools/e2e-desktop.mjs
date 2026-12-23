@@ -89,7 +89,7 @@ try {
   const errors = [];
   page.on('pageerror', (e) => errors.push('pageerror: ' + e.message));
   page.on('console', (m) => { if (m.type() === 'error') errors.push('console: ' + m.text()); });
-  await page.waitForFunction(() => window.neuronDesktop && document.querySelector('#btnNew'), { timeout: 20000 });
+  await page.waitForFunction(() => window.neuronDesktop && document.querySelector('#btnFile') && document.querySelector('#btnSave'), { timeout: 20000 });
   await sleep(400);
 
   console.log('桌面版冒烟测试：');
@@ -99,9 +99,11 @@ try {
     for (const m of ['pickSavePath', 'pickOpenPath', 'openDataFolder']) assert(info.methods.includes(m), '缺少 ' + m);
     return info.methods.join(', ');
   });
-  await step('DT2', '点击「新建」弹出应用内对话框并创建脑图（Electron 无 prompt）', async () => {
+  await step('DT2', '点击「File ▾ → 新建脑图」弹出应用内对话框并创建脑图（Electron 无 prompt）', async () => {
     const before = (await api('/api/maps')).maps.length;
-    await page.click('#btnNew');
+    await page.click('#btnFile');
+    await page.waitForFunction(() => !!document.querySelector('.file-menu'), { timeout: 5000 });
+    await page.click('#fm-new');
     await page.waitForFunction(() => !document.getElementById('libModal').classList.contains('hidden'), { timeout: 5000 });
     await page.evaluate(() => { document.querySelector('#libModalBody input').value = '桌面新建测试'; });
     await page.click('#libModalOk');
@@ -182,25 +184,29 @@ try {
     assert(ir.status === 200 && Buffer.from(await ir.arrayBuffer()).equals(Buffer.from(pngBytes)), '粘贴图片内容不符');
     return `带图节点 + 子节点已粘贴（${pasted.image.width}x${pasted.image.height}）`;
   });
-  await step('DT6', '桌面版内置使用说明 /help 与新版网络图数据接口', async () => {
+  await step('DT6', '桌面版内置 帮助 ▾ / 新手指引 guide.html / 使用说明 /help（Windows 版）与新版网络图数据接口', async () => {
     const info = await page.evaluate(async () => {
       const help = await fetch('/help').then((r) => r.text());
+      const guide = await fetch('/static/guide.html').then((r) => r.text());
       const dom = await fetch('/api/graph?scope=domains').then((r) => r.json());
       const gpage = await fetch('/graph').then((r) => r.text());
-      const btn = !!document.getElementById('btnHelp');
+      const btn = document.getElementById('btnHelpWin')?.textContent?.trim() || '';
       return {
         btn,
-        helpOk: /Neuron 使用说明/.test(help) && /双链图谱/.test(help) && help.length > 3000,
+        helpOk: /Neuron 使用说明/.test(help) && /双链图谱/.test(help) && /Windows 桌面版/.test(help) && !/网页版/.test(help) && help.length > 5000,
         helpLen: help.length,
+        guideOk: /id="btnOpenDemo"/.test(guide) && /新手指引 · 范例/.test(guide) && /打开范例脑图/.test(guide),
+        guideLen: guide.length,
         scope: dom.scope,
         domains: dom.domains?.length,
         gpageOk: /id="gScope"/.test(gpage) && /graph\.js/.test(gpage),
       };
     });
-    assert(info.btn, '桌面版缺少「说明」按钮');
-    assert(info.helpOk, '桌面版 /help 未打包或内容异常：' + JSON.stringify(info));
+    assert(/帮助/.test(info.btn), '桌面版缺少「帮助 ▾」菜单：' + info.btn);
+    assert(info.helpOk, '桌面版 /help（Windows 版使用说明）未打包或内容异常：' + JSON.stringify({ ok: info.helpOk, len: info.helpLen }));
+    assert(info.guideOk, '桌面版新手指引 /static/guide.html 未打包或内容异常：' + JSON.stringify({ ok: info.guideOk, len: info.guideLen }));
     assert(info.scope === 'domains' && info.domains >= 1 && info.gpageOk, '桌面版网络图资源异常：' + JSON.stringify(info));
-    return `说明按钮 + /help ${Math.round(info.helpLen / 1024)}KB + 领域总览 ${info.domains} 个领域`;
+    return `帮助 ▾ 菜单 + 新手指引 ${Math.round(info.guideLen / 1024)}KB + /help ${Math.round(info.helpLen / 1024)}KB + 领域总览 ${info.domains} 个领域`;
   });
   await step('DT5', '桌面页面无未捕获 JS 错误', async () => {
     assert(errors.length === 0, errors.slice(0, 3).join(' | '));
