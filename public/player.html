@@ -5,19 +5,22 @@
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>Neuron 播放器</title>
   <style>
-    html, body { height: 100%; margin: 0; background: #0b0f16; color: #e5eaf2; font-family: "Microsoft YaHei", "PingFang SC", "Noto Sans SC", system-ui, sans-serif; }
+    html, body { height: 100%; margin: 0; background: #eef4ef; color: #1f2d25; font-family: "Microsoft YaHei", "PingFang SC", "Noto Sans SC", system-ui, sans-serif; }
     body { display: flex; flex-direction: column; }
-    header { flex: none; display: flex; align-items: center; gap: 8px; padding: 8px 12px; font-size: 12px; color: #cbd5e1; background: #131a24; border-bottom: 1px solid #223044; }
+    header { flex: none; display: flex; align-items: center; gap: 8px; padding: 8px 12px; font-size: 13px; color: #33473b; background: #ffffff; border-bottom: 1px solid #dce8df; }
+    header .ico { color: #3f8f63; font-size: 12px; }
     header .t { font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; flex: 1; min-width: 0; }
-    header .hint { flex: none; font-size: 10px; color: #7f8ca0; white-space: nowrap; }
-    main { flex: 1; min-height: 0; display: flex; align-items: center; justify-content: center; background: #000; position: relative; }
+    header .hint { flex: none; font-size: 10.5px; color: #7f9587; white-space: nowrap; }
+    header button { flex: none; height: 26px; padding: 0 10px; border-radius: 7px; border: 1px solid #b9d8c4; background: #fff; color: #2f7a52; font: inherit; font-size: 11.5px; cursor: pointer; white-space: nowrap; }
+    header button:hover { background: #e3f2e8; }
+    main { flex: 1; min-height: 0; display: flex; align-items: center; justify-content: center; background: #0e1512; position: relative; }
     video, iframe { width: 100%; height: 100%; border: 0; background: #000; display: block; }
     video { object-fit: contain; }
-    .err { padding: 22px; text-align: center; font-size: 13px; line-height: 1.8; color: #fca5a5; }
+    .err { padding: 22px; text-align: center; font-size: 13px; line-height: 1.8; color: #b23b31; }
   </style>
 </head>
 <body>
-  <header><span class="t" id="ptitle">Neuron 播放器</span><span class="hint">可拖到副屏 / 与主窗口并排</span></header>
+  <header><span class="ico">▶</span><span class="t" id="ptitle">Neuron 播放器</span><span class="hint">可拖到副屏 / 与主窗口并排</span><button id="pDock" type="button" title="把这份视频作为「资料窗口」拼进主窗口（像 Unity 一样停靠 / 分屏）">⧉ 拼入主窗口</button></header>
   <main id="pstage"></main>
   <script>
     (function () {
@@ -39,7 +42,7 @@
       try {
         if (embed) {
           const u = new URL(embed, location.href);
-          const ok = /^https?:$/.test(u.protocol) && /(^|\.)bilibili\.com$|(^|\.)youtube\.com$/.test(u.hostname);
+          const ok = /^https?:$/.test(u.protocol) && /(^|\.)bilibili\.com$|(^|\.)youtube\.com$|(^|\.)youtube-nocookie\.com$/.test(u.hostname);
           if (!ok) throw new Error('不支持的嵌入地址');
           const f = document.createElement('iframe');
           f.src = u.href;
@@ -71,6 +74,31 @@
       } catch (err) {
         fail('打不开播放器：' + ((err && err.message) || err));
       }
+      // 拼入主窗口 → 作为「资料窗口」停靠到主视图（通过 BroadcastChannel 广播请求）
+      try {
+        const dockBtn = document.getElementById('pDock');
+        const ch = typeof BroadcastChannel !== 'undefined' ? new BroadcastChannel('mindlink-windows') : null;
+        if (!ch || p.get('inpanel') === '1') dockBtn.style.display = 'none';
+        else dockBtn.addEventListener('click', function () {
+          const reqId = 'dock-' + Date.now().toString(36) + Math.random().toString(36).slice(2, 6);
+          const timer = setTimeout(function () { dockBtn.textContent = '未找到主窗口'; setTimeout(function () { dockBtn.textContent = '⧉ 拼入主窗口'; }, 1800); }, 900);
+          function onMsg(ev) {
+            const m = ev.data || {};
+            if (m.type !== 'dock-panel-result' || m.reqId !== reqId) return;
+            clearTimeout(timer);
+            if (!m.ok) { dockBtn.textContent = '拼入失败'; setTimeout(function () { dockBtn.textContent = '⧉ 拼入主窗口'; }, 1800); return; }
+            ch.removeEventListener('message', onMsg);
+            dockBtn.textContent = '已拼入主窗口';
+            setTimeout(function () { try { window.close(); } catch (e) {} }, 120);
+          }
+          ch.addEventListener('message', onMsg);
+          ch.postMessage({
+            type: 'dock-panel-request',
+            reqId: reqId,
+            panel: { kind: 'doc', params: { docKind: 'player', title: title, src: src, embedSrc: embed || '' } },
+          });
+        });
+      } catch (e) { /* ignore */ }
     })();
   </script>
 </body>

@@ -7,6 +7,7 @@ import { openWithSystemApp } from '/static/open-utils.js';
 
 const PAGE = new URLSearchParams(location.search);
 const INIT_MAP_ID = PAGE.get('mapId') || '';
+const EMBED = PAGE.has('embed');
 const INIT_SCOPE = (() => {
   const s = PAGE.get('scope');
   if (s === 'outline' && INIT_MAP_ID) return 'outline';
@@ -17,11 +18,11 @@ const INIT_SCOPE = (() => {
 
 // 17 个领域用固定色板（按领域顺序：文件数从多到少）；同一领域的文件夹 / 文件继承同一种颜色（深空底上更亮的星云色）
 const DOMAIN_COLORS = [
-  '#6ea8ff', '#ffb05c', '#4fe0a1', '#b18cff', '#ff7a86', '#4fd8e8', '#ffd166', '#ff7ac8',
-  '#9be564', '#a8b8dc', '#67e8f9', '#e879f9', '#7cf5a0', '#ffb86b', '#5cc8ff', '#ff8fab',
-  '#c4b5fd',
+  '#4a8f68', '#d08a3e', '#4a7fb8', '#b4657a', '#7a68b8', '#2f8f95', '#c7a03c', '#c06c9e',
+  '#6fa04a', '#6b7f9e', '#3d99ad', '#9a6fbd', '#3f9b7a', '#cc7a4a', '#4f8fc4', '#b8638f',
+  '#7f8a56',
 ];
-const MARK_COLOR = '#f5a524';
+const MARK_COLOR = '#d98a1f';
 const REVEAL_MS = 460;        // 进入星系时新天体淡入 / 星门光环时长
 const ANIM_MS = 620;          // 镜头拉近 / 拉远时长
 const REDUCED_MOTION = typeof window !== 'undefined' && window.matchMedia ? window.matchMedia('(prefers-reduced-motion: reduce)').matches : false;
@@ -45,6 +46,7 @@ const els = {
   detail: $('gDetail'),
   preview: $('gPreview'),
   sideToggle: $('gSideToggle'),
+  dock: $('gDock'),
   search: $('gSearch'),
   scope: $('gScope'),
   depth: $('gDepth'),
@@ -1911,7 +1913,7 @@ function fitSideIfOverlay() {
 }
 
 // ---------------- 绘制：深空星野 + 发光星系 + 星轨连线 ----------------
-function drawHaloText(ctx, text, x, y, { size = 11.5, weight = '', color = '#e9efff', align = 'center', baseline = 'top', halo = 'rgba(4,9,20,0.9)' } = {}) {
+function drawHaloText(ctx, text, x, y, { size = 11.5, weight = '', color = '#33473b', align = 'center', baseline = 'top', halo = 'rgba(247,251,248,0.92)' } = {}) {
   if (!text) return;
   ctx.font = `${weight ? weight + ' ' : ''}${size}px ${FONT}`;
   ctx.textAlign = align;
@@ -1965,7 +1967,7 @@ const STAR_DUST = (() => {
     stars.push({
       nx: rnd(), ny: rnd(), depth,
       r: rnd() < 0.86 ? (0.4 + rnd() * 0.6) : (1.0 + rnd() * 0.9),
-      a: 0.22 + rnd() * 0.62,
+      a: 0.14 + rnd() * 0.36,
       phase: rnd() * TAU,
       warm: rnd() < 0.16,
     });
@@ -1989,7 +1991,7 @@ function drawStarfield(ctx, w, h, now) {
     if (x < -4 || x > w + 4 || y < -4 || y > h + 4) continue;
     const tw = twinkling ? 0.78 + 0.22 * Math.sin(t * 1.8 + s.phase) : 1;
     ctx.globalAlpha = s.a * (0.5 + s.depth * 0.45) * tw;
-    ctx.fillStyle = s.warm ? '#ffe8c8' : (s.depth > 0.78 ? '#dbe8ff' : '#a9c0ee');
+    ctx.fillStyle = s.warm ? '#dfc59c' : (s.depth > 0.78 ? '#a8c2b0' : '#c4d7ca');
     ctx.beginPath();
     ctx.arc(x, y, s.r * (0.8 + s.depth * 0.45), 0, TAU);
     ctx.fill();
@@ -2002,15 +2004,15 @@ function drawGalaxy(ctx, x, y, r, color, { phase = 0 } = {}) {
   const R = Math.max(3, r);
   const baseAlpha = ctx.globalAlpha;
   let g = ctx.createRadialGradient(x, y, R * 0.12, x, y, R * 3.2);
-  g.addColorStop(0, hexAlpha(color, 0.34));
-  g.addColorStop(0.34, hexAlpha(color, 0.15));
-  g.addColorStop(0.68, hexAlpha(color, 0.05));
+  g.addColorStop(0, hexAlpha(color, 0.26));
+  g.addColorStop(0.34, hexAlpha(color, 0.11));
+  g.addColorStop(0.68, hexAlpha(color, 0.04));
   g.addColorStop(1, hexAlpha(color, 0));
   ctx.fillStyle = g;
   ctx.beginPath();
   ctx.arc(x, y, R * 3.2, 0, TAU);
   ctx.fill();
-  for (const [rk, alpha, lw] of [[1.72, 0.34, 1.15], [2.24, 0.18, 0.9]]) {
+  for (const [rk, alpha, lw] of [[1.72, 0.40, 1.15], [2.24, 0.22, 0.9]]) {
     ctx.save();
     ctx.translate(x, y);
     ctx.rotate(phase * 0.3 - 0.38);
@@ -2022,7 +2024,7 @@ function drawGalaxy(ctx, x, y, r, color, { phase = 0 } = {}) {
     ctx.stroke();
     ctx.restore();
   }
-  const dust = mixHex(color, '#ffffff', 0.62);
+  const dust = mixHex(color, '#ffffff', 0.30);
   ctx.fillStyle = dust;
   for (let arm = 0; arm < 2; arm++) {
     for (let i = 1; i <= 11; i++) {
@@ -2040,9 +2042,9 @@ function drawGalaxy(ctx, x, y, r, color, { phase = 0 } = {}) {
   ctx.globalAlpha = baseAlpha;
   const bg = ctx.createRadialGradient(x - R * 0.3, y - R * 0.32, R * 0.06, x, y, R);
   bg.addColorStop(0, '#ffffff');
-  bg.addColorStop(0.26, mixHex(color, '#ffffff', 0.52));
-  bg.addColorStop(0.7, color);
-  bg.addColorStop(1, mixHex(color, '#050912', 0.55));
+  bg.addColorStop(0.26, mixHex(color, '#ffffff', 0.48));
+  bg.addColorStop(0.72, color);
+  bg.addColorStop(1, mixHex(color, '#2b4536', 0.42));
   ctx.fillStyle = bg;
   ctx.beginPath();
   ctx.arc(x, y, R, 0, TAU);
@@ -2061,8 +2063,8 @@ function drawGalaxy(ctx, x, y, r, color, { phase = 0 } = {}) {
 function drawStar(ctx, x, y, r, color, { glint = false } = {}) {
   const R = Math.max(2.4, r);
   let g = ctx.createRadialGradient(x, y, R * 0.1, x, y, R * 3.4);
-  g.addColorStop(0, hexAlpha(color, 0.42));
-  g.addColorStop(0.4, hexAlpha(color, 0.14));
+  g.addColorStop(0, hexAlpha(color, 0.32));
+  g.addColorStop(0.4, hexAlpha(color, 0.10));
   g.addColorStop(1, hexAlpha(color, 0));
   ctx.fillStyle = g;
   ctx.beginPath();
@@ -2070,16 +2072,16 @@ function drawStar(ctx, x, y, r, color, { glint = false } = {}) {
   ctx.fill();
   g = ctx.createRadialGradient(x - R * 0.3, y - R * 0.34, R * 0.05, x, y, R);
   g.addColorStop(0, '#ffffff');
-  g.addColorStop(0.32, mixHex(color, '#ffffff', 0.55));
+  g.addColorStop(0.32, mixHex(color, '#ffffff', 0.42));
   g.addColorStop(0.8, color);
-  g.addColorStop(1, mixHex(color, '#050912', 0.4));
+  g.addColorStop(1, mixHex(color, '#2b4536', 0.36));
   ctx.fillStyle = g;
   ctx.beginPath();
   ctx.arc(x, y, R, 0, TAU);
   ctx.fill();
   if (glint && R >= 4) {
     ctx.save();
-    ctx.strokeStyle = hexAlpha(mixHex(color, '#ffffff', 0.7), 0.5);
+    ctx.strokeStyle = hexAlpha(mixHex(color, '#ffffff', 0.2), 0.5);
     ctx.lineWidth = 1;
     ctx.beginPath();
     ctx.moveTo(x - R * 1.9, y);
@@ -2094,12 +2096,12 @@ function drawStar(ctx, x, y, r, color, { glint = false } = {}) {
 function drawEnterBadge(ctx, x, y, color) {
   ctx.beginPath();
   ctx.arc(x, y, 8.5, 0, TAU);
-  ctx.fillStyle = 'rgba(7,13,28,0.9)';
+  ctx.fillStyle = 'rgba(255,255,255,0.94)';
   ctx.fill();
-  ctx.strokeStyle = hexAlpha(color, 0.95);
+  ctx.strokeStyle = hexAlpha(color, 0.9);
   ctx.lineWidth = 1.4;
   ctx.stroke();
-  ctx.fillStyle = mixHex(color, '#ffffff', 0.65);
+  ctx.fillStyle = mixHex(color, '#1f3328', 0.35);
   ctx.font = `700 13px ${FONT}`;
   ctx.textAlign = 'center';
   ctx.textBaseline = 'middle';
@@ -2110,12 +2112,12 @@ function drawToggleBadge(ctx, x, y, color, expanded) {
   ctx.save();
   ctx.beginPath();
   ctx.arc(x, y, 7.4, 0, TAU);
-  ctx.fillStyle = 'rgba(6,11,24,0.94)';
+  ctx.fillStyle = 'rgba(255,255,255,0.96)';
   ctx.fill();
-  ctx.strokeStyle = expanded ? hexAlpha(color, 0.95) : hexAlpha(mixHex(color, '#ffffff', 0.35), 0.95);
+  ctx.strokeStyle = hexAlpha(color, 0.9);
   ctx.lineWidth = 1.4;
   ctx.stroke();
-  ctx.strokeStyle = expanded ? hexAlpha(color, 0.95) : '#eaf2ff';
+  ctx.strokeStyle = expanded ? hexAlpha(color, 0.95) : '#3f5a49';
   ctx.lineWidth = 1.7;
   ctx.lineCap = 'round';
   ctx.beginPath();
@@ -2202,7 +2204,7 @@ function draw(now = performance.now()) {
       ctx.stroke();
     } else {
       ctx.globalAlpha = (hot ? 0.8 : 0.42) * lineAppear;
-      ctx.strokeStyle = hot ? 'rgba(160,195,255,0.9)' : 'rgba(120,150,215,0.5)';
+      ctx.strokeStyle = hot ? 'rgba(63,143,99,0.85)' : 'rgba(105,140,119,0.48)';
       ctx.lineWidth = hot ? 1.4 : 1;
       ctx.setLineDash([3, 6]);
       ctx.beginPath();
@@ -2311,13 +2313,13 @@ function draw(now = performance.now()) {
       ctx.textAlign = 'center';
       ctx.textBaseline = 'middle';
       const tw = ctx.measureText(txt).width;
-      ctx.fillStyle = incident ? 'rgba(30,64,140,0.95)' : 'rgba(9,16,36,0.88)';
+      ctx.fillStyle = incident ? 'rgba(230,244,235,0.96)' : 'rgba(255,255,255,0.92)';
       roundRectPath(ctx, cv.lx - tw / 2 - 5, cv.ly - 8.5, tw + 10, 17, 8);
       ctx.fill();
-      ctx.strokeStyle = incident ? 'rgba(150,190,255,0.85)' : 'rgba(120,150,220,0.35)';
+      ctx.strokeStyle = incident ? 'rgba(63,143,99,0.55)' : 'rgba(110,145,124,0.32)';
       ctx.lineWidth = 1;
       ctx.stroke();
-      ctx.fillStyle = incident ? '#eaf2ff' : '#a9bde3';
+      ctx.fillStyle = incident ? '#2b6a47' : '#5c7365';
       ctx.fillText(txt, cv.lx, cv.ly + 0.5);
       ctx.restore();
     }
@@ -2379,7 +2381,7 @@ function draw(now = performance.now()) {
       g.addColorStop(1, hexAlpha(n.color, 0.86));
       ctx.fillStyle = g;
       ctx.fill();
-      ctx.strokeStyle = hexAlpha('#ffffff', 0.5);
+      ctx.strokeStyle = hexAlpha('#ffffff', 0.9);
       ctx.lineWidth = 1;
       ctx.stroke();
       ctx.restore();
@@ -2391,7 +2393,7 @@ function draw(now = performance.now()) {
       ctx.beginPath();
       ctx.arc(p.x, p.y, r + 6, 0, TAU);
       ctx.setLineDash(n.id === state.linkFrom ? [] : [4, 4]);
-      ctx.strokeStyle = 'rgba(255,190,90,0.95)';
+      ctx.strokeStyle = 'rgba(217,138,31,0.95)';
       ctx.lineWidth = 2.1;
       ctx.stroke();
       ctx.setLineDash([]);
@@ -2400,7 +2402,7 @@ function draw(now = performance.now()) {
       const col = n.marked ? MARK_COLOR : n.color;
       ctx.beginPath();
       ctx.arc(p.x, p.y, r + 4, 0, TAU);
-      ctx.strokeStyle = isSel ? hexAlpha(mixHex(col, '#ffffff', 0.35), 0.95) : hexAlpha(col, 0.72);
+      ctx.strokeStyle = isSel ? hexAlpha(mixHex(col, '#1f3328', 0.25), 0.95) : hexAlpha(col, 0.62);
       ctx.lineWidth = isSel ? 2.1 : 1.3;
       ctx.stroke();
       if (isSel) {
@@ -2426,22 +2428,22 @@ function draw(now = performance.now()) {
     // 标签
     if (n.kind === 'domain') {
       const size = clamp(13 * Math.sqrt(k), 10, 14);
-      drawHaloText(ctx, truncate(n.topic, 12), p.x, p.y + r + 7, { size, weight: '600', color: isSel ? '#b9d3ff' : '#eef3ff' });
-      drawHaloText(ctx, n.isCore ? `${n.fileCount} 个文件 · 当前星系` : `${n.fileCount} 个文件 · 点击进入`, p.x, p.y + r + 7 + size + 3, { size: clamp(10 * Math.sqrt(k), 8.4, 10.6), color: '#8fa3c9' });
+      drawHaloText(ctx, truncate(n.topic, 12), p.x, p.y + r + 7, { size, weight: '600', color: isSel ? '#1f6a45' : '#1f2d25' });
+      drawHaloText(ctx, n.isCore ? `${n.fileCount} 个文件 · 当前星系` : `${n.fileCount} 个文件 · 点击进入`, p.x, p.y + r + 7 + size + 3, { size: clamp(10 * Math.sqrt(k), 8.4, 10.6), color: '#5f7568' });
     } else if (n.kind === 'group') {
       const size = clamp(12 * Math.sqrt(k), 9.4, 13.2);
-      const color = isSel ? '#b9d3ff' : '#e6edff';
+      const color = isSel ? '#1f6a45' : '#26382d';
       const lines = wrap2(n.topic, multiGroup ? 10 : 12);
       let ly = p.y + r + 7;
       drawHaloText(ctx, lines[0], p.x, ly, { size, weight: '600', color });
       if (lines[1]) { ly += size * 1.16; drawHaloText(ctx, lines[1], p.x, ly, { size, weight: '600', color }); }
       const sub = n.isCore ? `${n.fileCount} 个文件 · 当前文件夹` : (multiGroup ? `${n.fileCount} 个文件` : `${n.fileCount} 个文件 · 点击进入`);
-      drawHaloText(ctx, sub, p.x, ly + size + 3, { size: clamp(9.8 * Math.sqrt(k), 8.2, 10.5), color: '#8fa3c9' });
+      drawHaloText(ctx, sub, p.x, ly + size + 3, { size: clamp(9.8 * Math.sqrt(k), 8.2, 10.5), color: '#5f7568' });
     } else if (n.kind === 'lnode') {
       const showLabel = !manyNeurons || isSel || isHover || n.degree >= 3 || k >= 1.05 || Boolean(matches && matches.has(n.id));
       if (showLabel) {
         const size = clamp((n.external ? 10.4 : 11.2) * Math.sqrt(k), 8.2, 12.4);
-        const color = isSel ? '#b9d3ff' : (n.external ? '#b6c8e8' : (n.mark ? '#ffc37a' : '#e6edff'));
+        const color = isSel ? '#1f6a45' : (n.external ? '#54707a' : (n.mark ? '#a55f10' : '#26382d'));
         const lines = wrap2(`${n.external ? '↗ ' : ''}${n.mark ? '🏷 ' + n.mark : n.topic}`, n.external ? 11 : 12);
         let ly = p.y + r + (n.external ? 6 : 4.5);
         drawHaloText(ctx, lines[0], p.x, ly, { size, weight: isSel || n.mark ? '600' : '', color });
@@ -2449,22 +2451,22 @@ function draw(now = performance.now()) {
         if (isSel || isHover) {
           const sub = (n.external ? `外部文件：${n.mapTitle || '其他文件'}` : (n.section ? `分支：${n.section}` : '本文件 · 顶层 / 根'))
             + ` · 出 ${n.out} / 入 ${n.in} 条双链`;
-          drawHaloText(ctx, sub, p.x, ly + size + 3, { size: clamp(9.4 * Math.sqrt(k), 8, 10.2), color: '#8fa3c9' });
+          drawHaloText(ctx, sub, p.x, ly + size + 3, { size: clamp(9.4 * Math.sqrt(k), 8, 10.2), color: '#5f7568' });
         }
       }
     } else if (n.kind === 'more') {
       const size = clamp(11.2 * Math.sqrt(k), 9, 12.4);
       const lines = wrap2(n.topic, 13);
-      drawHaloText(ctx, lines[0], p.x, p.y + r + 6, { size, weight: '600', color: '#b9c8e6' });
-      if (lines[1]) drawHaloText(ctx, lines[1], p.x, p.y + r + 6 + size * 1.16, { size, weight: '600', color: '#b9c8e6' });
+      drawHaloText(ctx, lines[0], p.x, p.y + r + 6, { size, weight: '600', color: '#4f6658' });
+      if (lines[1]) drawHaloText(ctx, lines[1], p.x, p.y + r + 6 + size * 1.16, { size, weight: '600', color: '#4f6658' });
     } else {
       const size = clamp((n.isCenter ? 15 : 11.8) * Math.sqrt(k), 9.2, n.isCenter ? 15.5 : 13.2);
       const maxChars = n.isCenter ? 20 : (multiMap ? 11 : 13);
-      const color = isSel ? '#b9d3ff' : '#e6edff';
+      const color = isSel ? '#1f6a45' : '#26382d';
       const weight = n.isCenter || isSel ? '600' : '';
       if (n.isCenter) {
-        drawHaloText(ctx, truncate(n.topic, maxChars), p.x, p.y + r + 6, { size, weight, color: '#f4f7ff' });
-        drawHaloText(ctx, `${fmt(n.nodeCount)} 个节点 · 当前文件星系`, p.x, p.y + r + 6 + size + 3, { size: clamp(10 * Math.sqrt(k), 8.5, 10.6), color: '#8fa3c9' });
+        drawHaloText(ctx, truncate(n.topic, maxChars), p.x, p.y + r + 6, { size, weight, color: '#17281e' });
+        drawHaloText(ctx, `${fmt(n.nodeCount)} 个节点 · 当前文件星系`, p.x, p.y + r + 6 + size + 3, { size: clamp(10 * Math.sqrt(k), 8.5, 10.6), color: '#5f7568' });
       } else if (isSel || isHover || !manyMaps || k >= 1.08) {
         const lines = wrap2(n.topic, maxChars);
         drawHaloText(ctx, lines[0], p.x, p.y + r + 5, { size, weight, color });
@@ -2476,14 +2478,14 @@ function draw(now = performance.now()) {
     if (matches && matches.has(n.id)) {
       ctx.beginPath();
       ctx.arc(p.x, p.y, r + 6, 0, TAU);
-      ctx.strokeStyle = 'rgba(255,190,90,0.95)';
+      ctx.strokeStyle = 'rgba(217,138,31,0.95)';
       ctx.lineWidth = 2.2;
       ctx.stroke();
     } else if (matches && matchContainers && matchContainers.has(n.id)) {
       ctx.beginPath();
       ctx.arc(p.x, p.y, r + 7, 0, TAU);
       ctx.setLineDash([4, 4]);
-      ctx.strokeStyle = 'rgba(255,190,90,0.85)';
+      ctx.strokeStyle = 'rgba(217,138,31,0.85)';
       ctx.lineWidth = 1.8;
       ctx.stroke();
       ctx.setLineDash([]);
@@ -2508,7 +2510,7 @@ function draw(now = performance.now()) {
           : Math.max(10, (1 - easeOutCubic(tt)) * R * maxK + 10);
         ctx.save();
         ctx.globalAlpha = (dirOut ? (1 - tt) * 0.5 : (1 - tt) * (1 - tt) * 0.75 + 0.05);
-        ctx.strokeStyle = dirOut ? 'rgba(255,205,140,0.9)' : 'rgba(150,215,255,0.95)';
+        ctx.strokeStyle = dirOut ? 'rgba(214,146,40,0.85)' : 'rgba(46,136,150,0.8)';
         ctx.lineWidth = (dirOut ? 2.8 : 3.4) * (1 - tt) + 0.6;
         if (dirOut) ctx.setLineDash([9, 6]);
         ctx.beginPath();
@@ -2525,12 +2527,12 @@ function draw(now = performance.now()) {
       }
       const g = ctx.createRadialGradient(f.x, f.y, 0, f.x, f.y, 300);
       if (dirOut) {
-        g.addColorStop(0, `rgba(255,205,140,${0.16 * (1 - t)})`);
-        g.addColorStop(1, 'rgba(255,205,140,0)');
+        g.addColorStop(0, `rgba(214,146,40,${0.16 * (1 - t)})`);
+        g.addColorStop(1, 'rgba(214,146,40,0)');
       } else {
-        g.addColorStop(0, `rgba(125,195,255,${0.24 * (1 - t)})`);
-        g.addColorStop(0.4, `rgba(130,170,255,${0.1 * (1 - t)})`);
-        g.addColorStop(1, 'rgba(125,195,255,0)');
+        g.addColorStop(0, `rgba(56,150,140,${0.24 * (1 - t)})`);
+        g.addColorStop(0.4, `rgba(70,160,130,${0.1 * (1 - t)})`);
+        g.addColorStop(1, 'rgba(70,160,130,0)');
       }
       ctx.fillStyle = g;
       ctx.beginPath();
@@ -3160,7 +3162,7 @@ function onSearchPick(m) {
 function detailHead(label, color, onClose = null) {
   const head = make('div', 'gd-head');
   const dot = make('i');
-  dot.style.background = color || '#8fa3c8';
+  dot.style.background = color || '#7f9587';
   head.appendChild(dot);
   head.appendChild(make('span', '', label));
   const close = make('button', 'gd-close', '×');
@@ -3178,7 +3180,7 @@ function detailHead(label, color, onClose = null) {
 function homeHead(label, color) {
   const head = make('div', 'gd-head');
   const dot = make('i');
-  dot.style.background = color || '#7db0ff';
+  dot.style.background = color || '#3f8f63';
   head.appendChild(dot);
   head.appendChild(make('span', '', label));
   return head;
@@ -3195,7 +3197,7 @@ function renderPlaceholder() {
   const data = state.data;
   if (!data) return;
   if (scope === 'domains') {
-    els.detail.appendChild(homeHead('全部星系 · 信息预览', '#7db0ff'));
+    els.detail.appendChild(homeHead('全部星系 · 信息预览', '#3f8f63'));
     const c = data.counts || {};
     const doms = [...(data.domains || [])].sort((a, b) => (b.fileCount || 0) - (a.fileCount || 0));
     els.detail.appendChild(make('div', 'gd-topic', `全部 ${data.maps?.length || 0} 个文件 · ${doms.length} 个领域`));
@@ -3230,7 +3232,7 @@ function renderPlaceholder() {
     const rel = state.relIndex.get(m.id) || new Map();
     let total = 0;
     for (const r of rel.values()) total += r.strength;
-    els.detail.appendChild(homeHead('当前文件 · 信息预览', '#7db0ff'));
+    els.detail.appendChild(homeHead('当前文件 · 信息预览', '#3f8f63'));
     els.detail.appendChild(make('div', 'gd-topic', m.title || '（未命名文件）'));
     els.detail.appendChild(make('div', 'gd-path', m.folder || '未分类'));
     const meta = make('div', 'gd-meta');
@@ -3259,7 +3261,7 @@ function renderPlaceholder() {
   // 文件双链图谱 · 信息预览 / 空态
   const map = data.map || {};
   const c = data.counts || {};
-  els.detail.appendChild(homeHead('文件双链图谱 · 信息预览', '#7db0ff'));
+  els.detail.appendChild(homeHead('文件双链图谱 · 信息预览', '#3f8f63'));
   els.detail.appendChild(make('div', 'gd-topic', map.title || '（未命名文件）'));
   els.detail.appendChild(make('div', 'gd-path', (map.folder || '未分类') + ' · 只显示跳转双链，不显示脑图父子层级'));
   const meta = make('div', 'gd-meta');
@@ -3314,7 +3316,7 @@ function renderSearchPanel() {
   const hits = state.searchHits || [];
   const head = make('div', 'gd-head');
   const dot = make('i');
-  dot.style.background = '#f5a524';
+  dot.style.background = '#d98a1f';
   head.appendChild(dot);
   head.appendChild(make('span', '', `搜索「${state.search}」`));
   const close = make('button', 'gd-close', '×');
@@ -3776,7 +3778,7 @@ function renderLinkNodeDetail(node) {
 }
 
 function renderMoreDetail(node) {
-  els.detail.appendChild(detailHead('更多', node.color || '#8fa3c8'));
+  els.detail.appendChild(detailHead('更多', node.color || '#7f9587'));
   els.detail.appendChild(make('div', 'gd-topic', node.topic));
   if (node.moreKind === 'groups') {
     els.detail.appendChild(make('div', 'gd-hint', `这个领域的文件夹较多，画布只画出前 44 个文件夹星系；下面列出其余 ${node.groups?.length || 0} 个，点击进入。`));
@@ -4322,6 +4324,43 @@ function bindEvents() {
   });
 
   els.sideToggle?.addEventListener('click', () => toast('点画布上的星系 / 文件夹 / 文件看详情'));
+  // 独立网络图窗口 → 拼进主窗口（作为停靠面板）
+  if (EMBED) {
+    document.body.classList.add('embed');
+    if (els.dock) els.dock.classList.add('hidden');
+  } else if (els.dock) {
+    els.dock.addEventListener('click', () => {
+      if (!graphChannel) { toast('当前浏览器不支持跨窗口拼入'); return; }
+      const reqId = 'dock-' + Date.now().toString(36) + Math.random().toString(36).slice(2, 6);
+      let done = false;
+      const finish = (ok) => {
+        if (done) return;
+        done = true;
+        clearTimeout(timer);
+        graphChannel.removeEventListener('message', onMsg);
+        if (ok) {
+          els.dock.textContent = '已拼入主窗口';
+          setTimeout(() => { try { window.close(); } catch { /* ignore */ } }, 140);
+        } else {
+          els.dock.textContent = '未找到主窗口';
+          setTimeout(() => { els.dock.textContent = '⧉ 拼入主窗口'; }, 1800);
+        }
+      };
+      const onMsg = (ev) => {
+        const m = ev.data || {};
+        if (m.type === 'dock-panel-result' && m.reqId === reqId) finish(Boolean(m.ok));
+      };
+      graphChannel.addEventListener('message', onMsg);
+      const timer = setTimeout(() => finish(false), 1200);
+      try {
+        graphChannel.postMessage({
+          type: 'dock-panel-request',
+          reqId,
+          panel: { kind: 'graph', params: { mapId: state.mapId || INIT_MAP_ID || '', scope: state.scope === 'outline' ? 'outline' : '' } },
+        });
+      } catch { finish(false); }
+    });
+  }
 
   let resizeTimer = null;
   window.addEventListener('resize', () => {
@@ -4365,9 +4404,10 @@ function updateNavUI() {
 
 function syncUrl() {
   try {
-    if (state.scope === 'file' && state.mapId) history.replaceState(null, '', '/graph?mapId=' + encodeURIComponent(state.mapId));
-    else if (state.scope === 'outline' && state.mapId) history.replaceState(null, '', '/graph?scope=outline&mapId=' + encodeURIComponent(state.mapId));
-    else history.replaceState(null, '', '/graph');
+    const pre = EMBED ? 'embed=1&' : '';
+    if (state.scope === 'file' && state.mapId) history.replaceState(null, '', '/graph?' + pre + 'mapId=' + encodeURIComponent(state.mapId));
+    else if (state.scope === 'outline' && state.mapId) history.replaceState(null, '', '/graph?' + pre + 'scope=outline&mapId=' + encodeURIComponent(state.mapId));
+    else history.replaceState(null, '', '/graph' + (EMBED ? '?embed=1' : ''));
   } catch { /* ignore */ }
 }
 
@@ -4481,6 +4521,27 @@ function boot() {
   window.__neuronGraph = {
     get data() { return state.data; },
     get state() { return state; },
+    // 供主窗口停靠面板调用：跟随主视图切换到某个文件（保持当前范围：文件网络 / 双链图谱；领域总览不打断）
+    setMap(mapId, opts = {}) {
+      if (!mapId) return false;
+      const nextScope = opts.scope || (state.scope === 'domains' ? 'file' : state.scope);
+      if (state.mapId === mapId && state.scope === nextScope && state.data?.map?.id === mapId) return true;
+      state.mapId = mapId;
+      state.lastFileMapId = mapId;
+      state.scope = nextScope === 'outline' ? 'outline' : 'file';
+      state.selectedKey = null;
+      state.hoverKey = null;
+      state.pos.clear();
+      state.pairToken++;
+      state.navBack = [];
+      resetFocus();
+      updateScopeControls();
+      updateNavUI();
+      syncUrl();
+      loadGraph({ preserve: false, silent: true });
+      return true;
+    },
+    refresh() { return loadGraph({ preserve: true, silent: true }); },
     crumbs() { return buildCrumbs().map((c) => ({ ...c })); },
     renderCrumbs() { return [...document.querySelectorAll('#gCrumb .gc-item')].map((b) => b.textContent.trim()); },
     crumbKinds() { return buildCrumbs().map((c) => c.kind); },

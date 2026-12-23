@@ -119,9 +119,13 @@ try {
     let ib = await (await el.$('img')).boundingBox();
     // 普通左键 → 灯箱
     await page.mouse.click(ib.x + ib.width / 2, ib.y + ib.height / 2);
-    await sleep(300);
-    assert(await page.evaluate(() => !document.getElementById('lightbox').classList.contains('hidden')), '图片灯箱未打开');
-    await page.keyboard.press('Escape'); await sleep(200);
+    await sleep(500);
+    const docImg = await page.evaluate(() => ({
+      open: Boolean(document.querySelector('.dock-float .docp-img')?.getAttribute('src')),
+      title: document.querySelector('.dock-float .df-title')?.textContent || '',
+    }));
+    assert(docImg.open && /资料窗口/.test(docImg.title), '图片资料窗口未打开：' + JSON.stringify(docImg));
+    await page.keyboard.press('Escape'); await sleep(250);
     // 右键 → 编辑模式
     await page.mouse.click(ib.x + ib.width / 2, ib.y + ib.height / 2, { button: 'right' });
     await page.waitForFunction(() => !document.getElementById('imgMenu').classList.contains('hidden'), { timeout: 4000 });

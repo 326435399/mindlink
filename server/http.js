@@ -319,35 +319,63 @@ export function createHttpServer(vault) {
           const body = marked.parse(md, { gfm: true, breaks: false, async: false });
           const html = `<!doctype html><html lang="zh-CN"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>Neuron 使用说明</title><style>
           *{box-sizing:border-box}
-          body{margin:0;background:#f3f5f8;color:#1f2328;font-family:"Microsoft YaHei","PingFang SC","Noto Sans SC",system-ui,sans-serif;line-height:1.8;font-size:15px}
-          .help-top{position:sticky;top:0;z-index:5;display:flex;align-items:center;gap:10px;padding:9px 18px;background:#fff;border-bottom:1px solid #e3e6ea;font-size:13px}
-          .help-top b{font-size:14px;color:#1f2937}
-          .help-top a{color:#2f6fed;text-decoration:none;margin-left:auto}
+          body{margin:0;background:#eef4ef;color:#1f2d25;font-family:"Microsoft YaHei","PingFang SC","Noto Sans SC",system-ui,sans-serif;line-height:1.8;font-size:15px}
+          .help-top{position:sticky;top:0;z-index:5;display:flex;align-items:center;gap:10px;padding:9px 18px;background:rgba(255,255,255,.94);border-bottom:1px solid #dce8df;font-size:13px;backdrop-filter:blur(8px)}
+          .help-top b{font-size:14px;color:#2f7a52}
+          .help-top .hp-src{color:#7f9587}
+          .help-top a{color:#3f8f63;text-decoration:none}
           .help-top a:hover{text-decoration:underline}
-          .help-wrap{max-width:980px;margin:18px auto 60px;padding:26px 34px 40px;background:#fff;border:1px solid #e3e6ea;border-radius:12px;box-shadow:0 6px 24px rgba(15,25,45,.05)}
+          .help-top .hp-sp{flex:1}
+          #helpDock{height:28px;padding:0 11px;border-radius:8px;border:1px solid #b9d8c4;background:#e3f2e8;color:#2f7a52;cursor:pointer;font:inherit;font-size:12px}
+          #helpDock:hover{background:#d5ebdc}
+          body.help-embed .help-top{display:none}
+          .help-wrap{max-width:980px;margin:18px auto 60px;padding:26px 34px 40px;background:#fff;border:1px solid #dce8df;border-radius:12px;box-shadow:0 6px 24px rgba(31,61,44,.06)}
           h1,h2,h3,h4{line-height:1.4;margin:1.25em 0 .5em;font-weight:600}
-          h1{font-size:1.7em;border-bottom:1px solid #e3e6ea;padding-bottom:.35em;margin-top:.2em}
-          h2{font-size:1.3em;padding-top:.25em;border-top:1px solid #eef1f4;margin-top:1.7em}
-          h3{font-size:1.1em;color:#334155}
+          h1{font-size:1.7em;border-bottom:1px solid #dce8df;padding-bottom:.35em;margin-top:.2em;color:#1f2d25}
+          h2{font-size:1.3em;padding-top:.25em;border-top:1px solid #e6f0e9;margin-top:1.7em;color:#2b4a38}
+          h3{font-size:1.1em;color:#2f7a52}
           p{margin:.6em 0}
           ul,ol{padding-left:1.5em;margin:.55em 0}
           li{margin:.22em 0}
-          code{background:#f3f5f8;border-radius:4px;padding:.12em .4em;font-family:Consolas,"Courier New",monospace;font-size:.92em}
-          pre{background:#f6f8fa;border-radius:8px;padding:12px 14px;overflow:auto}
+          code{background:#eef5f0;border-radius:4px;padding:.12em .4em;font-family:Consolas,"Courier New",monospace;font-size:.92em;color:#28573f}
+          pre{background:#f4f9f5;border:1px solid #e0ece3;border-radius:8px;padding:12px 14px;overflow:auto}
           pre code{background:none;padding:0}
-          blockquote{margin:.8em 0;padding:.4em 1em;border-left:3px solid #d7dce3;color:#57606a;background:#fafbfc;border-radius:0 6px 6px 0}
+          blockquote{margin:.8em 0;padding:.4em 1em;border-left:3px solid #a9cdb8;color:#4c6555;background:#f4f9f5;border-radius:0 6px 6px 0}
           table{border-collapse:collapse;margin:.9em 0;width:100%;display:block;overflow-x:auto}
-          th,td{border:1px solid #d0d7de;padding:6px 10px;text-align:left;vertical-align:top;font-size:13.5px}
-          th{background:#f6f8fa;white-space:nowrap}
-          tr:nth-child(even) td{background:#fafbfc}
+          th,td{border:1px solid #cfe0d5;padding:6px 10px;text-align:left;vertical-align:top;font-size:13.5px}
+          th{background:#eef6f1;white-space:nowrap}
+          tr:nth-child(even) td{background:#f7fbf8}
           img{max-width:100%}
-          a{color:#2f6fed}
-          hr{border:0;border-top:1px solid #e3e6ea;margin:1.5em 0}
+          a{color:#3f8f63}
+          hr{border:0;border-top:1px solid #dce8df;margin:1.5em 0}
           @media (max-width:700px){.help-wrap{margin:0;border-radius:0;border:0;padding:18px 16px 40px}}
-          .help-toc{font-size:12.5px;color:#64748b;margin:0 0 10px}
+          .help-toc{font-size:12.5px;color:#5f7568;margin:0 0 10px}
           </style></head><body>
-          <div class="help-top"><b>Neuron 使用说明</b><span style="color:#94a3b8">docs/使用说明.md</span><a href="/" target="_self">← 回到 Neuron</a></div>
-          <div class="help-wrap">${body}</div></body></html>`;
+          <div class="help-top"><b>Neuron 使用说明</b><span class="hp-src">docs/使用说明.md</span><span class="hp-sp"></span><button id="helpDock" type="button" title="把使用说明作为一个面板拼进主窗口（像 Unity 一样停靠 / 分屏）">⧉ 拼入主窗口</button><a href="/" target="_self">← 回到 Neuron</a></div>
+          <div class="help-wrap">${body}</div>
+          <script>
+            (function () {
+              if (new URLSearchParams(location.search).has('embed')) { document.body.classList.add('help-embed'); return; }
+              var btn = document.getElementById('helpDock');
+              var ch = typeof BroadcastChannel !== 'undefined' ? new BroadcastChannel('mindlink-windows') : null;
+              if (!ch) { btn.style.display = 'none'; return; }
+              btn.addEventListener('click', function () {
+                var reqId = 'dock-' + Date.now().toString(36) + Math.random().toString(36).slice(2, 6);
+                var timer = setTimeout(function () { btn.textContent = '未找到主窗口'; setTimeout(function () { btn.textContent = '⧉ 拼入主窗口'; }, 1800); }, 900);
+                function onMsg(ev) {
+                  var m = ev.data || {};
+                  if (m.type !== 'dock-panel-result' || m.reqId !== reqId) return;
+                  clearTimeout(timer);
+                  if (!m.ok) { btn.textContent = '拼入失败'; setTimeout(function () { btn.textContent = '⧉ 拼入主窗口'; }, 1800); return; }
+                  ch.removeEventListener('message', onMsg);
+                  btn.textContent = '已拼入主窗口';
+                  setTimeout(function () { try { window.close(); } catch (e) {} }, 120);
+                }
+                ch.addEventListener('message', onMsg);
+                ch.postMessage({ type: 'dock-panel-request', reqId: reqId, panel: { kind: 'help', params: {} } });
+              });
+            })();
+          </script></body></html>`;
           res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8', 'Cache-Control': 'no-cache' });
           return res.end(html);
         } catch (err) {

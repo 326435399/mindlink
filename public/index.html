@@ -6,6 +6,7 @@
   <title>MindLink · Neuron 知识网络</title>
   <link rel="stylesheet" href="/vendor/mind-elixir/MindElixir.css">
   <link rel="stylesheet" href="/static/style.css">
+  <link rel="stylesheet" href="/static/dock.css">
 </head>
 <body>
   <div id="app">
@@ -22,9 +23,10 @@
       </div>
       <div class="actions">
         <span id="saveStatus" class="save-status"></span>
-        <button id="btnRefWin" class="btn" title="在新窗口打开一份完整工作窗口（可编辑，与主窗口同步；可多开、拖到任意屏幕）；按住 Shift 点击链接也会新开参考窗">参考窗</button>
-        <button id="btnGraphWin" class="btn" title="打开 Neuron 网络图（与脑图互补，只画跳转双链）：当前文件看关联文件 / 双链图谱，全部文件看领域总览（独立窗口可多开）">网络图</button>
-        <button id="btnHelp" class="btn" title="打开使用说明（新标签页；也培训/查快捷键用）">说明</button>
+        <button id="btnRefWin" class="btn" title="在新窗口打开一份完整工作窗口（可编辑，与主窗口同步；可多开、拖到任意屏幕）；Shift+点击 = 直接拼进主窗口作为一个面板；按住 Shift 点击链接也会新开参考窗">参考窗</button>
+        <button id="btnGraphWin" class="btn" title="打开 Neuron 网络图（与脑图互补，只画跳转双链）：当前文件看关联文件 / 双链图谱，全部文件看领域总览；Shift+点击 = 直接拼进主窗口作为一个面板（独立窗口可多开）">网络图</button>
+        <button id="btnHelp" class="btn" title="打开使用说明（新标签页；Shift+点击 = 拼进主窗口）">说明</button>
+        <button id="btnDock" class="btn" title="布局与拼窗（Unity 风格）：拼入网络图 / 参考视图 / 说明；保存布局、读取布局、重置布局；拖动标签页可分屏，拖出可浮动或独立窗口">布局 ▾</button>
         <button id="btnEmbedSide" class="btn hidden" title="展开 Neuron 库（左栏）">☰ 库</button>
         <button id="btnInspOpen" class="btn hidden" title="展开右侧节点面板">◧ 节点</button>
         <button id="btnNew" class="btn" title="新建一张空脑图">新建</button>
@@ -35,6 +37,7 @@
         <button id="btnSaveFile" class="btn" title="把当前脑图另存为一个 .lcyx 单文件（自己选保存位置；含图片 / 视频 / 文档附件，以后点「打开」选它即可）">另存</button>
         <button id="btnExport" class="btn" title="把全部脑图和图片 / 视频 / 文档打包成一个备份文件（.mlpack），换电脑恢复全部">导出全部</button>
         <button id="btnRefLinkHost" class="btn hidden" title="把当前查看的节点链接到打开它的窗口里选中的节点">🔗 链到宿主窗</button>
+        <button id="btnRefDock" class="btn hidden" title="把这个独立参考窗作为面板拼进主窗口（像 Unity 一样停靠 / 分屏）">⧉ 拼入主窗</button>
       </div>
     </header>
 
@@ -61,63 +64,75 @@
         <div id="sidebarResizer" class="sidebar-resizer" title="拖动调整 Neuron 库宽度（160–460px），双击恢复默认"></div>
       </aside>
 
-      <main id="workspace">
-        <div id="map"></div>
-        <div id="editBadge" class="edit-badge hidden">✏️ 编辑模式 · 拖右下角手柄调整图片 / 视频大小 · 右键可退出 / Esc</div>
-        <div id="emptyState" class="empty-state">
-          <div class="empty-title">还没有打开 Neuron</div>
-          <div class="empty-sub">左侧选一份 Neuron，或点右上角「新建 / 导入 XMind」</div>
-        </div>
-      </main>
-
-      <aside id="inspector">
-        <div class="side-head">
-          <span>节点</span>
-          <span class="side-head-tools"><button id="btnInspToggle" class="icon-btn small" title="收起节点面板（腾出更多编辑空间）">»</button></span>
-        </div>
-        <div id="inspectorEmpty" class="hint">选中一个节点，查看它的备注、跳转链接和反向引用。<br><br>统一约定：<b>单击</b> = 内置查看 / 跳转 · <b>Shift+单击</b> = 用系统默认程序 / 新窗口打开 · <b>右键</b> = 更多菜单</div>
-        <div id="inspectorBody" class="hidden">
-          <div class="field">
-            <div class="label">主题</div>
-            <div id="nodeTopic" class="topic-text"></div>
+      <div id="dockRoot" class="dock-root">
+        <div id="dockLayout" class="dock-layout"></div>
+        <div id="dockFloatLayer" class="dock-float-layer"></div>
+        <div id="dockDropMark" class="dock-drop-mark hidden"></div>
+      </div>
+      <!-- 主脑图面板：停靠系统接管后会被放进布局组；默认重置布局只有它铺满 -->
+      <section id="mapPanel" class="map-panel-src">
+        <div class="map-panel-row">
+          <div class="map-main">
+            <main id="workspace">
+              <div id="map"></div>
+              <div id="editBadge" class="edit-badge hidden">✏️ 编辑模式 · 拖右下角手柄调整图片 / 视频大小 · 右键可退出 / Esc</div>
+              <div id="emptyState" class="empty-state">
+                <div class="empty-title">还没有打开 Neuron</div>
+                <div class="empty-sub">左侧选一份 Neuron，或点右上角「新建 / 导入 XMind」</div>
+              </div>
+            </main>
           </div>
-          <div class="field">
-            <div class="label">图片 / GIF</div>
-            <div id="nodeImageBox" class="image-box"></div>
-            <div class="img-actions">
-              <button id="btnPickImage" class="btn small" type="button">＋ 添加图片 / GIF</button>
-              <button id="btnRemoveImage" class="btn small hidden" type="button">移除图片</button>
+          <aside id="inspector">
+            <div class="side-head">
+              <span>节点</span>
+              <span class="side-head-tools"><button id="btnInspToggle" class="icon-btn small" title="收起节点面板（腾出更多编辑空间）">»</button></span>
             </div>
-            <input id="imageFileInput" type="file" accept="image/png,image/jpeg,image/gif,image/webp,image/svg+xml,image/bmp" hidden>
-            <div class="hint-inline">支持 PNG / JPG / GIF 动图；<b>单击图片</b>：内置放大 · <b>Shift+单击</b>：用系统默认程序打开 · 右键：查看大图 / 外部打开 / 复制；也可 Ctrl+V 粘贴或把图片拖到节点上</div>
-          </div>
-          <div class="field">
-            <div class="label">视频与文档</div>
-            <div id="mediaList" class="media-list"></div>
-            <div class="media-actions">
-              <button id="btnPickVideo" class="btn small" type="button">＋ 视频</button>
-              <button id="btnPickDoc" class="btn small" type="button">＋ 文档</button>
+            <div id="inspectorEmpty" class="hint">选中一个节点，查看它的备注、跳转链接和反向引用。<br><br>统一约定：<b>单击</b> = 内置查看 / 跳转 · <b>Shift+单击</b> = 用系统默认程序 / 新窗口打开 · <b>右键</b> = 更多菜单</div>
+            <div id="inspectorBody" class="hidden">
+              <div class="field">
+                <div class="label">主题</div>
+                <div id="nodeTopic" class="topic-text"></div>
+              </div>
+              <div class="field">
+                <div class="label">图片 / GIF</div>
+                <div id="nodeImageBox" class="image-box"></div>
+                <div class="img-actions">
+                  <button id="btnPickImage" class="btn small" type="button">＋ 添加图片 / GIF</button>
+                  <button id="btnRemoveImage" class="btn small hidden" type="button">移除图片</button>
+                </div>
+                <input id="imageFileInput" type="file" accept="image/png,image/jpeg,image/gif,image/webp,image/svg+xml,image/bmp" hidden>
+                <div class="hint-inline">支持 PNG / JPG / GIF 动图；<b>单击图片</b>：内置放大 · <b>Shift+单击</b>：用系统默认程序打开 · 右键：查看大图 / 外部打开 / 复制；也可 Ctrl+V 粘贴或把图片拖到节点上</div>
+              </div>
+              <div class="field">
+                <div class="label">视频与文档</div>
+                <div id="mediaList" class="media-list"></div>
+                <div class="media-actions">
+                  <button id="btnPickVideo" class="btn small" type="button">＋ 视频</button>
+                  <button id="btnPickDoc" class="btn small" type="button">＋ 文档</button>
+                </div>
+                <button id="btnAddUrl" class="btn small wide" type="button">＋ 外部视频链接（B站 / YouTube / 直链）</button>
+                <input id="videoFileInput" type="file" accept="video/*,.mp4,.webm,.m4v,.mov,.mkv,.ts,.m2ts,.mts,.avi,.wmv,.flv,.ogv,.ogg,.3gp,.mpg,.mpeg" hidden>
+                <input id="docFileInput" type="file" accept=".md,.markdown,.txt,.pdf,.docx,.doc" hidden>
+                <div class="hint-inline">文档支持 Markdown / TXT / PDF / Word(.docx)；视频支持 mp4 / webm / mkv / ts / avi / mov / flv / wmv 等常见格式（部分格式自动转成 mp4 播放），也可把文件拖到节点上。<br><b>单击</b>：内置阅读 / 播放 · <b>Shift+单击</b>：用系统默认程序打开 · <b>右键</b>：更多菜单</div>
+              </div>
+              <div class="field">
+                <div class="label">备注 <span class="label-tip">（可被全局搜索）</span></div>
+                <textarea id="nodeNote" rows="4" placeholder="给这个节点写点补充说明…"></textarea>
+              </div>
+              <div class="field">
+                <div class="label">跳转链接（出链）<span class="label-tip">（双向：对方出链里也有它）</span></div>
+                <div id="outLinks" class="link-list"></div>
+                <button id="btnAddLink" class="btn small">＋ 添加跳转链接 / 引用整张 Neuron</button>
+              </div>
+              <div class="field">
+                <div class="label">反向链接<span class="label-tip">（仅单向引用它的节点；双向链接见上方出链）</span></div>
+                <div id="backLinks" class="link-list"></div>
+              </div>
             </div>
-            <button id="btnAddUrl" class="btn small wide" type="button">＋ 外部视频链接（B站 / YouTube / 直链）</button>
-            <input id="videoFileInput" type="file" accept="video/*,.mp4,.webm,.m4v,.mov,.mkv,.ts,.m2ts,.mts,.avi,.wmv,.flv,.ogv,.ogg,.3gp,.mpg,.mpeg" hidden>
-            <input id="docFileInput" type="file" accept=".md,.markdown,.txt,.pdf,.docx,.doc" hidden>
-            <div class="hint-inline">文档支持 Markdown / TXT / PDF / Word(.docx)；视频支持 mp4 / webm / mkv / ts / avi / mov / flv / wmv 等常见格式（部分格式自动转成 mp4 播放），也可把文件拖到节点上。<br><b>单击</b>：内置阅读 / 播放 · <b>Shift+单击</b>：用系统默认程序打开 · <b>右键</b>：更多菜单</div>
-          </div>
-          <div class="field">
-            <div class="label">备注 <span class="label-tip">（可被全局搜索）</span></div>
-            <textarea id="nodeNote" rows="4" placeholder="给这个节点写点补充说明…"></textarea>
-          </div>
-          <div class="field">
-            <div class="label">跳转链接（出链）<span class="label-tip">（双向：对方出链里也有它）</span></div>
-            <div id="outLinks" class="link-list"></div>
-            <button id="btnAddLink" class="btn small">＋ 添加跳转链接 / 引用整张 Neuron</button>
-          </div>
-          <div class="field">
-            <div class="label">反向链接<span class="label-tip">（仅单向引用它的节点；双向链接见上方出链）</span></div>
-            <div id="backLinks" class="link-list"></div>
-          </div>
+          </aside>
         </div>
-      </aside>
+        <div id="bookmarkBar" class="bookmark-bar hidden" aria-label="书签页"></div>
+      </section>
     </div>
 
     <div id="linkPicker" class="modal hidden">
@@ -190,34 +205,6 @@
       <div class="im-tip">打不开默认程序？用「打开文件所在位置」或「复制文件路径」手动找到文件再打开</div>
     </div>
 
-    <!-- 图片放大灯箱 -->
-    <div id="lightbox" class="lightbox hidden">
-      <button id="lbClose" class="lb-close" type="button" title="关闭 (Esc)">×</button>
-      <div id="lbStage" class="lb-stage"><img id="lbImg" alt="图片预览"></div>
-      <div class="lb-bar">
-        <span id="lbCaption"></span>
-        <button id="lbOpen" class="lb-open" type="button" title="用系统默认程序打开这张图片（等同 Shift+单击图片）">↗ 用系统默认程序打开</button>
-        <span class="lb-hint">点击图片切换「适应窗口 / 原始大小」· Shift+单击用系统默认程序打开 · Esc 关闭</span>
-      </div>
-    </div>
-
-    <!-- 视频 / 文档查看器 -->
-    <div id="mediaModal" class="modal hidden">
-      <div class="modal-box wide">
-        <div class="modal-head">
-          <span id="mediaModalTitle">预览</span>
-          <span class="modal-head-tools">
-            <button id="mediaModalFloat" class="mm-open hidden" type="button" title="悬浮播放：关掉大弹窗，视频固定在角落小窗，主窗口继续浏览资料 / 记笔记（可拖动、改大小、记住位置）">📌 悬浮播放</button>
-            <button id="mediaModalPip" class="mm-open hidden" type="button" title="画中画：视频悬浮在最上层系统小窗，可边看边在任意软件记笔记">⧉ 画中画</button>
-            <button id="mediaModalWin" class="mm-open hidden" type="button" title="在新的独立浏览器窗口打开播放器（可并排 / 拖到副屏）">🪟 独立窗口</button>
-            <button id="mediaModalExternal" class="mm-open hidden" type="button" title="用系统默认程序打开原文件（等同 Shift+单击）">↗ 默认程序打开</button>
-            <button id="mediaModalClose" class="icon-btn" title="关闭">×</button>
-          </span>
-        </div>
-        <div id="mediaModalBody" class="media-modal-body"></div>
-      </div>
-    </div>
-
     <!-- 外部视频链接 -->
     <div id="urlModal" class="modal hidden">
       <div class="modal-box">
@@ -234,20 +221,6 @@
       </div>
     </div>
 
-    <!-- 悬浮播放器：内嵌固定小窗，看视频的同时继续浏览节点 / 记笔记（可拖动、可缩放、记住位置） -->
-    <div id="floatPlayer" class="float-player hidden" role="dialog" aria-label="悬浮播放器">
-      <div id="fpHead" class="fp-head" title="按住这里拖动 · 拖右下角改大小">
-        <span class="fp-ico">▶</span>
-        <span id="fpTitle" class="fp-title">视频播放</span>
-        <span class="fp-tools">
-          <button id="fpPip" class="fp-btn hidden" type="button" title="画中画：视频悬浮在最上层，可边看边在任意窗口记笔记">⧉ 画中画</button>
-          <button id="fpWin" class="fp-btn" type="button" title="在独立浏览器窗口打开播放器（可并排 / 拖到副屏）">🪟</button>
-          <button id="fpClose" class="fp-btn fp-close" type="button" title="关闭悬浮播放">×</button>
-        </span>
-      </div>
-      <div id="fpBody" class="fp-body"></div>
-    </div>
-
     <!-- 分类文件夹对话框（新建 / 重命名 / 移动脑图） -->
     <div id="libModal" class="modal hidden">
       <div class="modal-box lib-modal-box">
@@ -259,6 +232,22 @@
         <div class="url-actions">
           <button id="libModalCancel" class="btn" type="button">取消</button>
           <button id="libModalOk" class="btn primary" type="button">确定</button>
+        </div>
+      </div>
+    </div>
+
+    <!-- 通用文字输入弹窗：保存布局命名 / 书签改名等 -->
+    <div id="promptModal" class="modal hidden">
+      <div class="modal-box prompt-box">
+        <div class="modal-head">
+          <span id="promptTitle">输入</span>
+          <button id="promptClose" class="icon-btn" title="关闭">×</button>
+        </div>
+        <input id="promptInput" type="text" autocomplete="off" spellcheck="false">
+        <div id="promptTip" class="prompt-tip"></div>
+        <div class="url-actions">
+          <button id="promptCancel" class="btn" type="button">取消</button>
+          <button id="promptOk" class="btn primary" type="button">确定</button>
         </div>
       </div>
     </div>

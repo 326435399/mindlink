@@ -11,10 +11,15 @@ import {
   diffRuns,
 } from '/static/rich-runs.js';
 import { assetPathOf, openWithSystemApp } from '/static/open-utils.js';
+import { createDock } from '/static/dock.js';
 
 const PAGE_PARAMS = new URLSearchParams(location.search);
 // 所有窗口（主窗口 / 参考窗）都是完整功能的工作窗口（可编辑、可连主窗）；ref 只标记「从链接 / 参考窗打开」
 const IS_REF = PAGE_PARAMS.has('ref');
+// embed = 被停靠面板 / 内嵌参考视图加载（隐藏多余按钮、默认收起左右栏、不写全局界面偏好）
+const IS_EMBED = PAGE_PARAMS.has('embed');
+// 书签页是主窗口专属功能（参考窗 / 独立参考窗 / 内嵌面板不显示书签栏与书签操作）
+const BOOKMARKS_ENABLED = !IS_REF && !IS_EMBED;
 // 每个窗口一个客户端标识：保存时随请求带给服务端，用于多窗口实时同步时跳过自己
 const CLIENT_ID = (typeof crypto !== 'undefined' && crypto.randomUUID)
   ? crypto.randomUUID()
@@ -27,6 +32,7 @@ const els = {
   btnGraphWin: $('btnGraphWin'),
   btnHelp: $('btnHelp'),
   btnRefLinkHost: $('btnRefLinkHost'),
+  btnRefDock: $('btnRefDock'),
   btnEmbedSide: $('btnEmbedSide'),
   sidebar: $('sidebar'),
   sidebarResizer: $('sidebarResizer'),
@@ -89,12 +95,6 @@ const els = {
   rmUnlink: $('rmUnlink'),
   rmClear: $('rmClear'),
   // 灯箱 / 查看器 / 外链弹窗 / 图片右键菜单
-  lightbox: $('lightbox'),
-  lbClose: $('lbClose'),
-  lbStage: $('lbStage'),
-  lbImg: $('lbImg'),
-  lbCaption: $('lbCaption'),
-  lbOpen: $('lbOpen'),
   imgMenu: $('imgMenu'),
   imRemove: $('imRemove'),
   editBadge: $('editBadge'),
@@ -118,21 +118,20 @@ const els = {
   amExternal: $('amExternal'),
   amLocate: $('amLocate'),
   amCopyPath: $('amCopyPath'),
-  mediaModal: $('mediaModal'),
-  mediaModalTitle: $('mediaModalTitle'),
-  mediaModalBody: $('mediaModalBody'),
-  mediaModalFloat: $('mediaModalFloat'),
-  mediaModalPip: $('mediaModalPip'),
-  mediaModalWin: $('mediaModalWin'),
-  mediaModalExternal: $('mediaModalExternal'),
-  mediaModalClose: $('mediaModalClose'),
-  floatPlayer: $('floatPlayer'),
-  fpHead: $('fpHead'),
-  fpTitle: $('fpTitle'),
-  fpBody: $('fpBody'),
-  fpPip: $('fpPip'),
-  fpWin: $('fpWin'),
-  fpClose: $('fpClose'),
+  btnDock: $('btnDock'),
+  dockRoot: $('dockRoot'),
+  dockLayout: $('dockLayout'),
+  dockFloatLayer: $('dockFloatLayer'),
+  dockDropMark: $('dockDropMark'),
+  mapPanel: $('mapPanel'),
+  bookmarkBar: $('bookmarkBar'),
+  promptModal: $('promptModal'),
+  promptTitle: $('promptTitle'),
+  promptInput: $('promptInput'),
+  promptTip: $('promptTip'),
+  promptOk: $('promptOk'),
+  promptCancel: $('promptCancel'),
+  promptClose: $('promptClose'),
   urlModal: $('urlModal'),
   urlInput: $('urlInput'),
   urlConfirm: $('urlConfirm'),
@@ -175,6 +174,11 @@ const state = {
   inspCollapsed: false,
   lastFocus: null, // { nodeId, scale } 用于 F 键在「聚焦选中」与「回到全局」间切换
   pendingExternalMapId: null, // 另一个窗口保存了当前图，等本地空下来再同步
+  autoFitView: true, // 画布是否处于「自动适应」状态（停靠面板 / 视口尺寸变化时自动重新适应）
+  enhancePending: false, // 画布隐藏期间有待套用的节点增强（图片/富文本/角标等），显示时补上
+  bookmarks: [], // 当前文件的底部书签页（随脑图文件保存）
+  bookmarkPage: 0, // 书签栏当前页（每页 BOOKMARK_PAGE_SIZE 个）
+  bookmarkEditingId: null,
   editMode: (() => { try { return localStorage.getItem('mindlink.editMode') === '1'; } catch { return false; } })(), // 图片/视频编辑模式：左键不放大，拖手柄缩放
 };
 
@@ -217,7 +221,14 @@ function setSaveStatus(text) {
 }
 
 function nextFrame() {
-  return new Promise((resolve) => requestAnimationFrame(() => resolve()));
+  // 后台窗口 / 被遮挡的窗口里 requestAnimationFrame 会被暂停或极大节流：
+  // 用 setTimeout 兜底，保证多窗口同步、打开脑图等流程不会卡在等下一帧上
+  return new Promise((resolve) => {
+    let done = false;
+    const fin = () => { if (done) return; done = true; resolve(); };
+    try { requestAnimationFrame(fin); } catch { fin(); }
+    setTimeout(fin, 64);
+  });
 }
 
 function make(tag, className, text) {
@@ -521,7 +532,8 @@ function buildMapItem(meta, depth = 0) {
   item.draggable = true;
   item.addEventListener('dragstart', (e) => {
     e.dataTransfer.setData('text/mindlink-map', meta.id);
-    e.dataTransfer.effectAllowed = 'move';
+    e.dataTransfer.effectAllowed = 'copyMove';
+    setResourceDrag(e, { r: 'map', mapId: meta.id, title: meta.title || '脑图' });
     item.classList.add('dragging');
   });
   item.addEventListener('dragend', () => item.classList.remove('dragging'));
@@ -765,11 +777,11 @@ async function deleteMap(meta) {
 }
 
 // ---------------- 脑图挂载 ----------------
-// 固定为 XMind 逻辑图（右向）风格：白底卡片 + 灰色细边 + 暖色分支线
+// 固定为 XMind 逻辑图（右向）风格：XMind 浅绿护眼主题 —— 浅绿画布 + 白色卡片 + 绿色主干 + 柔和分支线
 const ML_THEME = {
   ...MindElixir.THEME,
-  name: 'MindLink Light',
-  palette: ['#e8813a', '#e25b45', '#d7a13c', '#3f9e6e', '#3d8bd9', '#8a6bd6', '#cf5c94', '#6b7280'],
+  name: 'MindLink Green',
+  palette: ['#4c9e72', '#d99a45', '#5a93c9', '#c97a68', '#8879c9', '#c0779f', '#5ea98d', '#7c8f84'],
   cssVar: {
     ...MindElixir.THEME.cssVar,
     '--node-gap-x': '26px',
@@ -778,21 +790,21 @@ const ML_THEME = {
     '--main-gap-y': '32px',
     '--root-radius': '10px',
     '--main-radius': '8px',
-    '--root-color': '#1f2328',
-    '--root-bgcolor': '#ffffff',
-    '--root-border-color': '#8d949e',
-    '--main-border': '1px solid #c9ced6',
-    '--main-color': '#1f2328',
+    '--root-color': '#1f2d25',
+    '--root-bgcolor': '#eef7f1',
+    '--root-border-color': '#3f8f63',
+    '--main-border': '1px solid #c9dccf',
+    '--main-color': '#1f2d25',
     '--main-bgcolor': '#ffffff',
     '--main-bgcolor-transparent': '#ffffff',
     '--topic-padding': '4px 8px',
-    '--color': '#4b5563',
-    '--bgcolor': '#f6f7f9',
-    '--selected': '#2f6fed',
-    '--accent-color': '#e8813a',
-    '--panel-color': '#333333',
+    '--color': '#33473b',
+    '--bgcolor': 'transparent',
+    '--selected': '#3f8f63',
+    '--accent-color': '#4c9e72',
+    '--panel-color': '#1f2d25',
     '--panel-bgcolor': '#ffffff',
-    '--panel-border-color': '#e5e7eb',
+    '--panel-border-color': '#dce8df',
     '--map-padding': '40px 60px',
   },
 };
@@ -847,6 +859,7 @@ function zoomCanvasTo(next, pivot) {
   const wx = (px - x) / cur;
   const wy = (py - y) / cur;
   applyCanvasView(px - wx * target, py - wy * target, target);
+  state.autoFitView = false;
   try { mind.bus.fire('scale', target); } catch { /* ignore */ }
   return true;
 }
@@ -871,12 +884,14 @@ function fitCanvasView() {
       const rx = (rr.left + rr.width / 2 - nr.left) / cur;
       const ry = (rr.top + rr.height / 2 - nr.top) / cur;
       applyCanvasView(cw / 2 - rx * scale, ch / 2 - ry * scale, scale);
+      state.autoFitView = true;
       try { mind.bus.fire('scale', scale); } catch { /* ignore */ }
       return;
     }
   }
   const scale = fit;
   applyCanvasView((cw - nw * scale) / 2, (ch - nh * scale) / 2, scale);
+  state.autoFitView = true;
   try { mind.bus.fire('scale', scale); } catch { /* ignore */ }
 }
 
@@ -891,6 +906,7 @@ function centerCanvasView() {
   const dx = cr.left + cr.width / 2 - (rr.left + rr.width / 2);
   const dy = cr.top + cr.height / 2 - (rr.top + rr.height / 2);
   applyCanvasView(x + dx, y + dy, mind.scaleVal || 1);
+  state.autoFitView = false;
 }
 
 function installCanvasView() {
@@ -1067,6 +1083,7 @@ function decorateNodeContextMenu(nodeId) {
     list.appendChild(li);
   };
   addMarkItem();
+  addBookmarkMenuItems(list, nodeId);
   if (links.length) {
     const sep = document.createElement('li');
     sep.className = 'ml-ctx-sep';
@@ -1217,7 +1234,11 @@ async function mountMind(data) {
   installCanvasView();
   mind.bus.addListener('operation', (op) => {
     // 正在编辑节点文字时，先别用富文本渲染覆盖编辑器
-    if (op?.name === 'beginEdit' && op.target?.id) state.editingNodeId = op.target.id;
+    if (op?.name === 'beginEdit') {
+      if (op.target?.id) state.editingNodeId = op.target.id;
+      scheduleApply();
+      return; // 只是进入编辑（还没改数据）：不保存，避免编辑中途把旧内容存盘冲掉其它窗口的实时草稿
+    }
     if (op?.name === 'finishEdit') state.editingNodeId = null;
     scheduleApply();
     if (state.silent) return;
@@ -1389,6 +1410,8 @@ async function openMap(mapId, { nodeId = null, pushHistory = true, focus = false
     state.links = rec.links || {};
     state.resolvedLinks = rec.resolvedLinks || {};
     state.incomingLinks = rec.incomingLinks || {};
+    state.bookmarks = Array.isArray(rec.bookmarks) ? rec.bookmarks : [];
+    state.bookmarkEditingId = null;
     state.selectedNodeId = null;
     els.mapTitle.textContent = rec.title;
     els.emptyState.classList.add('hidden');
@@ -1424,6 +1447,10 @@ async function openMap(mapId, { nodeId = null, pushHistory = true, focus = false
     if (pushHistory) pushHistoryEntry({ mapId: rec.id, nodeId: nodeId || null });
     updateNavButtons();
     setSaveStatus('已保存');
+    // 停靠工作区联动：脑图标签标题、跟随当前文件的网络图面板、底部书签栏
+    try { dock?.setTitle('map', state.title ? '脑图 · ' + state.title : '脑图'); } catch { /* ignore */ }
+    syncDockedGraphs(rec.id);
+    renderBookmarks();
   } catch (err) {
     toast(err.message || '打开失败');
   }
@@ -1568,7 +1595,7 @@ async function saveNow() {
   state.dirty = false;
   setSaveStatus('保存中…');
   try {
-    const payload = { title: state.title, data: serializeCurrentData(), links: state.links };
+    const payload = { title: state.title, data: serializeCurrentData(), links: state.links, bookmarks: state.bookmarks || [] };
     const saved = await api(`/api/maps/${state.currentMapId}`, jsonOptions('PUT', payload));
     state.links = saved.links || {};
     state.resolvedLinks = saved.resolvedLinks || {};
@@ -1585,6 +1612,10 @@ async function saveNow() {
     const ss = String(t.getSeconds()).padStart(2, '0');
     setSaveStatus(`已保存 ${hh}:${mm}:${ss}`);
     if (state.pendingExternalMapId === state.currentMapId) setTimeout(() => { applyPendingExternal(); }, 30);
+    // 同时用 BroadcastChannel 通知同浏览器的其它窗口（与 SSE 互为兜底，响应更快）
+    try {
+      windowChannel?.postMessage({ type: 'map-updated', mapId: saved.id, updatedAt: saved.updatedAt, title: saved.title, source: CLIENT_ID });
+    } catch { /* ignore */ }
     return saved;
   } catch (err) {
     state.dirty = true;
@@ -1622,6 +1653,10 @@ function renderImageSection(node) {
     const preview = document.createElement('img');
     preview.src = img.url;
     preview.alt = '节点图片';
+    preview.draggable = true;
+    preview.addEventListener('dragstart', (e) => {
+      setResourceDrag(e, { r: 'asset', item: { kind: 'image', url: img.url, name: node.topic || '图片' }, title: node.topic || '图片' });
+    });
     preview.title = '单击：内置放大查看 · Shift+单击：用系统默认程序打开 · 右键：更多';
     preview.addEventListener('click', (e) => {
       if (e.shiftKey) openExternally(img.url, '图片');
@@ -1705,6 +1740,10 @@ function renderMediaSection(node) {
     row.title = item.kind === 'url'
       ? '单击：内置播放器播放 · Shift+单击：用浏览器打开视频网页 · 右键：更多'
       : `单击：内置查看（${mediaLabel(item)}）· Shift+单击：用系统默认程序打开 · 右键：更多`;
+    row.draggable = true;
+    row.addEventListener('dragstart', (e) => {
+      setResourceDrag(e, { r: 'asset', item, title: item.name || item.title || (item.kind === 'url' ? '视频链接' : '文档') });
+    });
     row.addEventListener('click', (e) => openMediaByClick(item, e));
     row.addEventListener('contextmenu', (e) => {
       e.preventDefault();
@@ -1941,298 +1980,447 @@ function confirmAddExternalVideo() {
   addMediaAndSave(nodeId, { kind: 'url', provider: parsed.provider, url, title: parsed.title }, '已添加视频链接：单击用内置播放器播放 · Shift+单击用浏览器打开视频网页');
 }
 
-// ---------------- 查看器 / 播放器弹窗 ----------------
-function openMediaModal(title, builder, item = null) {
-  state.mediaModalItem = item;
-  els.mediaModalTitle.textContent = title || '预览';
-  els.mediaModalBody.innerHTML = '';
-  if (els.mediaModalExternal) {
-    els.mediaModalExternal.classList.toggle('hidden', !item);
-    els.mediaModalExternal.textContent = item?.kind === 'url' ? '↗ 用浏览器打开' : '↗ 用系统默认程序打开';
-    els.mediaModalExternal.title = item?.kind === 'url'
-      ? '在浏览器打开这个视频网页（等同 Shift+单击）'
-      : '用系统默认程序打开原文件（等同 Shift+单击）';
-  }
-  const isVideoItem = Boolean(item && (item.kind === 'video' || item.kind === 'url'));
-  const embedType = item?.kind === 'url' ? (externalVideoEmbed(item)?.type || '') : '';
-  const hasLocalVideo = item?.kind === 'video' || (item?.kind === 'url' && embedType === 'video');
-  const pipSupported = typeof HTMLVideoElement !== 'undefined' && typeof HTMLVideoElement.prototype.requestPictureInPicture === 'function' && Boolean(document.pictureInPictureEnabled);
-  els.mediaModalFloat?.classList.toggle('hidden', !isVideoItem);
-  els.mediaModalPip?.classList.toggle('hidden', !(hasLocalVideo && pipSupported));
-  els.mediaModalWin?.classList.toggle('hidden', !isVideoItem);
-  builder(els.mediaModalBody);
-  els.mediaModal.classList.remove('hidden');
+// ---------------- 资料窗口（图片 / 视频 / 文档 / 外链 / 脑图 统一的内置查看面板） ----------------
+// 所有内置查看都进入「资料窗口」：可自由拖动 / 缩放 / 停靠分屏 / 变独立窗口；左键按住拖拽任意资料到资料窗口即可打开它
+const RES_MIME = 'application/x-neuron-resource';
+
+function truncateText(text, max = 24) {
+  const t = String(text ?? '').replace(/\s+/g, ' ').trim();
+  return t.length > max ? t.slice(0, max - 1) + '…' : t;
 }
 
-function closeMediaModal() {
-  els.mediaModal.classList.add('hidden');
-  els.mediaModalBody.querySelectorAll('video').forEach((v) => { try { v.pause(); } catch { /* ignore */ } });
-  els.mediaModalBody.innerHTML = '';
-  state.mediaModalItem = null;
+function setResourceDrag(e, res) {
+  try {
+    e.dataTransfer.setData(RES_MIME, JSON.stringify(res));
+    e.dataTransfer.effectAllowed = 'copyMove';
+  } catch { /* ignore */ }
+}
+
+function docSpecForItem(item, extra = {}) {
+  if (!item) return null;
+  if (item.kind === 'video') {
+    return { docKind: 'video', title: item.name || '视频', item: { kind: 'video', url: item.url, name: item.name || '', size: item.size || 0 }, ...extra };
+  }
+  if (item.kind === 'url') {
+    return { docKind: 'url', title: item.title || '视频链接', item: { ...item }, ...extra };
+  }
+  if (item.kind === 'image') {
+    return { docKind: 'image', title: extra.title || item.name || item.title || '图片', src: item.url || item.src || '', caption: extra.title || item.name || '', ...extra };
+  }
+  return { docKind: 'doc', title: item.name || item.title || '文档', item: { ...item }, ...extra };
+}
+
+function docPanelKey(spec) {
+  const s = spec || {};
+  if (s.docKind === 'image') return 'image:' + String(s.src || '');
+  if (s.docKind === 'map') return 'map:' + String(s.mapId || '') + (s.nodeId ? '#' + s.nodeId : '');
+  if (s.docKind === 'player') return 'player:' + String(s.src || s.embedSrc || '');
+  if (s.item) return `${s.docKind}:${String(s.item.url || s.item.name || '')}`;
+  return `${s.docKind || 'doc'}:${String(s.title || '')}`;
+}
+
+function docTitleText(title) {
+  return truncateText(title || '资料', 34) || '资料';
+}
+
+function lastDocFloatRect() {
+  try {
+    const r = JSON.parse(localStorage.getItem('mindlink.docFloatRect') || 'null');
+    if (r && [r.x, r.y, r.w, r.h].every((n) => Number.isFinite(Number(n)))) return { x: Number(r.x), y: Number(r.y), w: Number(r.w), h: Number(r.h) };
+  } catch { /* ignore */ }
+  return null;
+}
+
+function rememberDocFloatRect(panel) {
+  if (!panel?.float) return;
+  try { localStorage.setItem('mindlink.docFloatRect', JSON.stringify(panel.float)); } catch { /* ignore */ }
+}
+
+/** 打开资料窗口：同一份资料不重复开；targetPanelId = 拖到某个已有资料窗口上直接替换内容 */
+function openDocPanel(spec, opts = {}) {
+  if (!dock || !spec) return null;
+  const key = docPanelKey(spec);
+  const title = docTitleText(spec.title);
+  spec = { ...spec, title };
+  const target = opts.targetPanelId ? dock.getPanel(opts.targetPanelId) : null;
+  if (target && target.kind === 'doc') {
+    target.params = { ...spec, key };
+    dock.setTitle(target.id, '资料窗口 · ' + title);
+    try { target.api?.update?.(); } catch (err) { console.warn(err); }
+    dock.focus(target.id);
+    state.lastDocPanelId = target.id;
+    return target;
+  }
+  const existing = [...dock.panels.values()].find((p) => p.kind === 'doc' && p.params?.key === key);
+  if (existing) {
+    if (existing.params?.title !== title) { existing.params = { ...existing.params, title }; dock.setTitle(existing.id, '资料窗口 · ' + title); }
+    if (opts.float === false && existing.float) dock.dock(existing.id);
+    dock.focus(existing.id);
+    flashDocPanel(existing);
+    state.lastDocPanelId = existing.id;
+    return existing;
+  }
+  const float = opts.float !== false;
+  const rect = float ? (opts.floatRect || lastDocFloatRect() || undefined) : undefined;
+  const panel = dock.open('doc', { ...spec, key, title }, { title: '资料窗口 · ' + title, float, floatRect: rect });
+  if (panel) {
+    state.lastDocPanelId = panel.id;
+    if (float) rememberDocFloatRect(panel);
+  }
+  return panel;
+}
+
+function flashDocPanel(panel) {
+  const f = panel?.element?.closest?.('.dock-float');
+  const el = f || panel?.element;
+  if (!el) return;
+  el.classList.remove('doc-flash');
+  void el.offsetWidth;
+  el.classList.add('doc-flash');
+  setTimeout(() => el.classList.remove('doc-flash'), 700);
+}
+
+function stopDocMedia(panel) {
+  const el = panel?.element;
+  if (!el) return;
+  el.querySelectorAll('video').forEach((v) => {
+    try { v.pause(); } catch { /* ignore */ }
+    try { if (document.pictureInPictureElement === v) document.exitPictureInPicture().catch(() => {}); } catch { /* ignore */ }
+  });
+}
+
+function docToolbar(root, panel, actions = []) {
+  const bar = make('div', 'docp-bar');
+  bar.appendChild(make('span', 'docp-title', panel.params?.title || '资料'));
+  const tools = make('div', 'docp-tools');
+  for (const a of actions) {
+    if (!a) continue;
+    const b = make('button', 'docp-btn' + (a.cls ? ' ' + a.cls : ''), a.label);
+    b.type = 'button';
+    if (a.title) b.title = a.title;
+    b.addEventListener('click', (e) => { e.stopPropagation(); a.onClick?.(e); });
+    tools.appendChild(b);
+  }
+  bar.appendChild(tools);
+  root.appendChild(bar);
+  return bar;
+}
+
+function renderDocPanel(panel, body) {
+  stopDocMedia(panel);
+  body.innerHTML = '';
+  const p = panel.params || {};
+  const title = p.title || '资料';
+  const root = make('div', 'docp docp-' + (p.docKind || 'doc'));
+  body.appendChild(root);
+
+  if (p.docKind === 'image') {
+    docToolbar(root, panel, [
+      { label: '↗ 用系统默认程序打开', title: '用系统默认程序打开这张图片（等同 Shift+单击）', onClick: () => openExternally(p.src, title) },
+    ]);
+    const stage = make('div', 'docp-stage docp-img-stage');
+    const img = document.createElement('img');
+    img.className = 'docp-img';
+    img.src = p.src;
+    img.alt = title;
+    img.draggable = false;
+    img.title = '单击切换「适应窗口 / 原始大小」 · Shift+单击用系统默认程序打开 · 右键：更多';
+    stage.appendChild(img);
+    root.appendChild(stage);
+    root.appendChild(make('div', 'docp-hint', '单击图片切换「适应窗口 / 原始大小」 · Shift+单击用系统默认程序打开 · 右键：查看 / 复制 / 打开位置'));
+    stage.addEventListener('click', (e) => {
+      if (e.shiftKey) { openExternally(p.src, title); return; }
+      stage.classList.toggle('actual');
+    });
+    img.addEventListener('contextmenu', (e) => {
+      e.preventDefault();
+      e.stopPropagation();
+      openImgMenu({ src: p.src, caption: title }, e.clientX, e.clientY);
+    });
+    return;
+  }
+
+  if (p.docKind === 'video') {
+    const item = p.item || { kind: 'video', url: p.src || '', name: title };
+    const video = document.createElement('video');
+    video.className = 'docp-video';
+    video.controls = true;
+    video.autoplay = true;
+    video.playsInline = true;
+    video.src = item.url;
+    const pipSupported = typeof video.requestPictureInPicture === 'function' && Boolean(document.pictureInPictureEnabled);
+    const pipBtn = pipSupported ? {
+      label: '⧉ 画中画',
+      title: '画中画：视频悬浮在最上层，可边看边在任意软件记笔记',
+      onClick: () => toggleDocPip(panel, video),
+    } : null;
+    docToolbar(root, panel, [
+      pipBtn,
+      { label: '↗ 独立窗口', title: '在新的独立浏览器窗口打开播放器（可并排 / 拖到副屏，主窗口关掉也能继续播）', onClick: () => openPlayerWindow(item, video.currentTime || 0) },
+      { label: '↗ 用系统默认程序打开', title: '用系统默认程序打开原视频（等同 Shift+单击）', onClick: () => openExternally(item.url, title) },
+    ]);
+    const wrap = make('div', 'docp-stage docp-video-stage');
+    wrap.appendChild(video);
+    const fb = makeVideoFallback(item);
+    fb.classList.add('hidden');
+    wrap.appendChild(fb);
+    video.addEventListener('error', () => { wrap.classList.add('video-failed'); fb.classList.remove('hidden'); });
+    root.appendChild(wrap);
+    root.appendChild(make('div', 'docp-hint', '可拖标题栏移动 / 拖边框缩放 / 拖到主窗口边缘分屏 · 右键：更多 · 按住 Shift+单击用系统默认程序打开'));
+    wrap.addEventListener('contextmenu', (e) => {
+      e.preventDefault();
+      e.stopPropagation();
+      openAssetMenu({ item, fromModal: true }, e.clientX, e.clientY);
+    });
+    return;
+  }
+
+  if (p.docKind === 'url') {
+    const item = p.item || { kind: 'url', url: p.url || '', title };
+    const embed = externalVideoEmbed(item);
+    const bodyVideo = document.createElement('video');
+    bodyVideo.className = 'docp-video';
+    bodyVideo.controls = true;
+    bodyVideo.autoplay = true;
+    bodyVideo.playsInline = true;
+    const tools = [
+      { label: '🌐 用浏览器打开', title: '在浏览器打开这个视频网页（等同 Shift+单击）', onClick: () => window.open(item.url, '_blank', 'noopener') },
+      { label: '↗ 独立窗口', title: '在新的独立浏览器窗口打开播放器', onClick: () => openPlayerWindow(item, embed?.type === 'video' ? (bodyVideo.currentTime || 0) : 0) },
+    ];
+    docToolbar(root, panel, tools);
+    const wrap = make('div', 'docp-stage docp-video-stage');
+    if (!embed) {
+      wrap.appendChild(make('div', 'docp-msg', '无法解析这个视频链接'));
+    } else if (embed.type === 'iframe') {
+      const frame = document.createElement('iframe');
+      frame.src = embed.src;
+      frame.className = 'docp-iframe';
+      frame.setAttribute('allow', 'autoplay; fullscreen; encrypted-media; picture-in-picture');
+      frame.setAttribute('allowfullscreen', '');
+      frame.referrerPolicy = 'no-referrer';
+      wrap.appendChild(frame);
+    } else {
+      bodyVideo.src = embed.src;
+      wrap.appendChild(bodyVideo);
+    }
+    root.appendChild(wrap);
+    root.appendChild(make('div', 'docp-hint', '外部视频链接 · 内置播放 · 可拖到主窗口边缘分屏'));
+    wrap.addEventListener('contextmenu', (e) => {
+      e.preventDefault();
+      e.stopPropagation();
+      openAssetMenu({ item, fromModal: true }, e.clientX, e.clientY);
+    });
+    return;
+  }
+
+  if (p.docKind === 'player') {
+    if (p.src && !p.embedSrc) {
+      const video = document.createElement('video');
+      video.className = 'docp-video';
+      video.controls = true; video.autoplay = true; video.playsInline = true; video.src = p.src;
+      docToolbar(root, panel, [
+        { label: '↗ 用系统默认程序打开', onClick: () => openExternally(p.src, title) },
+      ]);
+      const wrap = make('div', 'docp-stage docp-video-stage');
+      wrap.appendChild(video);
+      root.appendChild(wrap);
+      return;
+    }
+    docToolbar(root, panel, [{ label: '↗ 独立窗口', onClick: () => openPlayerWindow({ kind: 'url', url: p.embedSrc || p.src, title, provider: /bilibili/.test(p.embedSrc || '') ? 'bilibili' : 'youtube' }, 0) }]);
+    const wrap = make('div', 'docp-stage docp-video-stage');
+    const frame = document.createElement('iframe');
+    frame.src = p.embedSrc || p.src;
+    frame.className = 'docp-iframe';
+    frame.setAttribute('allow', 'autoplay; fullscreen; encrypted-media; picture-in-picture');
+    frame.setAttribute('allowfullscreen', '');
+    frame.referrerPolicy = 'no-referrer';
+    wrap.appendChild(frame);
+    root.appendChild(wrap);
+    return;
+  }
+
+  if (p.docKind === 'map') {
+    const params = p;
+    docToolbar(root, panel, [
+      { label: '🧠 在主视图打开', title: '让主脑图切到这个文件并聚焦节点', onClick: () => openMapInMainFromDoc(params) },
+      { label: '↗ 独立窗口', title: '在独立参考窗口中打开', onClick: () => openRefWindow({ mapId: params.mapId || null, nodeId: params.nodeId || null }) },
+    ]);
+    const wrap = make('div', 'docp-stage docp-map-stage');
+    const frame = document.createElement('iframe');
+    const q = new URLSearchParams({ embed: '1', ref: '1' });
+    if (params.mapId) q.set('mapId', params.mapId);
+    if (params.nodeId) q.set('nodeId', params.nodeId);
+    frame.src = '/?' + q.toString();
+    frame.className = 'docp-iframe';
+    wrap.appendChild(frame);
+    root.appendChild(wrap);
+    return;
+  }
+
+  // 文档（Markdown / TXT / PDF / Word）
+  const item = p.item || {};
+  docToolbar(root, panel, [
+    {
+      label: item.kind === 'url' ? '🌐 用浏览器打开' : '↗ 用系统默认程序打开',
+      title: '用系统默认程序打开原文件（等同 Shift+单击）',
+      onClick: () => { if (item.kind === 'url') window.open(item.url, '_blank', 'noopener'); else openExternally(item.url, title); },
+    },
+  ]);
+  const stage = make('div', 'docp-stage docp-doc-stage');
+  const loading = make('div', 'docp-loading', '正在打开文档…');
+  stage.appendChild(loading);
+  root.appendChild(stage);
+  const fileName = String(item.url || '').split('/').pop();
+  (async () => {
+    const renderMsg = (text, withLink = true) => {
+      stage.innerHTML = '';
+      const box = make('div', 'docp-msg');
+      box.appendChild(make('div', '', text));
+      if (withLink && item.url) {
+        const link = make('a', '', '下载 / 打开原文件');
+        link.href = item.url;
+        link.download = title;
+        link.target = '_blank';
+        link.rel = 'noopener';
+        box.appendChild(link);
+      }
+      stage.appendChild(box);
+    };
+    try {
+      const res = await fetch('/api/asset-preview?file=' + encodeURIComponent(fileName));
+      const data = await res.json();
+      if (!res.ok) throw new Error(data?.error || `打开失败 (${res.status})`);
+      if (panel._closed) return;
+      stage.innerHTML = '';
+      if (data.kind === 'html') {
+        const frame = document.createElement('iframe');
+        frame.className = 'docp-iframe docp-doc-html';
+        frame.setAttribute('sandbox', '');
+        frame.srcdoc = data.html || '';
+        stage.appendChild(frame);
+      } else if (data.kind === 'text') {
+        stage.appendChild(make('pre', 'docp-doc-text', data.text || ''));
+      } else if (data.kind === 'pdf') {
+        const frame = document.createElement('iframe');
+        frame.className = 'docp-iframe docp-doc-html';
+        frame.src = data.url || item.url;
+        stage.appendChild(frame);
+      } else {
+        renderMsg(data.message || '该类型不支持在线预览');
+      }
+    } catch (err) {
+      if (!panel._closed) renderMsg(err.message || '打开失败');
+    }
+  })();
+}
+
+function toggleDocPip(panel, video) {
+  if (!video || !document.pictureInPictureEnabled || typeof video.requestPictureInPicture !== 'function') {
+    toast('当前浏览器不支持画中画：可继续用浮动资料窗口悬浮观看');
+    return;
+  }
+  if (document.pictureInPictureElement === video) {
+    try { document.exitPictureInPicture().catch(() => {}); } catch { /* ignore */ }
+    return;
+  }
+  const btn = panel?.element?.querySelector('.docp-btn');
+  video.requestPictureInPicture().then(() => {
+    if (btn && /画中画/.test(btn.textContent)) btn.textContent = '⧉ 退出画中画';
+  }).catch((err) => toast('画中画打开失败：' + (err?.message || err || '未知错误')));
+  video.addEventListener('leavepictureinpicture', () => {
+    if (btn && /退出画中画/.test(btn.textContent)) btn.textContent = '⧉ 画中画';
+  }, { once: true });
+}
+
+function openMapInMainFromDoc(params) {
+  if (!params?.mapId) return;
+  dock?.focus?.('map');
+  openMap(params.mapId, { nodeId: params.nodeId || null, pushHistory: true, focus: Boolean(params.nodeId) });
+}
+
+function registerDocPanelKind() {
+  dock.registerKind('doc', {
+    icon: '📄',
+    title: (params) => '资料窗口 · ' + docTitleText(params?.title),
+    create(panel, body) {
+      panel._closed = false;
+      renderDocPanel(panel, body);
+      const resSpec = (res) => {
+        if (!res || typeof res !== 'object') return null;
+        if (res.r === 'map' || res.r === 'node') {
+          return { docKind: 'map', mapId: res.mapId, nodeId: res.nodeId || null, title: res.title || res.topic || '脑图' };
+        }
+        if (res.r === 'asset') {
+          const item = res.item || {};
+          if (item.kind === 'image') return { docKind: 'image', title: res.title || item.name || '图片', src: item.url };
+          return docSpecForItem(item, { title: res.title || item.name || item.title });
+        }
+        return null;
+      };
+      const onDragOver = (e) => {
+        if (![...(e.dataTransfer?.types || [])].includes(RES_MIME)) return;
+        e.preventDefault();
+        e.stopPropagation();
+        try { e.dataTransfer.dropEffect = 'copy'; } catch { /* ignore */ }
+        panel.element.classList.add('doc-drop-hover');
+      };
+      const onDragLeave = (e) => {
+        if (e.target === panel.element || !panel.element.contains(e.relatedTarget)) panel.element.classList.remove('doc-drop-hover');
+      };
+      const onDrop = (e) => {
+        panel.element.classList.remove('doc-drop-hover');
+        let res = null;
+        try { res = JSON.parse(e.dataTransfer?.getData(RES_MIME) || 'null'); } catch { res = null; }
+        if (!res) return;
+        e.preventDefault();
+        e.stopPropagation();
+        const spec = resSpec(res);
+        if (!spec) return;
+        openDocPanel(spec, { targetPanelId: panel.id });
+        toast(`已在资料窗口打开「${truncateText(spec.title || '资料', 16)}」`);
+      };
+      panel.element.addEventListener('dragover', onDragOver);
+      panel.element.addEventListener('dragleave', onDragLeave);
+      panel.element.addEventListener('drop', onDrop);
+      return {
+        update() { renderDocPanel(panel, body); },
+        onShow() { /* 重新挂载后保持内容 */ },
+        destroy() {
+          panel._closed = true;
+          stopDocMedia(panel);
+          panel.element.removeEventListener('dragover', onDragOver);
+          panel.element.removeEventListener('dragleave', onDragLeave);
+          panel.element.removeEventListener('drop', onDrop);
+        },
+      };
+    },
+    standalone(panel) {
+      const p = panel.params || {};
+      if (p.docKind === 'video' && p.item?.url) return { url: playerUrlForItem({ kind: 'video', url: p.item.url, name: p.title }, 0) };
+      if (p.docKind === 'url' && p.item?.url) return { url: playerUrlForItem(p.item, 0) };
+      if (p.docKind === 'player' && (p.src || p.embedSrc)) {
+        const q = new URLSearchParams({ title: p.title || '视频播放' });
+        if (p.embedSrc) q.set('embed', p.embedSrc); else q.set('src', p.src);
+        return { url: '/player?' + q.toString() };
+      }
+      return null;
+    },
+  });
 }
 
 function openMediaItem(item) {
-  if (!item) return;
-  if (state.floatItem && (item.kind === 'video' || item.kind === 'url')) closeFloatPlayer();
-  if (item.kind === 'video') {
-    openMediaModal(item.name || '视频', (box) => {
-      const wrap = make('div', 'modal-video-wrap');
-      const video = document.createElement('video');
-      video.className = 'modal-video';
-      video.controls = true;
-      video.autoplay = true;
-      video.playsInline = true;
-      video.src = item.url;
-      wrap.appendChild(video);
-      const fb = makeVideoFallback(item);
-      fb.classList.add('hidden');
-      wrap.appendChild(fb);
-      video.addEventListener('error', () => {
-        wrap.classList.add('video-failed');
-        fb.classList.remove('hidden');
-      });
-      box.appendChild(wrap);
-    }, item);
-    return;
-  }
-  if (item.kind === 'url') {
-    const embed = externalVideoEmbed(item);
-    if (!embed) {
-      toast('无法解析这个视频链接');
-      return;
-    }
-    openMediaModal(item.title || '视频链接', (box) => {
-      if (embed.type === 'iframe') {
-        const frame = document.createElement('iframe');
-        frame.src = embed.src;
-        frame.className = 'doc-frame';
-        frame.setAttribute('allow', 'autoplay; fullscreen; encrypted-media; picture-in-picture');
-        frame.setAttribute('allowfullscreen', '');
-        frame.referrerPolicy = 'no-referrer';
-        box.appendChild(frame);
-      } else {
-        const video = document.createElement('video');
-        video.className = 'modal-video';
-        video.controls = true;
-        video.autoplay = true;
-        video.playsInline = true;
-        video.src = embed.src;
-        box.appendChild(video);
-      }
-    }, item);
-    return;
-  }
-  openDocumentItem(item);
+  const spec = docSpecForItem(item);
+  if (spec) return openDocPanel(spec);
+  return null;
 }
 
-async function openDocumentItem(item) {
-  const fileName = String(item.url || '').split('/').pop();
-  const title = item.name || fileName || '文档';
-  openMediaModal(title, (box) => {
-    box.appendChild(make('div', 'media-loading', '正在打开文档…'));
-  }, item);
-  try {
-    const res = await fetch('/api/asset-preview?file=' + encodeURIComponent(fileName));
-    const data = await res.json();
-    if (!res.ok) throw new Error(data?.error || `打开失败 (${res.status})`);
-    if (data.kind === 'html') {
-      const frame = document.createElement('iframe');
-      frame.className = 'doc-frame';
-      frame.setAttribute('sandbox', ''); // 禁止脚本，纯静态渲染
-      frame.srcdoc = data.html || '';
-      els.mediaModalBody.innerHTML = '';
-      els.mediaModalBody.appendChild(frame);
-    } else if (data.kind === 'text') {
-      els.mediaModalBody.innerHTML = '';
-      const pre = make('pre', 'doc-text', data.text || '');
-      els.mediaModalBody.appendChild(pre);
-    } else if (data.kind === 'pdf') {
-      const frame = document.createElement('iframe');
-      frame.className = 'pdf-frame';
-      frame.src = data.url || item.url;
-      els.mediaModalBody.innerHTML = '';
-      els.mediaModalBody.appendChild(frame);
-    } else {
-      els.mediaModalBody.innerHTML = '';
-      const msg = make('div', 'media-msg');
-      msg.appendChild(make('div', '', data.message || '该类型不支持在线预览'));
-      const link = make('a', '', '下载 / 打开原文件');
-      link.href = item.url;
-      link.download = title;
-      link.target = '_blank';
-      link.rel = 'noopener';
-      msg.appendChild(link);
-      els.mediaModalBody.appendChild(msg);
-    }
-  } catch (err) {
-    els.mediaModalBody.innerHTML = '';
-    const msg = make('div', 'media-msg');
-    msg.appendChild(make('div', '', err.message || '打开失败'));
-    const link = make('a', '', '下载 / 打开原文件');
-    link.href = item.url;
-    link.download = title;
-    link.target = '_blank';
-    link.rel = 'noopener';
-    msg.appendChild(link);
-    els.mediaModalBody.appendChild(msg);
-  }
+function openDocumentItem(item) {
+  const spec = docSpecForItem(item);
+  if (spec) return openDocPanel(spec);
+  return null;
 }
 
-// ---------------- 悬浮播放器：内嵌小窗，边看视频边浏览节点 / 记笔记 ----------------
-// 弹窗观看会挡住画布；「📌 悬浮播放」把同一个 <video>（或网页播放器 iframe）移进固定小窗，
-// 主窗口继续可选节点、切地图、写备注；小窗可拖动 / 拖右下角缩放，位置大小记在 localStorage
-const FLOAT_RECT_KEY = 'mindlink.floatPlayerRect';
-const FLOAT_DEFAULT = { w: 400, h: 252 };
-
-function readFloatRect() {
-  try {
-    const r = JSON.parse(localStorage.getItem(FLOAT_RECT_KEY) || 'null');
-    if (!r || typeof r !== 'object') return null;
-    if (![r.x, r.y, r.w, r.h].every((n) => Number.isFinite(Number(n)))) return null;
-    return { x: Number(r.x), y: Number(r.y), w: Number(r.w), h: Number(r.h) };
-  } catch { return null; }
-}
-
-function clampFloatRect(r) {
-  const vw = window.innerWidth;
-  const vh = window.innerHeight;
-  const w = Math.max(260, Math.min(r.w, Math.max(260, vw - 16)));
-  const h = Math.max(176, Math.min(r.h, Math.max(176, vh - 16)));
-  const x = Math.max(8, Math.min(r.x, Math.max(8, vw - w - 8)));
-  const y = Math.max(8, Math.min(r.y, Math.max(8, vh - h - 8)));
-  return { x: Math.round(x), y: Math.round(y), w: Math.round(w), h: Math.round(h) };
-}
-
-function applyFloatRect(r) {
-  const c = clampFloatRect(r);
-  els.floatPlayer.style.left = c.x + 'px';
-  els.floatPlayer.style.top = c.y + 'px';
-  els.floatPlayer.style.width = c.w + 'px';
-  els.floatPlayer.style.height = c.h + 'px';
-}
-
-function currentFloatRect() {
-  const rect = els.floatPlayer.getBoundingClientRect();
-  return { x: rect.left, y: rect.top, w: rect.width, h: rect.height };
-}
-
-function saveFloatRect() {
-  if (!els.floatPlayer || els.floatPlayer.classList.contains('hidden')) return;
-  try { localStorage.setItem(FLOAT_RECT_KEY, JSON.stringify(currentFloatRect())); } catch { /* ignore */ }
-}
-
-// 默认放在左下角：不挡右侧「节点 / 备注」面板，方便一边看一边记；用户拖动 / 缩放后会记住位置
-function placeFloatPlayer() {
-  const saved = readFloatRect();
-  if (saved) { applyFloatRect(saved); return; }
-  applyFloatRect({ x: 16, y: Math.max(8, window.innerHeight - FLOAT_DEFAULT.h - 20), w: FLOAT_DEFAULT.w, h: FLOAT_DEFAULT.h });
-}
-
-function stopFloatPlayer() {
-  if (!els.floatPlayer) return;
-  const v = els.fpBody.querySelector('video');
-  try { v?.pause(); } catch { /* ignore */ }
-  try {
-    if (v && document.pictureInPictureElement === v) document.exitPictureInPicture().catch(() => {});
-  } catch { /* ignore */ }
-  els.fpBody.innerHTML = '';
-  state.floatItem = null;
-  state.floatVideo = null;
-}
-
-function closeFloatPlayer() {
-  stopFloatPlayer();
-  els.floatPlayer?.classList.add('hidden');
-}
-
-function resetFloatPipLabel() {
-  if (els.fpPip) els.fpPip.textContent = '⧉ 画中画';
-}
-
-function openFloatPlayer(item, { video = null } = {}) {
-  if (!item || !els.floatPlayer) return;
-  stopFloatPlayer();
-  els.fpTitle.textContent = item.name || item.title || '视频播放';
-  let v = video || null;
-  if (!v && item.kind === 'video') {
-    v = document.createElement('video');
-    v.src = item.url;
-    v.controls = true;
-    v.autoplay = true;
-    v.playsInline = true;
-  }
-  let iframe = null;
-  if (!v && item.kind === 'url') {
-    const embed = externalVideoEmbed(item);
-    if (embed?.type === 'iframe') {
-      iframe = document.createElement('iframe');
-      iframe.src = embed.src;
-      iframe.setAttribute('allow', 'autoplay; fullscreen; encrypted-media; picture-in-picture');
-      iframe.setAttribute('allowfullscreen', '');
-      iframe.referrerPolicy = 'no-referrer';
-      els.fpBody.appendChild(iframe);
-    } else if (embed?.type === 'video') {
-      v = document.createElement('video');
-      v.src = embed.src;
-      v.controls = true;
-      v.autoplay = true;
-      v.playsInline = true;
-    }
-  }
-  if (v) {
-    const wasPlaying = video ? !video.paused : true;
-    v.classList.remove('modal-video');
-    v.controls = true;
-    v.playsInline = true;
-    els.fpBody.appendChild(v);
-    const pipSupported = typeof v.requestPictureInPicture === 'function' && Boolean(document.pictureInPictureEnabled);
-    els.fpPip?.classList.toggle('hidden', !pipSupported);
-    resetFloatPipLabel();
-    v.addEventListener('enterpictureinpicture', () => { if (els.fpPip) els.fpPip.textContent = '⧉ 退出画中画'; });
-    v.addEventListener('leavepictureinpicture', resetFloatPipLabel);
-    if (wasPlaying) v.play?.().catch(() => {});
-  } else {
-    els.fpPip?.classList.add('hidden');
-  }
-  state.floatItem = item;
-  state.floatVideo = v || null;
-  placeFloatPlayer();
-  els.floatPlayer.classList.remove('hidden');
-}
-
-// 从大弹窗把当前视频移进悬浮小窗（同一个 <video>，播放进度与播放状态保留）
-function detachMediaToFloat(pip = false) {
-  const item = state.mediaModalItem;
-  if (!item) return;
-  let video = null;
-  if (item.kind === 'video') video = els.mediaModalBody.querySelector('video');
-  else if (item.kind === 'url' && externalVideoEmbed(item)?.type === 'video') video = els.mediaModalBody.querySelector('video');
-  openFloatPlayer(item, { video });
-  closeMediaModal(); // video 已移出弹窗，不会被暂停
-  if (pip && state.floatVideo) requestFloatPip();
-}
-
-async function requestFloatPip() {
-  const v = state.floatVideo;
-  if (!v) return;
-  if (!document.pictureInPictureEnabled || typeof v.requestPictureInPicture !== 'function') {
-    toast('当前浏览器不支持画中画：可继续用内嵌「悬浮播放」');
-    return;
-  }
-  if (document.pictureInPictureElement === v) {
-    try { await document.exitPictureInPicture(); } catch { /* ignore */ }
-    return;
-  }
-  try {
-    await v.requestPictureInPicture();
-  } catch (err) {
-    toast('画中画打开失败：' + (err?.message || err || '未知错误'));
-  }
-}
-
-// 在独立的浏览器窗口播放（/player）：可拖到副屏、与主窗口并排，主窗口关掉也能继续播
-function openPlayerWindow(item, startAt = 0) {
-  if (!item) return null;
+function playerUrlForItem(item, startAt = 0) {
   const p = new URLSearchParams();
   p.set('title', item.name || item.title || '视频播放');
   if (item.kind === 'video') {
@@ -2240,18 +2428,26 @@ function openPlayerWindow(item, startAt = 0) {
     if (startAt > 1) p.set('t', String(Math.floor(startAt)));
   } else if (item.kind === 'url') {
     const embed = externalVideoEmbed(item);
-    if (!embed) { toast('这个链接无法解析为播放器'); return null; }
+    if (!embed) return '';
     if (embed.type === 'iframe') p.set('embed', embed.src);
     else {
       p.set('src', embed.src);
       if (startAt > 1) p.set('t', String(Math.floor(startAt)));
     }
   } else {
-    return null;
+    return '';
   }
+  return '/player?' + p.toString();
+}
+
+// 在独立的浏览器窗口播放（/player）：可拖到副屏、与主窗口并排，主窗口关掉也能继续播
+function openPlayerWindow(item, startAt = 0) {
+  if (!item) return null;
+  const url = playerUrlForItem(item, startAt);
+  if (!url) { toast('这个链接无法解析为播放器'); return null; }
   let win = null;
   try {
-    win = window.open('/player?' + p.toString(), '_blank', 'width=680,height=460,menubar=no,toolbar=no,location=no,status=no,resizable=yes,scrollbars=yes');
+    win = window.open(url, '_blank', 'width=680,height=460,menubar=no,toolbar=no,location=no,status=no,resizable=yes,scrollbars=yes');
   } catch { /* ignore */ }
   if (!win) {
     toast('新窗口被浏览器拦截了：请允许本站弹出窗口');
@@ -2261,25 +2457,34 @@ function openPlayerWindow(item, startAt = 0) {
   return win;
 }
 
-// ---------------- 图片灯箱 ----------------
+// 兼容旧入口：打开图片 = 打开一个图片资料窗口
 function openLightbox(src, { caption } = {}) {
-  if (!src) return;
-  state.lightboxSrc = src;
-  els.lbImg.src = src;
-  els.lbCaption.textContent = caption || '';
-  els.lightbox.classList.remove('actual');
-  els.lightbox.classList.remove('hidden');
-  els.lbStage.scrollTop = 0;
-  els.lbStage.scrollLeft = 0;
+  if (!src) return null;
   closeRichMenu();
   closeImgMenu();
+  state.lightboxSrc = src;
+  const panel = openDocPanel({ docKind: 'image', title: caption || '图片', src, caption: caption || '' });
+  return panel;
 }
 
 function closeLightbox() {
-  els.lightbox.classList.add('hidden');
-  els.lightbox.classList.remove('actual');
-  els.lbImg.removeAttribute('src');
+  const id = state.lastDocPanelId;
+  const p = id ? dock?.getPanel(id) : null;
+  if (p && p.kind === 'doc' && p.params?.docKind === 'image') dock.close(id);
   state.lightboxSrc = '';
+}
+
+/** Esc：先关最上层的浮动资料窗口（返回 true 表示已处理） */
+function closeTopDocLayer() {
+  const layer = els.dockFloatLayer;
+  if (!layer || !dock) return false;
+  const floats = [...layer.querySelectorAll('.dock-float')]
+    .filter((f) => dock.getPanel(f.dataset.panel)?.kind === 'doc')
+    .sort((a, b) => Number(b.style.zIndex || 0) - Number(a.style.zIndex || 0));
+  if (!floats.length) return false;
+  const id = floats[0].dataset.panel;
+  dock.close(id);
+  return true;
 }
 
 // ---------------- 节点图片：左键选中 + 拖拽缩放；右键查看大图 / 复制 ----------------
@@ -2800,6 +3005,10 @@ const observedSizeNodes = new WeakSet();
 // 因此需要在尺寸变化后主动重绘分支，否则连线与节点会错位（焦点图/混合资源节点尤其明显）。
 function relinkBranches() {
   if (!mind) return;
+  const mapEl = els.map;
+  if (!mapEl || !mapEl.isConnected) return;
+  const rect = mapEl.getBoundingClientRect();
+  if (rect.width < 20 || rect.height < 20) return; // 脑图标签页被切走（隐藏）时不重绘连线，避免零尺寸算出 NaN 路径
   const obs = richObserver;
   if (obs) obs.disconnect();
   try { mind.linkDiv(); } catch { /* ignore */ }
@@ -2834,6 +3043,12 @@ function watchNodeSizes() {
 
 function applyNodeEnhancements() {
   if (!mind) return;
+  const mapEl = els.map;
+  if (mapEl && (!mapEl.isConnected || (() => { const r = mapEl.getBoundingClientRect(); return r.width < 20 || r.height < 20; })())) {
+    state.enhancePending = true; // 面板被隐藏 / 切到别的标签页：等重新显示（onShow）时再套用，避免隐藏画布算连线出现 NaN
+    return;
+  }
+  state.enhancePending = false;
   state.applying = true;
   let dataChanged = false;
   try {
@@ -2842,7 +3057,8 @@ function applyNodeEnhancements() {
       if (!node) continue;
       dataChanged = syncRichNodeData(node) || dataChanged;
       const textEl = el.querySelector(':scope > .text');
-      if (textEl && node.id !== state.editingNodeId) renderRichInto(textEl, node);
+      // 其它窗口正在编辑的草稿（dataset.draftOrig）保留显示，不拿本地旧内容覆盖；正式保存后整图同步接管
+      if (textEl && node.id !== state.editingNodeId && el.dataset.draftOrig == null) renderRichInto(textEl, node);
       // 资源组合标记（图片 / 文本 / 附件）：用于混合资源节点的统一单列排版
       const hasImage = Boolean(node.image?.url);
       const hasMedia = Array.isArray(node.media) && node.media.length > 0;
@@ -2867,6 +3083,7 @@ function applyNodeEnhancements() {
     syncImageResizer();
     syncLinkBadges();
     syncMarkBadges();
+    refreshBookmarkBadges();
     watchNodeSizes();
     relinkBranches();
   } finally {
@@ -3607,7 +3824,11 @@ async function runGlobalSearch() {
           appendHighlighted(snippet, r.snippet, terms);
           item.appendChild(snippet);
         }
-        item.title = '点击在当前窗口打开 · Shift+点击在新窗口打开';
+        item.title = '点击在当前窗口打开 · Shift+点击在新窗口打开 · 也可按住拖到「资料窗口」里直接打开';
+        item.draggable = true;
+        item.addEventListener('dragstart', (e) => {
+          setResourceDrag(e, { r: 'node', mapId: r.mapId, nodeId: r.nodeId, topic: r.topic, title: r.mapTitle || '脑图节点' });
+        });
         item.addEventListener('click', (e) => pickHit(r, e.shiftKey));
         els.searchResults.appendChild(item);
         searchEntries.push({ el: item, pick: (shiftKey) => pickHit(r, shiftKey) });
@@ -3960,6 +4181,14 @@ function initInspectorCollapse() {
 }
 
 function initRefModeUI() {
+  if (IS_EMBED) {
+    // 内嵌面板（停靠的参考视图 / iframe）：默认收起左右栏，不读写全局界面偏好，避免影响主窗口
+    document.body.classList.add('embed');
+    applySidebarCollapsed(true, { persist: false });
+    applyInspectorCollapsed(true, { persist: false });
+    if (getHostWindow()) els.btnRefLinkHost.classList.remove('hidden');
+    return;
+  }
   let collapsed = false;
   try { collapsed = localStorage.getItem(SIDEBAR_COLLAPSE_KEY) === '1'; } catch { /* ignore */ }
   applySidebarCollapsed(collapsed, { persist: false });
@@ -3967,6 +4196,7 @@ function initRefModeUI() {
   // 从其它窗口打开的参考窗可以把当前节点「链到宿主窗」
   initInspectorCollapse();
   if (getHostWindow()) els.btnRefLinkHost.classList.remove('hidden');
+  if (IS_REF && !IS_EMBED) els.btnRefDock?.classList.remove('hidden');
 }
 
 async function linkFromHost(target) {
@@ -4016,10 +4246,51 @@ function setupHostBridge() {
 }
 
 function setupRefWindowEvents() {
-  els.btnRefWin.addEventListener('click', () => openRefWindow(null));
-  els.btnGraphWin.addEventListener('click', () => openGraphWindow());
-  els.btnHelp?.addEventListener('click', () => {
+  // 普通点击 = 独立窗口（保持习惯）；Shift+点击 = 直接拼进主窗口（停靠面板）
+  els.btnRefWin.addEventListener('click', (e) => {
+    if (e.shiftKey || e.altKey) { openDockPanel('ref'); return; }
+    openRefWindow(null);
+  });
+  els.btnGraphWin.addEventListener('click', (e) => {
+    if (e.shiftKey || e.altKey) { openDockPanel('graph', { follow: true }); return; }
+    openGraphWindow();
+  });
+  els.btnHelp?.addEventListener('click', (e) => {
+    if (e.shiftKey || e.altKey) { openDockPanel('help'); return; }
     try { window.open('/help', '_blank', 'noopener'); } catch { window.location.href = '/help'; }
+  });
+  // 独立参考窗 → 作为面板拼进主窗口
+  els.btnRefDock?.addEventListener('click', () => {
+    if (!windowChannel) { toast('当前窗口不支持跨窗口拼入'); return; }
+    const btn = els.btnRefDock;
+    const reqId = 'dock-ref-' + Date.now().toString(36) + Math.random().toString(36).slice(2, 6);
+    let done = false;
+    const finish = (ok) => {
+      if (done) return;
+      done = true;
+      clearTimeout(timer);
+      windowChannel.removeEventListener('message', onMsg);
+      if (ok) {
+        btn.textContent = '已拼入主窗口';
+        setTimeout(() => { try { window.close(); } catch { /* ignore */ } }, 140);
+      } else {
+        btn.textContent = '未找到主窗口';
+        setTimeout(() => { btn.textContent = '⧉ 拼入主窗'; }, 1800);
+      }
+    };
+    const onMsg = (ev) => {
+      const m = ev.data || {};
+      if (m.type === 'dock-panel-result' && m.reqId === reqId) finish(Boolean(m.ok));
+    };
+    windowChannel.addEventListener('message', onMsg);
+    const timer = setTimeout(() => finish(false), 1200);
+    try {
+      windowChannel.postMessage({
+        type: 'dock-panel-request',
+        reqId,
+        panel: { kind: 'ref', params: { mapId: state.currentMapId || null, nodeId: state.selectedNodeId || null } },
+      });
+    } catch { finish(false); }
   });
   // 从其它窗口打开的参考窗可以把当前节点链到宿主窗口里选中的节点
   els.btnRefLinkHost?.addEventListener('click', async () => {
@@ -4046,11 +4317,11 @@ function setupRefWindowEvents() {
 
 // 左栏：可收起 / 展开 / 拖动调宽（160–460px），双击恢复默认
 function setupSidebarUI() {
-  els.btnEmbedSide?.addEventListener('click', () => applySidebarCollapsed(!state.sideCollapsed));
-  els.btnSideToggle?.addEventListener('click', () => applySidebarCollapsed(true));
-  els.btnInspToggle?.addEventListener('click', () => applyInspectorCollapsed(true));
-  els.btnInspOpen?.addEventListener('click', () => applyInspectorCollapsed(false));
-  window.addEventListener('storage', (e) => {
+  els.btnEmbedSide?.addEventListener('click', () => applySidebarCollapsed(!state.sideCollapsed, { persist: !IS_EMBED }));
+  els.btnSideToggle?.addEventListener('click', () => applySidebarCollapsed(true, { persist: !IS_EMBED }));
+  els.btnInspToggle?.addEventListener('click', () => applyInspectorCollapsed(true, { persist: !IS_EMBED }));
+  els.btnInspOpen?.addEventListener('click', () => applyInspectorCollapsed(false, { persist: !IS_EMBED }));
+  if (!IS_EMBED) window.addEventListener('storage', (e) => {
     if (e.key === INSPECTOR_COLLAPSE_KEY) applyInspectorCollapsed(e.newValue === '1', { persist: false });
     if (e.key === SIDEBAR_COLLAPSE_KEY) applySidebarCollapsed(e.newValue === '1', { persist: false });
   });
@@ -4143,6 +4414,54 @@ function setupWindowChannel() {
       });
       return;
     }
+    // 其它窗口保存了这份脑图（BroadcastChannel 快速通道；SSE 仍作为兜底）
+    if (msg.type === 'map-updated') {
+      if (msg.source === CLIENT_ID || !msg.mapId) return;
+      syncSidebarSoon();
+      if (msg.mapId === state.currentMapId) {
+        state.pendingExternalMapId = msg.mapId;
+        applyPendingExternal();
+      }
+      return;
+    }
+    // 另一个窗口正在输入节点文字：先把草稿实时显示出来（正式保存后由整图同步接管）
+    if (msg.type === 'node-edit-draft') {
+      if (msg.source === CLIENT_ID || !msg.mapId || msg.mapId !== state.currentMapId) return;
+      const el = msg.nodeId ? findNodeElement(msg.nodeId) : null;
+      if (!el || state.editingNodeId === msg.nodeId) return;
+      const textEl = el.querySelector(':scope > .text');
+      if (!textEl) return;
+      if (msg.cancel) {
+        if (el.dataset.draftOrig != null) textEl.textContent = el.dataset.draftOrig;
+        delete el.dataset.draftOrig;
+        delete el.dataset.draftTopic;
+        return;
+      }
+      if (typeof msg.topic !== 'string') return;
+      if (el.dataset.draftOrig == null) el.dataset.draftOrig = textEl.textContent || '';
+      if (textEl.textContent !== msg.topic) textEl.textContent = msg.topic;
+      el.dataset.draftTopic = '1';
+      return;
+    }
+    // 独立窗口（网络图 / 参考窗 / 说明 / 播放器）请求「拼入主窗口」：由主窗口停靠接管
+    if (msg.type === 'dock-panel-request') {
+      if (IS_EMBED || IS_REF || !dock) return; // 只有主窗口担任宿主
+      const kind = msg.panel?.kind;
+      if (!['graph', 'ref', 'help', 'doc'].includes(kind)) return;
+      try {
+        if (kind === 'graph') {
+          const p = msg.panel.params || {};
+          openDockPanel('graph', { follow: p.follow === true, mapId: p.mapId || state.currentMapId || '', scope: p.scope || '' }, { reuse: false });
+        } else {
+          openDockPanel(kind, msg.panel.params || {}, { reuse: false });
+        }
+        try { window.focus(); } catch { /* ignore */ }
+        try { windowChannel.postMessage({ type: 'dock-panel-result', reqId: msg.reqId, ok: true, clientId: CLIENT_ID }); } catch { /* ignore */ }
+      } catch (err) {
+        try { windowChannel.postMessage({ type: 'dock-panel-result', reqId: msg.reqId, ok: false, error: err?.message || String(err), clientId: CLIENT_ID }); } catch { /* ignore */ }
+      }
+      return;
+    }
     // 网络图（无 opener 的独立窗口）让已打开的主视图切换到某个文件
     if (msg.type === 'open-map-request') {
       try { windowChannel.postMessage({ type: 'open-map-ack', reqId: msg.reqId, clientId: CLIENT_ID, lastFocusAt }); } catch { /* ignore */ }
@@ -4158,6 +4477,840 @@ function setupWindowChannel() {
       });
     }
   });
+}
+
+// 节点文字编辑中的实时草稿同步：同浏览器多窗口（含参考窗 / 停靠面板 iframe）立即看到正在输入的文字
+let draftTimer = null;
+function setupLiveDraftSync() {
+  if (!windowChannel) return;
+  const send = (topic, extra = {}) => {
+    if (!state.currentMapId || !state.editingNodeId) return;
+    try {
+      windowChannel.postMessage({ type: 'node-edit-draft', mapId: state.currentMapId, nodeId: state.editingNodeId, topic, source: CLIENT_ID, ...extra });
+    } catch { /* ignore */ }
+  };
+  document.addEventListener('input', (e) => {
+    if (!e.target || e.target.id !== 'input-box' || !state.editingNodeId) return;
+    const text = String(e.target.innerText ?? '').replace(/\u00a0/g, ' ').trim();
+    clearTimeout(draftTimer);
+    draftTimer = setTimeout(() => send(text), 60);
+  });
+  document.addEventListener('keydown', (e) => {
+    if (e.key !== 'Escape' || !state.editingNodeId) return;
+    if (!document.querySelector('#input-box')) return;
+    clearTimeout(draftTimer);
+    send(null, { cancel: true });
+  }, true);
+}
+
+// ============================================================
+// 停靠布局（Unity 风格工作区）：网络图 / 参考视图 / 使用说明 / 资料窗口 都能拼进主窗口或独立
+// ============================================================
+let dock = null;
+let dockMenuEl = null;
+let promptResolve = null;
+
+function openPrompt({ title = '输入', value = '', placeholder = '', tip = '', okText = '确定' } = {}) {
+  return new Promise((resolve) => {
+    if (!els.promptModal) { resolve(null); return; }
+    promptResolve = resolve;
+    els.promptTitle.textContent = title;
+    els.promptInput.value = value || '';
+    els.promptInput.placeholder = placeholder || '';
+    els.promptTip.textContent = tip || '';
+    els.promptTip.classList.toggle('hidden', !tip);
+    els.promptOk.textContent = okText;
+    els.promptModal.classList.remove('hidden');
+    setTimeout(() => { try { els.promptInput.focus(); els.promptInput.select(); } catch { /* ignore */ } }, 20);
+  });
+}
+function closePrompt(result) {
+  els.promptModal?.classList.add('hidden');
+  const r = promptResolve;
+  promptResolve = null;
+  if (r) r(result);
+}
+function setupPromptModal() {
+  if (!els.promptModal) return;
+  els.promptOk.addEventListener('click', () => closePrompt(els.promptInput.value.trim()));
+  els.promptCancel.addEventListener('click', () => closePrompt(null));
+  els.promptClose.addEventListener('click', () => closePrompt(null));
+  els.promptModal.addEventListener('mousedown', (e) => { if (e.target === els.promptModal) closePrompt(null); });
+  els.promptInput.addEventListener('keydown', (e) => {
+    if (e.key === 'Enter') { e.preventDefault(); closePrompt(els.promptInput.value.trim()); }
+    if (e.key === 'Escape') { e.preventDefault(); e.stopPropagation(); closePrompt(null); }
+  });
+}
+
+function graphPanelUrl(panel) {
+  const params = panel?.params || {};
+  const q = new URLSearchParams({ embed: '1' });
+  const mapId = params.follow !== false ? (state.currentMapId || params.mapId || '') : (params.mapId || '');
+  if (mapId) q.set('mapId', mapId);
+  if (params.scope) q.set('scope', params.scope);
+  return '/graph?' + q.toString();
+}
+
+function refPanelUrl(panel) {
+  const params = panel?.params || {};
+  const q = new URLSearchParams({ embed: '1', ref: '1' });
+  if (params.mapId) q.set('mapId', params.mapId);
+  if (params.nodeId) q.set('nodeId', params.nodeId);
+  return '/?' + q.toString();
+}
+
+/** 当前文件切换 / 改名后，让所有「跟随当前文件」的停靠网络图面板同步刷新 */
+function syncDockedGraphs(mapId) {
+  if (!dock || !mapId) return;
+  for (const p of dock.panels.values()) {
+    if (p.kind !== 'graph') continue;
+    if (p.params?.follow === false) continue;
+    try {
+      if (p.api?.setMap) p.api.setMap(mapId);
+      else if (p.frame) p.frame.contentWindow?.__neuronGraph?.setMap?.(mapId);
+    } catch { /* ignore */ }
+  }
+}
+
+function registerDockKinds() {
+  dock.registerKind('map', {
+    icon: '🧠', title: '脑图', permanent: true,
+    create(panel, body) {
+      els.mapPanel.classList.remove('map-panel-src');
+      body.appendChild(els.mapPanel);
+      return {
+        onShow() {
+          setTimeout(() => {
+            try { if (state.enhancePending) applyNodeEnhancements(); } catch { /* ignore */ }
+            if (mind && state.autoFitView) { try { fitCanvasView(); } catch { /* ignore */ } }
+          }, 30);
+        },
+        onResize() { if (mind && state.autoFitView) { try { fitCanvasView(); } catch { /* ignore */ } } },
+      };
+    },
+  });
+
+  dock.registerKind('graph', {
+    icon: '🕸', title: '网络图',
+    create(panel, body) {
+      const frame = document.createElement('iframe');
+      frame.className = 'dock-frame';
+      frame.title = 'Neuron 网络图';
+      frame.src = graphPanelUrl(panel);
+      body.appendChild(frame);
+      panel.frame = frame;
+      const applyMap = (mapId) => {
+        if (!mapId || panel.params?.follow === false) return;
+        panel.params = { ...(panel.params || {}), mapId };
+        try {
+          const g = frame.contentWindow?.__neuronGraph;
+          if (g && typeof g.setMap === 'function') { g.setMap(mapId); return; }
+        } catch { /* ignore */ }
+        frame.src = graphPanelUrl(panel);
+      };
+      frame.addEventListener('load', () => {
+        try {
+          const target = panel.params?.follow === false ? panel.params?.mapId : (state.currentMapId || panel.params?.mapId);
+          if (target) frame.contentWindow?.__neuronGraph?.setMap?.(target);
+        } catch { /* ignore */ }
+      });
+      return {
+        setMap: applyMap,
+        update(params = {}) {
+          panel.params = { ...(panel.params || {}), ...params };
+          frame.src = graphPanelUrl(panel);
+        },
+        onShow() { try { frame.contentWindow?.__neuronGraph?.refresh?.(); } catch { /* ignore */ } },
+        destroy() { frame.remove(); },
+      };
+    },
+    standalone(panel) {
+      const params = panel.params || {};
+      const q = new URLSearchParams();
+      const mapId = params.follow === false ? (params.mapId || '') : (state.currentMapId || params.mapId || '');
+      if (mapId) q.set('mapId', mapId);
+      if (params.scope) q.set('scope', params.scope);
+      return { url: '/graph' + (q.toString() ? '?' + q.toString() : '') };
+    },
+  });
+
+  dock.registerKind('ref', {
+    icon: '📚', title: '参考视图',
+    create(panel, body) {
+      const frame = document.createElement('iframe');
+      frame.className = 'dock-frame';
+      frame.title = 'Neuron 参考视图';
+      frame.src = refPanelUrl(panel);
+      body.appendChild(frame);
+      return {
+        update(params = {}) {
+          panel.params = { ...(panel.params || {}), ...params };
+          frame.src = refPanelUrl(panel);
+        },
+        destroy() { frame.remove(); },
+      };
+    },
+    standalone(panel) {
+      const params = panel.params || {};
+      const q = new URLSearchParams({ ref: '1' });
+      if (params.mapId) q.set('mapId', params.mapId);
+      if (params.nodeId) q.set('nodeId', params.nodeId);
+      return { url: '/?' + q.toString() };
+    },
+  });
+
+  dock.registerKind('help', {
+    icon: '📖', title: '使用说明',
+    create(panel, body) {
+      const frame = document.createElement('iframe');
+      frame.className = 'dock-frame';
+      frame.title = 'Neuron 使用说明';
+      frame.src = '/help?embed=1';
+      body.appendChild(frame);
+      return { destroy() { frame.remove(); } };
+    },
+    standalone() { return { url: '/help' }; },
+  });
+
+  registerDocPanelKind();
+}
+
+/** 打开（或复用）一个停靠面板。kind: graph / ref / help / doc */
+function openDockPanel(kind, params = {}, opts = {}) {
+  if (!dock) return null;
+  if (kind === 'graph') {
+    const existing = [...dock.panels.values()].find((p) => p.kind === 'graph' && params.follow !== false && p.params?.follow !== false);
+    if (existing && opts.reuse !== false) {
+      dock.focus(existing.id);
+      return existing;
+    }
+    const p = dock.open('graph', { follow: params.follow !== false, mapId: params.mapId || '', scope: params.scope || '' }, { title: '网络图' });
+    return p;
+  }
+  if (kind === 'help') {
+    const existing = [...dock.panels.values()].find((p) => p.kind === 'help');
+    if (existing && opts.reuse !== false) { dock.focus(existing.id); return existing; }
+    return dock.open('help', {}, { title: '使用说明' });
+  }
+  if (kind === 'ref') {
+    const p = dock.open('ref', { mapId: params.mapId || null, nodeId: params.nodeId || null }, { title: '参考视图' + (params.title ? ' · ' + params.title : '') });
+    return p;
+  }
+  if (kind === 'doc') return openDocPanel(params, opts);
+  return null;
+}
+
+function applyQuickSplit(kind) {
+  if (!dock) return;
+  dock.reset();
+  if (kind === 'graph') {
+    dock.open('graph', { follow: true, mapId: state.currentMapId || '' }, { title: '网络图' });
+    toast('已切换为：左脑图 · 右网络图（可拖动中间分隔条调节大小）');
+  } else if (kind === 'ref') {
+    dock.open('ref', { mapId: null, nodeId: null }, { title: '参考视图' });
+    toast('已切换为：左脑图 · 右参考视图（右侧可搜索全部 Neuron，编辑实时同步）');
+  }
+}
+
+async function saveDockLayoutPrompt() {
+  const name = await openPrompt({
+    title: '保存当前布局',
+    placeholder: '例如：带鱼屏 · 脑图 + 网络图 + 参考视图',
+    tip: '保存当前所有面板的停靠位置、分屏大小和浮动窗位置；之后在「布局 ▾ → 读取布局」里一键恢复。',
+    okText: '保存布局',
+  });
+  if (!name) return;
+  dock.savePreset(name);
+  toast(`已保存布局「${name}」`);
+}
+
+function closeDockMenu() {
+  if (dockMenuEl) { dockMenuEl.remove(); dockMenuEl = null; }
+}
+
+function openDockMenu() {
+  closeDockMenu();
+  if (!dock) return;
+  const menu = make('div', 'dock-menu');
+  const addLabel = (text) => menu.appendChild(make('div', 'dm-label', text));
+  const addSep = () => menu.appendChild(make('div', 'dm-sep'));
+  const addItem = (text, fn, title = '', cls = '') => {
+    const b = make('button', 'dm-item' + (cls ? ' ' + cls : ''), text);
+    b.type = 'button';
+    if (title) b.title = title;
+    b.addEventListener('click', (e) => { e.stopPropagation(); closeDockMenu(); fn(); });
+    menu.appendChild(b);
+    return b;
+  };
+  addLabel('拼入面板（可按住标签页拖动分屏 / 拖出浮动）');
+  addItem('🕸 网络图（跟随当前文件）', () => openDockPanel('graph', { follow: true }), '只画跳转双链的关联视图，和脑图互补；随当前文件切换自动刷新');
+  addItem('📚 参考视图（可搜索全部资料）', () => openDockPanel('ref'), '内嵌一个完整工作窗口：可搜索、可编辑，修改实时同步到主窗口与其它窗口');
+  addItem('📖 使用说明', () => openDockPanel('help'), '把使用说明作为面板拼进主窗口');
+  addSep();
+  addLabel('快捷分屏（适合宽屏 / 带鱼屏）');
+  addItem('◫ 左脑图 · 右网络图', () => applyQuickSplit('graph'), '脑图 58% | 网络图 42%');
+  addItem('◫ 左脑图 · 右参考视图', () => applyQuickSplit('ref'), '脑图 58% | 参考视图 42%');
+  addSep();
+  addLabel('布局（自动记住上次布局）');
+  addItem('💾 保存当前布局…', () => saveDockLayoutPrompt(), '把当前分屏 / 面板 / 浮动窗位置保存成命名方案');
+  const presets = dock.listPresets();
+  if (presets.length) {
+    for (const pr of presets) {
+      const row = make('div', 'dm-preset');
+      const it = make('button', 'dm-item', `📂 ${pr.name}`);
+      it.type = 'button';
+      it.title = '读取这个布局';
+      it.addEventListener('click', (e) => {
+        e.stopPropagation(); closeDockMenu();
+        if (dock.applyPreset(pr.name)) toast(`已读取布局「${pr.name}」`);
+      });
+      row.appendChild(it);
+      const del = make('button', 'dm-x', '×');
+      del.type = 'button';
+      del.title = `删除布局「${pr.name}」`;
+      del.addEventListener('click', (e) => {
+        e.stopPropagation();
+        dock.deletePreset(pr.name);
+        closeDockMenu();
+        openDockMenu();
+        toast(`已删除布局「${pr.name}」`);
+      });
+      row.appendChild(del);
+      menu.appendChild(row);
+    }
+  } else {
+    menu.appendChild(make('div', 'dm-empty', '还没有保存的布局方案：摆好分屏后点「保存当前布局…」。'));
+  }
+  addSep();
+  addItem('↺ 重置为默认布局（只留脑图）', () => {
+    dock.reset();
+    toast('已重置为默认布局（只留脑图）');
+  }, '关闭所有附加面板，脑图重新铺满主窗口', 'dm-danger');
+  document.body.appendChild(menu);
+  const r = els.btnDock.getBoundingClientRect();
+  menu.style.left = Math.max(8, Math.min(r.left, window.innerWidth - menu.offsetWidth - 8)) + 'px';
+  menu.style.top = Math.min(r.bottom + 6, window.innerHeight - menu.offsetHeight - 8) + 'px';
+  dockMenuEl = menu;
+}
+
+function setupDockUI() {
+  els.btnDock?.addEventListener('click', (e) => {
+    e.stopPropagation();
+    if (dockMenuEl) closeDockMenu();
+    else openDockMenu();
+  });
+  document.addEventListener('pointerdown', (e) => {
+    if (!dockMenuEl) return;
+    if (dockMenuEl.contains(e.target) || els.btnDock?.contains(e.target)) return;
+    closeDockMenu();
+  }, true);
+  document.addEventListener('keydown', (e) => {
+    if (e.key === 'Escape' && dockMenuEl) { closeDockMenu(); e.stopPropagation(); }
+  }, true);
+}
+
+function initDock() {
+  dock = createDock({
+    layoutEl: els.dockLayout,
+    floatEl: els.dockFloatLayer,
+    dropMark: els.dockDropMark,
+    onChange: () => {},
+  });
+  registerDockKinds();
+  dock.init();
+  window.__dock = dock;
+  if (IS_EMBED) document.body.classList.add('embed');
+  setupDockUI();
+}
+
+// ============================================================
+// 底部书签页（每个文件各自保存）：书签 = 节点 + 当时的缩放位置；可翻页 / 改名 / 删除 / 更新位置 / 排序整理
+// ============================================================
+const BOOKMARK_PAGE_SIZE = 8;
+const BOOKMARK_DRAG_MIME = 'text/mindlink-bookmark';
+let bmMenuEl = null;
+let bmMenuCleanup = null;
+
+function bookmarkById(id) { return (state.bookmarks || []).find((b) => b.id === id) || null; }
+function bookmarksForNode(nodeId) { return (state.bookmarks || []).filter((b) => b.nodeId === nodeId); }
+function bookmarkPagesCount() { return Math.max(1, Math.ceil((state.bookmarks?.length || 0) / BOOKMARK_PAGE_SIZE)); }
+function bookmarkPageOfIndex(i) { return Math.floor(Math.max(0, i) / BOOKMARK_PAGE_SIZE); }
+function nodeTopicOf(nodeId) { return findNodeElement(nodeId)?.nodeObj?.topic || ''; }
+function clampBookmarkPage() {
+  const pages = bookmarkPagesCount();
+  state.bookmarkPage = Math.min(Math.max(0, Number(state.bookmarkPage) || 0), pages - 1);
+  return state.bookmarkPage;
+}
+
+function captureBookmarkView(nodeId) {
+  const view = { x: 0, y: 0, scale: Number(mind?.scaleVal) || 1, dx: 0, dy: 0 };
+  const el = findNodeElement(nodeId);
+  const canvas = els.map?.getBoundingClientRect();
+  if (el && canvas && canvas.width && canvas.height) {
+    const r = el.getBoundingClientRect();
+    const cx = r.left + r.width / 2, cy = r.top + r.height / 2;
+    const mx = canvas.left + canvas.width / 2, my = canvas.top + canvas.height / 2;
+    view.dx = Math.round(cx - mx);
+    view.dy = Math.round(cy - my);
+    const tr = readCanvasView();
+    view.x = Math.round(tr.x);
+    view.y = Math.round(tr.y);
+  }
+  return view;
+}
+
+/** 跳到书签：选中它指向的节点，并恢复当时「节点在屏幕上的相对位置 + 缩放」 */
+async function jumpToBookmark(bm) {
+  if (!bm || !state.currentMapId || !mind) return false;
+  let el = findNodeElement(bm.nodeId);
+  if (!el) {
+    const data = serializeCurrentData();
+    if (!findInData(data.nodeData, bm.nodeId)) { toast('书签对应的节点已不存在（可能已被删除）'); return false; }
+    const changed = expandPath(data.nodeData, bm.nodeId);
+    if (changed) {
+      state.silent = true;
+      try { mind.refresh(data); } catch { /* ignore */ }
+      state.silent = false;
+      applyNodeEnhancements();
+      el = findNodeElement(bm.nodeId);
+    }
+  }
+  if (!el) { toast('书签对应的节点已不存在（可能已被删除）'); return false; }
+  selectTpc(el);
+  const view = bm.view || {};
+  const scale = Math.min(Number(mind.scaleMax) || 2.4, Math.max(Number(mind.scaleMin) || 0.3, Number(view.scale) || 1));
+  state.autoFitView = false;
+  state.lastFocus = null;
+  try { mind.scale(scale); } catch { /* ignore */ }
+  await nextFrame();
+  const canvas = els.map.getBoundingClientRect();
+  const r = el.getBoundingClientRect();
+  const curCx = r.left + r.width / 2, curCy = r.top + r.height / 2;
+  const tr = readCanvasView();
+  // 换窗口 / 停靠分屏后视口大小可能不同：把偏移夹回可见范围，避免书签跳到屏幕外
+  const maxDx = Math.max(0, canvas.width / 2 - 40);
+  const maxDy = Math.max(0, canvas.height / 2 - 40);
+  const wantCx = canvas.left + canvas.width / 2 + Math.max(-maxDx, Math.min(maxDx, Number(view.dx) || 0));
+  const wantCy = canvas.top + canvas.height / 2 + Math.max(-maxDy, Math.min(maxDy, Number(view.dy) || 0));
+  applyCanvasView((tr.x || 0) + (wantCx - curCx), (tr.y || 0) + (wantCy - curCy), mind.scaleVal || scale);
+  el.classList.add('pulse');
+  setTimeout(() => { try { el.classList.remove('pulse'); } catch { /* ignore */ } }, 1600);
+  state.bookmarkPage = bookmarkPageOfIndex(state.bookmarks.findIndex((b) => b.id === bm.id));
+  renderBookmarks();
+  toast(`已跳到书签「${bm.name}」`, 1600);
+  return true;
+}
+
+function addBookmarkAtCurrentView(name) {
+  if (!BOOKMARKS_ENABLED) { toast('书签是主窗口专属功能：请在主窗口使用书签'); return null; }
+  if (!state.currentMapId) { toast('先打开一份 Neuron 再加书签'); return null; }
+  const nodeId = state.selectedNodeId;
+  if (!nodeId || !findNodeElement(nodeId)) { toast('先点选一个节点，再加书签（会记住节点和当前缩放位置）'); return null; }
+  const node = findNodeElement(nodeId)?.nodeObj;
+  const bm = {
+    id: 'bm' + Date.now().toString(36) + Math.random().toString(36).slice(2, 6),
+    name: String(name ?? node?.topic ?? '书签').trim().slice(0, 40) || '书签',
+    nodeId,
+    view: captureBookmarkView(nodeId),
+    createdAt: new Date().toISOString(),
+    updatedAt: new Date().toISOString(),
+  };
+  if (!Array.isArray(state.bookmarks)) state.bookmarks = [];
+  state.bookmarks.push(bm);
+  state.bookmarkPage = bookmarkPageOfIndex(state.bookmarks.length - 1);
+  afterBookmarksChanged();
+  toast(`已添加书签「${bm.name}」：记住这个节点和当前缩放位置（下方书签栏可点回）`);
+  return bm;
+}
+
+function afterBookmarksChanged() {
+  scheduleSave();
+  refreshBookmarkBadges();
+  renderBookmarks();
+}
+
+async function renameBookmark(id) {
+  const bm = bookmarkById(id);
+  if (!bm) return false;
+  const name = await openPrompt({
+    title: '书签改名',
+    value: bm.name,
+    placeholder: '书签名称（最多 40 字）',
+    tip: '只改显示名称，不影响书签指向的节点和位置。',
+    okText: '保存',
+  });
+  if (name == null) return false;
+  const next = String(name).trim().slice(0, 40);
+  if (!next) { toast('书签名称不能为空'); return false; }
+  bm.name = next;
+  bm.updatedAt = new Date().toISOString();
+  afterBookmarksChanged();
+  toast(`书签已改名为「${bm.name}」`);
+  return true;
+}
+
+function updateBookmarkView(id) {
+  const bm = bookmarkById(id);
+  if (!bm) return false;
+  const sel = state.selectedNodeId && findNodeElement(state.selectedNodeId) ? state.selectedNodeId : null;
+  const targetNodeId = sel || (findNodeElement(bm.nodeId) ? bm.nodeId : null);
+  if (!targetNodeId) { toast('没有可用节点：先选中一个节点再更新书签位置'); return false; }
+  const moved = targetNodeId !== bm.nodeId;
+  bm.nodeId = targetNodeId;
+  bm.view = captureBookmarkView(targetNodeId);
+  bm.updatedAt = new Date().toISOString();
+  afterBookmarksChanged();
+  toast(moved ? `已把书签「${bm.name}」改到当前选中节点` : `已更新书签「${bm.name}」到当前位置`);
+  return true;
+}
+
+function removeBookmark(id) {
+  const idx = (state.bookmarks || []).findIndex((b) => b.id === id);
+  if (idx < 0) return false;
+  const [bm] = state.bookmarks.splice(idx, 1);
+  clampBookmarkPage();
+  afterBookmarksChanged();
+  toast(`已删除书签「${bm.name}」`);
+  return true;
+}
+
+function removeBookmarksForNode(nodeId) {
+  const list = state.bookmarks || [];
+  const keep = list.filter((b) => b.nodeId !== nodeId);
+  if (keep.length === list.length) return 0;
+  const removed = list.length - keep.length;
+  state.bookmarks = keep;
+  clampBookmarkPage();
+  afterBookmarksChanged();
+  toast(`已删除这个节点的 ${removed} 个书签`);
+  return removed;
+}
+
+function moveBookmarkToIndex(id, toIndex) {
+  const list = state.bookmarks || [];
+  const from = list.findIndex((b) => b.id === id);
+  if (from < 0) return false;
+  const [bm] = list.splice(from, 1);
+  const target = Math.max(0, Math.min(list.length, Number(toIndex) || 0));
+  list.splice(target, 0, bm);
+  bm.updatedAt = new Date().toISOString();
+  state.bookmarkPage = bookmarkPageOfIndex(target);
+  afterBookmarksChanged();
+  return true;
+}
+
+/** 放到指定书签页：edge='start' 放在该页开头，'end' 放在该页末尾 */
+function moveBookmarkToPage(id, page, edge = 'start') {
+  const list = state.bookmarks || [];
+  const from = list.findIndex((b) => b.id === id);
+  if (from < 0) return false;
+  const pages = bookmarkPagesCount();
+  const p = Math.max(0, Math.min(pages - 1, page));
+  const [bm] = list.splice(from, 1);
+  let target;
+  if (edge === 'end') target = Math.min(list.length, (p + 1) * BOOKMARK_PAGE_SIZE) - 1;
+  else target = Math.min(list.length, p * BOOKMARK_PAGE_SIZE);
+  target = Math.max(0, Math.min(list.length, target));
+  list.splice(target, 0, bm);
+  bm.updatedAt = new Date().toISOString();
+  state.bookmarkPage = bookmarkPageOfIndex(target);
+  afterBookmarksChanged();
+  return true;
+}
+
+function goBookmarkPage(page) {
+  const pages = bookmarkPagesCount();
+  const next = ((Number(page) || 0) % pages + pages) % pages;
+  if (next === state.bookmarkPage) return;
+  state.bookmarkPage = next;
+  renderBookmarks();
+}
+
+function closeBookmarkMenu() {
+  if (!bmMenuEl) return false;
+  try { bmMenuCleanup?.(); } catch { /* ignore */ }
+  bmMenuEl.remove();
+  bmMenuEl = null;
+  bmMenuCleanup = null;
+  return true;
+}
+
+function openBookmarkMenu(bm, x, y) {
+  closeBookmarkMenu();
+  const list = state.bookmarks || [];
+  const idx = list.findIndex((b) => b.id === bm.id);
+  if (idx < 0) return;
+  const page = bookmarkPageOfIndex(idx);
+  const pages = bookmarkPagesCount();
+  const menu = make('div', 'img-menu bm-menu');
+  const add = (act, text, fn, cls = '') => {
+    const b = make('button', 'im-item' + (cls ? ' ' + cls : ''), text);
+    b.type = 'button';
+    b.dataset.act = act;
+    b.addEventListener('click', (e) => { e.preventDefault(); e.stopPropagation(); closeBookmarkMenu(); fn(); });
+    menu.appendChild(b);
+    return b;
+  };
+  const sep = () => menu.appendChild(make('div', 'im-sep'));
+  menu.appendChild(make('div', 'im-head', `书签「${truncateText(bm.name, 14)}」 · 第 ${page + 1}/${pages} 页 · 第 ${(idx % BOOKMARK_PAGE_SIZE) + 1} 个`));
+  add('jump', '🔖 跳到这个书签（Shift+单击 = 新窗口）', () => jumpToBookmark(bm));
+  add('rename', '✏️ 改名…', () => renameBookmark(bm.id));
+  add('update', state.selectedNodeId && state.selectedNodeId !== bm.nodeId ? '📍 改到当前选中节点（更新位置）' : '📍 更新位置为当前视图', () => updateBookmarkView(bm.id));
+  sep();
+  add('first', '⤒ 放到最前（第 1 页第 1 个）', () => {
+    if (idx === 0) { toast('已经在最前了'); return; }
+    moveBookmarkToIndex(bm.id, 0);
+    toast('已放到最前');
+  });
+  if (page > 0) {
+    add('prev-page', '◀ 放到上一页（上一页末尾）', () => {
+      moveBookmarkToPage(bm.id, page - 1, 'end');
+      toast(`已放到第 ${page} 页`);
+    });
+  }
+  if (page < pages - 1) {
+    add('next-page', `放到下一页（第 ${page + 2} 页开头）▶`, () => {
+      moveBookmarkToPage(bm.id, page + 1, 'start');
+      toast(`已放到第 ${page + 2} 页`);
+    });
+  }
+  add('last', '⤓ 移到末尾（最后一页）', () => {
+    if (idx === list.length - 1) { toast('已经在末尾了'); return; }
+    moveBookmarkToIndex(bm.id, list.length - 1);
+    toast('已移到末尾');
+  });
+  if (idx > 0) add('left', '↑ 前移一位', () => moveBookmarkToIndex(bm.id, idx - 1));
+  if (idx < list.length - 1) add('right', '↓ 后移一位', () => moveBookmarkToIndex(bm.id, idx + 1));
+  sep();
+  add('delete', '🗑 删除书签', () => removeBookmark(bm.id), 'im-danger');
+  menu.appendChild(make('div', 'im-tip', '单击书签在主页面跳转 · Shift+单击在新窗口打开 · 右键整理 · 拖动排序'));
+  document.body.appendChild(menu);
+  const left = Math.max(8, Math.min(x, window.innerWidth - menu.offsetWidth - 8));
+  const top = Math.max(8, Math.min(y, window.innerHeight - menu.offsetHeight - 8));
+  menu.style.left = left + 'px';
+  menu.style.top = top + 'px';
+  bmMenuEl = menu;
+  const onDown = (e) => { if (bmMenuEl && !bmMenuEl.contains(e.target)) closeBookmarkMenu(); };
+  const onKey = (e) => { if (e.key === 'Escape' && bmMenuEl) { e.stopPropagation(); closeBookmarkMenu(); } };
+  setTimeout(() => {
+    document.addEventListener('pointerdown', onDown, true);
+    document.addEventListener('keydown', onKey, true);
+  }, 0);
+  bmMenuCleanup = () => {
+    document.removeEventListener('pointerdown', onDown, true);
+    document.removeEventListener('keydown', onKey, true);
+  };
+}
+
+/** 画布节点上的书签角标（🔖）：节点有书签时显示，点击可跳转 / 管理 */
+function refreshBookmarkBadges() {
+  if (!els.map) return;
+  if (!BOOKMARKS_ENABLED) {
+    els.map.querySelectorAll('.ml-bookmark-badge').forEach((b) => b.remove());
+    return;
+  }
+  const counts = new Map();
+  for (const b of state.bookmarks || []) counts.set(b.nodeId, (counts.get(b.nodeId) || 0) + 1);
+  for (const el of els.map.querySelectorAll('.me-tpc')) {
+    const id = el.nodeObj?.id || (el.dataset.nodeid ? el.dataset.nodeid.replace(/^me/, '') : '');
+    const n = id ? (counts.get(id) || 0) : 0;
+    let badge = el.querySelector(':scope > .ml-bookmark-badge');
+    if (!n) { if (badge) badge.remove(); continue; }
+    if (!badge) {
+      badge = document.createElement('span');
+      badge.className = 'ml-bookmark-badge';
+      badge.addEventListener('pointerdown', (e) => e.stopPropagation());
+      badge.addEventListener('contextmenu', (e) => e.stopPropagation());
+      badge.addEventListener('click', (e) => {
+        e.preventDefault(); e.stopPropagation();
+        if (e.shiftKey) { openRefWindow({ mapId: state.currentMapId, nodeId: id }); return; }
+        onBookmarkBadgeClick(id);
+      });
+      el.appendChild(badge);
+    }
+    badge.textContent = n > 1 ? `🔖${n}` : '🔖';
+    badge.title = n > 1 ? `这个节点有 ${n} 个书签 · 点击查看 / 跳转` : '这个节点有书签 · 点击跳转到书签位置';
+  }
+}
+
+function onBookmarkBadgeClick(nodeId) {
+  const marks = bookmarksForNode(nodeId);
+  if (!marks.length) return;
+  if (marks.length === 1) { jumpToBookmark(marks[0]); return; }
+  const r = findNodeElement(nodeId)?.querySelector(':scope > .ml-bookmark-badge')?.getBoundingClientRect();
+  const x = r ? r.left : 200, y = r ? r.bottom + 4 : 200;
+  openBookmarksNodeMenu(marks, x, y);
+}
+
+function openBookmarksNodeMenu(marks, x, y) {
+  closeBookmarkMenu();
+  const menu = make('div', 'img-menu bm-menu');
+  menu.appendChild(make('div', 'im-head', `这个节点有 ${marks.length} 个书签`));
+  for (const bm of marks) {
+    const b = make('button', 'im-item', `🔖 跳到「${truncateText(bm.name, 16)}」`);
+    b.type = 'button';
+    b.dataset.act = 'jump-node-' + bm.id;
+    b.addEventListener('click', (e) => { e.preventDefault(); e.stopPropagation(); closeBookmarkMenu(); jumpToBookmark(bm); });
+    const row = make('div', 'bm-menu-row');
+    row.appendChild(b);
+    const ren = make('button', 'im-item bm-mini', '✏️');
+    ren.type = 'button';
+    ren.title = '改名…';
+    ren.addEventListener('click', (e) => { e.preventDefault(); e.stopPropagation(); closeBookmarkMenu(); renameBookmark(bm.id); });
+    row.appendChild(ren);
+    menu.appendChild(row);
+  }
+  document.body.appendChild(menu);
+  menu.style.left = Math.max(8, Math.min(x, window.innerWidth - menu.offsetWidth - 8)) + 'px';
+  menu.style.top = Math.max(8, Math.min(y, window.innerHeight - menu.offsetHeight - 8)) + 'px';
+  bmMenuEl = menu;
+  const onDown = (e) => { if (bmMenuEl && !bmMenuEl.contains(e.target)) closeBookmarkMenu(); };
+  setTimeout(() => document.addEventListener('pointerdown', onDown, true), 0);
+  bmMenuCleanup = () => document.removeEventListener('pointerdown', onDown, true);
+}
+
+/** 在节点右键菜单里追加书签相关操作 */
+function addBookmarkMenuItems(list, nodeId) {
+  if (!BOOKMARKS_ENABLED) return;
+  const marks = bookmarksForNode(nodeId);
+  const addLi = (id, text, title, fn, cls = '') => {
+    const li = document.createElement('li');
+    li.id = id;
+    li.dataset.mlCtx = '1';
+    if (cls) li.className = cls;
+    const s1 = document.createElement('span');
+    s1.className = 'ml-ctx-label';
+    s1.textContent = text;
+    const s2 = document.createElement('span');
+    s2.className = 'key';
+    s2.textContent = '';
+    li.appendChild(s1);
+    li.appendChild(s2);
+    li.title = title || '';
+    li.addEventListener('click', (e) => { e.preventDefault(); e.stopPropagation(); closeMindMenu(); fn(); });
+    list.appendChild(li);
+    return li;
+  };
+  if (!marks.length) {
+    addLi('ml-ctx-bm-add', '🔖 设为书签（记住当前位置）', '把当前选中节点和缩放位置存到下方书签栏（也可按 B）', () => addBookmarkAtCurrentView());
+    return;
+  }
+  marks.slice(0, 4).forEach((bm, i) => {
+    addLi(i === 0 ? 'ml-ctx-bm-jump' : 'ml-ctx-bm-jump-' + i, `🔖 跳到书签「${truncateText(bm.name, 12)}」`, '回到书签保存的节点和缩放位置', () => jumpToBookmark(bm));
+  });
+  addLi('ml-ctx-bm-update', '📍 更新书签位置为当前视图', '把书签的位置改成现在看到的缩放 / 偏移（或当前选中的节点）', () => updateBookmarkView(marks[0].id));
+  addLi('ml-ctx-bm-rename', '✏️ 重命名书签…', '给书签改一个好记的名字', () => renameBookmark(marks[0].id));
+  addLi('ml-ctx-bm-remove', '🗑 删除这个节点的书签', '删除这个节点上的全部书签', () => removeBookmarksForNode(nodeId));
+}
+
+/** 底部书签栏：一排书签 + 翻页 + ＋书签；每页 BOOKMARK_PAGE_SIZE 个 */
+function renderBookmarks() {
+  const bar = els.bookmarkBar;
+  if (!bar) return;
+  const open = BOOKMARKS_ENABLED && Boolean(state.currentMapId);
+  bar.classList.toggle('hidden', !open);
+  if (!open) { bar.innerHTML = ''; return; }
+  const list = state.bookmarks || [];
+  const page = clampBookmarkPage();
+  const pages = bookmarkPagesCount();
+  bar.innerHTML = '';
+  const label = make('span', 'bm-label', '🔖 书签');
+  label.title = '书签会记住「节点 + 当前缩放位置」；单击在主页面跳转 · Shift+单击在新窗口打开；右键书签可改名 / 删除 / 更新位置 / 整理顺序';
+  bar.appendChild(label);
+  const prev = make('button', 'bm-nav', '‹');
+  prev.type = 'button'; prev.title = '上一页书签（Alt+←）'; prev.disabled = page <= 0;
+  prev.addEventListener('click', () => goBookmarkPage(page - 1));
+  bar.appendChild(prev);
+  const pager = make('button', 'bm-page', `${page + 1} / ${pages}`);
+  pager.type = 'button';
+  pager.title = pages > 1 ? '当前书签页 · 点击翻到下一页（也可在书签栏上滚动鼠标滚轮翻页）' : '只有一页';
+  pager.disabled = pages <= 1;
+  pager.addEventListener('click', () => { if (pages > 1) goBookmarkPage(page + 1); });
+  bar.appendChild(pager);
+  const next = make('button', 'bm-nav', '›');
+  next.type = 'button'; next.title = '下一页书签（Alt+→）'; next.disabled = page >= pages - 1;
+  next.addEventListener('click', () => goBookmarkPage(page + 1));
+  bar.appendChild(next);
+
+  const strip = make('div', 'bm-strip');
+  strip.dataset.page = String(page);
+  const start = page * BOOKMARK_PAGE_SIZE;
+  const items = list.slice(start, start + BOOKMARK_PAGE_SIZE);
+  if (!items.length) {
+    strip.appendChild(make('span', 'bm-empty', '还没有书签：点选一个节点后按「＋ 书签」（或按 B），返回时可点书签回到这个节点和缩放位置'));
+  }
+  items.forEach((bm, i) => {
+    const idx = start + i;
+    const chip = make('div', 'bm-chip' + (state.selectedNodeId === bm.nodeId ? ' current' : ''));
+    chip.dataset.bmId = bm.id;
+    chip.dataset.bmIndex = String(idx);
+    chip.draggable = true;
+    chip.title = `${bm.name}\n跳到：${nodeTopicOf(bm.nodeId) || '（节点可能已删除）'}\n缩放 ${Math.round((bm.view?.scale || 1) * 100)}% · 第 ${idx + 1} 个 / 共 ${list.length} 个\n单击 = 在主页面跳到这个位置 · Shift+单击 = 在新窗口打开这个位置\n右键：改名 / 更新位置 / 删除 / 放到最前 · 放到上一页 · 放到下一页 · 移到末尾 · 按住拖动排序`;
+    chip.appendChild(make('span', 'bm-ico', '🔖'));
+    chip.appendChild(make('span', 'bm-name', bm.name));
+    chip.addEventListener('click', (e) => {
+      closeBookmarkMenu();
+      if (e.shiftKey) {
+        // 主页面专属书签：Shift+单击 = 在新窗口打开这个节点（参考窗）
+        openRefWindow({ mapId: state.currentMapId, nodeId: bm.nodeId });
+        toast(`已在新窗口打开书签「${bm.name}」`, 1800);
+        return;
+      }
+      jumpToBookmark(bm);
+    });
+    chip.addEventListener('contextmenu', (e) => { e.preventDefault(); e.stopPropagation(); openBookmarkMenu(bm, e.clientX, e.clientY); });
+    chip.addEventListener('dragstart', (e) => {
+      closeBookmarkMenu();
+      try { e.dataTransfer.setData(BOOKMARK_DRAG_MIME, bm.id); e.dataTransfer.effectAllowed = 'move'; } catch { /* ignore */ }
+      chip.classList.add('dragging');
+    });
+    chip.addEventListener('dragend', () => { chip.classList.remove('dragging'); strip.querySelectorAll('.drag-over').forEach((x) => x.classList.remove('drag-over')); });
+    chip.addEventListener('dragover', (e) => {
+      if (![...(e.dataTransfer?.types || [])].includes(BOOKMARK_DRAG_MIME)) return;
+      e.preventDefault();
+      try { e.dataTransfer.dropEffect = 'move'; } catch { /* ignore */ }
+      chip.classList.add('drag-over');
+    });
+    chip.addEventListener('dragleave', () => chip.classList.remove('drag-over'));
+    chip.addEventListener('drop', (e) => {
+      const id = e.dataTransfer?.getData(BOOKMARK_DRAG_MIME);
+      chip.classList.remove('drag-over');
+      if (!id || id === bm.id) return;
+      e.preventDefault();
+      e.stopPropagation();
+      // 拖到某书签上：放到它前面（若向后拖则落在它后面，符合直觉）
+      const movingIdx = list.findIndex((b) => b.id === id);
+      let target = idx;
+      if (movingIdx >= 0 && movingIdx < idx) target = idx;
+      moveBookmarkToIndex(id, target);
+    });
+    strip.appendChild(chip);
+  });
+  const add = make('button', 'bm-add', '＋ 书签');
+  add.type = 'button';
+  add.title = '把当前选中的节点和缩放位置存为书签（快捷键 B）';
+  add.addEventListener('click', () => addBookmarkAtCurrentView());
+  strip.appendChild(add);
+  strip.addEventListener('dragover', (e) => {
+    if ([...(e.dataTransfer?.types || [])].includes(BOOKMARK_DRAG_MIME)) e.preventDefault();
+  });
+  strip.addEventListener('drop', (e) => {
+    if (e.target.closest?.('.bm-chip')) return;
+    const id = e.dataTransfer?.getData(BOOKMARK_DRAG_MIME);
+    if (!id) return;
+    e.preventDefault();
+    moveBookmarkToIndex(id, (state.bookmarks?.length || 1) - 1);
+  });
+  bar.appendChild(strip);
+  const total = make('span', 'bm-total', list.length ? `共 ${list.length} 个` : '');
+  bar.appendChild(total);
+  bar.onwheel = (e) => {
+    if (pages <= 1) return;
+    const d = Math.abs(e.deltaY) >= Math.abs(e.deltaX) ? e.deltaY : e.deltaX;
+    if (Math.abs(d) < 6) return;
+    e.preventDefault();
+    goBookmarkPage(page + (d > 0 ? 1 : -1));
+  };
 }
 
 // ---------------- 全局事件绑定 ----------------
@@ -4367,6 +5520,24 @@ function bindEvents() {
   els.btnRefresh.addEventListener('click', () => loadMaps().catch((err) => toast(err.message)));
   // 用户开始拖动画布 / 滚轮缩放后，大图的根节点自动居中立即停止，不抢操作
   els.map.addEventListener('pointerdown', () => { state.rootCenterPending = false; }, true);
+  // 视口尺寸变化（停靠分屏 / 拖动分隔条 / 标签页切回）：处于「自动适应」时重新适配画布
+  if (typeof ResizeObserver !== 'undefined' && els.map) {
+    let viewResizeTimer = null;
+    let lastW = 0, lastH = 0;
+    const viewResizeObserver = new ResizeObserver(() => {
+      const r = els.map.getBoundingClientRect();
+      const w = Math.round(r.width), h = Math.round(r.height);
+      if (w < 20 || h < 20) return;
+      if (w === lastW && h === lastH) return;
+      lastW = w; lastH = h;
+      clearTimeout(viewResizeTimer);
+      viewResizeTimer = setTimeout(() => {
+        if (!mind || !state.autoFitView) return;
+        try { fitCanvasView(); } catch { /* ignore */ }
+      }, 60);
+    });
+    viewResizeObserver.observe(els.map);
+  }
   els.map.addEventListener('wheel', () => { state.rootCenterPending = false; }, { capture: true, passive: true });
   els.btnNewFolder?.addEventListener('click', () => promptNewFolder(state.libFolder || ''));
   els.libFilter?.addEventListener('input', () => {
@@ -4485,95 +5656,7 @@ function bindEvents() {
     if (e.key === 'Enter') { e.preventDefault(); confirmAddExternalVideo(); }
   });
 
-  // ---------- 图片灯箱 / 媒体查看器（内置查看；Shift+单击 / 头部按钮 = 用系统默认程序打开） ----------
-  els.lbClose.addEventListener('click', closeLightbox);
-  els.lbStage.addEventListener('click', (e) => {
-    e.stopPropagation();
-    if (e.shiftKey) {
-      if (state.lightboxSrc) openExternally(state.lightboxSrc, els.lbCaption.textContent || '图片');
-      return;
-    }
-    els.lightbox.classList.toggle('actual');
-  });
-  els.lbOpen?.addEventListener('click', (e) => {
-    e.stopPropagation();
-    if (state.lightboxSrc) openExternally(state.lightboxSrc, els.lbCaption.textContent || '图片');
-  });
-  els.lightbox.addEventListener('click', (e) => {
-    if (e.target === els.lightbox) closeLightbox();
-  });
-  els.mediaModalClose.addEventListener('click', closeMediaModal);
-  // 查看器头部的「↗ 用系统默认程序打开」：本地视频 / 文档走系统关联程序，网页视频链接走浏览器
-  els.mediaModalExternal?.addEventListener('click', () => {
-    const item = state.mediaModalItem;
-    if (!item) return;
-    if (item.kind === 'url') window.open(item.url, '_blank', 'noopener');
-    else openExternally(item.url, item.name || item.title || els.mediaModalTitle.textContent || '附件');
-  });
-  els.mediaModal.addEventListener('mousedown', (e) => { if (e.target === els.mediaModal) closeMediaModal(); });
-
-  // ---------- 悬浮播放（边看视频边浏览资料 / 记笔记） / 画中画 / 独立播放窗口 ----------
-  els.mediaModalFloat?.addEventListener('click', () => detachMediaToFloat(false));
-  els.mediaModalPip?.addEventListener('click', () => detachMediaToFloat(true));
-  els.mediaModalWin?.addEventListener('click', () => {
-    const item = state.mediaModalItem;
-    if (!item) return;
-    const video = els.mediaModalBody.querySelector('video');
-    const win = openPlayerWindow(item, video?.currentTime || 0);
-    if (win) closeMediaModal();
-  });
-  els.fpPip?.addEventListener('click', () => requestFloatPip());
-  els.fpWin?.addEventListener('click', () => {
-    const item = state.floatItem;
-    if (!item) return;
-    const win = openPlayerWindow(item, state.floatVideo?.currentTime || 0);
-    if (win) closeFloatPlayer();
-  });
-  els.fpClose?.addEventListener('click', () => closeFloatPlayer());
-
-  // 拖动悬浮窗标题栏（按钮区域除外）
-  let fpDrag = null;
-  els.fpHead?.addEventListener('pointerdown', (e) => {
-    if (e.button !== 0 || e.target.closest('button') || !els.floatPlayer) return;
-    e.preventDefault();
-    const rect = els.floatPlayer.getBoundingClientRect();
-    fpDrag = { id: e.pointerId, dx: e.clientX - rect.left, dy: e.clientY - rect.top, w: rect.width, h: rect.height };
-    try { els.fpHead.setPointerCapture(e.pointerId); } catch { /* ignore */ }
-    els.floatPlayer.classList.add('dragging');
-    document.body.classList.add('fp-dragging');
-  });
-  els.fpHead?.addEventListener('pointermove', (e) => {
-    if (!fpDrag || e.pointerId !== fpDrag.id) return;
-    const vw = window.innerWidth;
-    const vh = window.innerHeight;
-    const x = Math.max(8, Math.min(e.clientX - fpDrag.dx, Math.max(8, vw - fpDrag.w - 8)));
-    const y = Math.max(8, Math.min(e.clientY - fpDrag.dy, Math.max(8, vh - fpDrag.h - 8)));
-    els.floatPlayer.style.left = Math.round(x) + 'px';
-    els.floatPlayer.style.top = Math.round(y) + 'px';
-  });
-  const endFpDrag = () => {
-    if (!fpDrag) return;
-    fpDrag = null;
-    els.floatPlayer?.classList.remove('dragging');
-    document.body.classList.remove('fp-dragging');
-    saveFloatRect();
-  };
-  els.fpHead?.addEventListener('pointerup', endFpDrag);
-  els.fpHead?.addEventListener('pointercancel', endFpDrag);
-
-  // 拖右下角缩放后记住新尺寸（ResizeObserver 防抖保存）；窗口缩小时把悬浮窗夹回可视范围
-  if (els.floatPlayer && typeof ResizeObserver !== 'undefined') {
-    let fpSizeTimer = null;
-    new ResizeObserver(() => {
-      if (els.floatPlayer.classList.contains('hidden')) return;
-      clearTimeout(fpSizeTimer);
-      fpSizeTimer = setTimeout(saveFloatRect, 180);
-    }).observe(els.floatPlayer);
-  }
-  window.addEventListener('resize', () => {
-    if (els.floatPlayer && !els.floatPlayer.classList.contains('hidden')) applyFloatRect(currentFloatRect());
-  });
-
+  // ---------- 资料窗口（图片 / 视频 / 文档 / 外链 / 脑图）统一浮窗：Esc 关闭最上层 ----------
   // ---------- 图片右键菜单：内置查看大图 / 用系统默认程序打开 / 复制图片 ----------
   els.imgMenu?.addEventListener('mousedown', (e) => {
     e.preventDefault();
@@ -4704,21 +5787,6 @@ function bindEvents() {
     closeAssetMenu();
     if (ctx?.item?.kind !== 'video') return;
     toggleEditMode(ctx?.nodeId || null, 'video');
-  });
-
-  // 查看器里右键视频（本地视频 / 直接视频链接）：同一套附件菜单
-  els.mediaModalBody?.addEventListener('contextmenu', (e) => {
-    const item = state.mediaModalItem;
-    if (!item || (item.kind !== 'video' && item.kind !== 'url')) return;
-    e.preventDefault();
-    openAssetMenu({ item, fromModal: true }, e.clientX, e.clientY);
-  });
-  // 悬浮播放器里右键视频：同一套附件菜单
-  els.fpBody?.addEventListener('contextmenu', (e) => {
-    const item = state.floatItem;
-    if (!item) return;
-    e.preventDefault();
-    openAssetMenu({ item, fromFloat: true }, e.clientX, e.clientY);
   });
 
   // ---------- 节点局部文字右键菜单 ----------
@@ -4897,6 +5965,7 @@ function bindEvents() {
     e.preventDefault();
     e.stopPropagation();
     applyCanvasView(mapMiddlePan.x + (e.clientX - mapMiddlePan.startX), mapMiddlePan.y + (e.clientY - mapMiddlePan.startY), mapMiddlePan.scale);
+    state.autoFitView = false;
   }, true);
   const endMapMiddlePan = (e) => {
     if (!mapMiddlePan) return;
@@ -5105,9 +6174,28 @@ function bindEvents() {
         return;
       }
     }
+    // B：把当前选中节点 + 当前缩放位置存为书签；Alt+←/→ 翻书签页
+    if (!e.ctrlKey && !e.metaKey && !e.altKey && !e.key?.startsWith?.('Arrow') && (e.key === 'b' || e.key === 'B') && !e.shiftKey) {
+      const ae = document.activeElement;
+      const typing = ae && (ae.tagName === 'INPUT' || ae.tagName === 'TEXTAREA' || ae.isContentEditable || ae.id === 'input-box');
+      if (!typing && !document.querySelector('#input-box') && !isMindMenuOpen() && BOOKMARKS_ENABLED) {
+        e.preventDefault();
+        addBookmarkAtCurrentView();
+        return;
+      }
+    }
+    if (e.altKey && (e.key === 'ArrowLeft' || e.key === 'ArrowRight') && state.currentMapId) {
+      const ae = document.activeElement;
+      const typing = ae && (ae.tagName === 'INPUT' || ae.tagName === 'TEXTAREA' || ae.isContentEditable);
+      if (!typing) {
+        e.preventDefault();
+        goBookmarkPage((state.bookmarkPage || 0) + (e.key === 'ArrowRight' ? 1 : -1));
+        return;
+      }
+    }
     if (e.key === 'Escape') {
-      if (!els.lightbox.classList.contains('hidden')) closeLightbox();
-      else if (!els.mediaModal.classList.contains('hidden')) closeMediaModal();
+      if (closeBookmarkMenu()) { /* 已关闭书签菜单 */ }
+      else if (closeTopDocLayer()) { /* 已关闭最上层浮动资料窗口 */ }
       else if (!els.urlModal.classList.contains('hidden')) closeUrlModal();
       else if (!els.richMenu.classList.contains('hidden')) closeRichMenu();
       else if (!els.imgMenu.classList.contains('hidden')) closeImgMenu();
@@ -5179,6 +6267,7 @@ async function reloadCurrentMapFromServer(mapId, { preserveView = true, reason =
   if (state.currentMapId !== mapId) return;
   const transformEl = getMapTransformEl();
   const oldTransform = preserveView && transformEl ? transformEl.style.transform : '';
+  const wasAutoFit = state.autoFitView;
   const selId = state.selectedNodeId;
   state.silent = true;
   try {
@@ -5186,7 +6275,11 @@ async function reloadCurrentMapFromServer(mapId, { preserveView = true, reason =
     state.links = rec.links || {};
     state.resolvedLinks = rec.resolvedLinks || {};
     state.incomingLinks = rec.incomingLinks || {};
+    state.bookmarks = Array.isArray(rec.bookmarks) ? rec.bookmarks : [];
+    if (state.bookmarkPage >= Math.max(1, Math.ceil(state.bookmarks.length / BOOKMARK_PAGE_SIZE))) state.bookmarkPage = 0;
     els.mapTitle.textContent = rec.title;
+    try { dock?.setTitle('map', rec.title ? '脑图 · ' + rec.title : '脑图'); } catch { /* ignore */ }
+    renderBookmarks();
     const data = structuredClone(rec.data);
     if (selId) expandPath(data.nodeData, selId);
     await mountMind(data);
@@ -5197,6 +6290,7 @@ async function reloadCurrentMapFromServer(mapId, { preserveView = true, reason =
       if (m && mind) mind.scaleVal = Number(m[1]);
       mapEl.style.transformOrigin = VIEW_ORIGIN;
       mapEl.style.transform = oldTransform;
+      state.autoFitView = wasAutoFit; // 同步刷新不是用户手动平移：保留原来的「自动适应」状态
     }
     await nextFrame();
     applyNodeEnhancements();
@@ -5219,16 +6313,28 @@ async function reloadCurrentMapFromServer(mapId, { preserveView = true, reason =
 }
 
 let externalApplying = false;
+let externalBusyTimer = null;
+function scheduleExternalRetry(delay = 320) {
+  if (externalBusyTimer) return;
+  externalBusyTimer = setTimeout(() => {
+    externalBusyTimer = null;
+    if (state.pendingExternalMapId) applyPendingExternal();
+  }, delay);
+}
 async function applyPendingExternal() {
   const mapId = state.pendingExternalMapId;
   if (!mapId || mapId !== state.currentMapId || externalApplying) return;
-  if (isLocalBusy()) return; // 本地还在保存 / 编辑：等保存完成或失焦后再同步
+  // 本地还在保存 / 编辑：稍后自动重试（不能只等失焦，否则粘贴/编辑后可能一直不同步）
+  if (isLocalBusy()) { scheduleExternalRetry(); return; }
   state.pendingExternalMapId = null;
   externalApplying = true;
   try {
     await reloadCurrentMapFromServer(mapId, { preserveView: true, reason: 'external' });
   } catch (err) {
     console.warn('同步其它窗口的修改失败', err);
+    // 网络 / 读取偶发失败：保留待同步标记稍后重试
+    if (state.currentMapId === mapId && !state.pendingExternalMapId) state.pendingExternalMapId = mapId;
+    scheduleExternalRetry(800);
   } finally {
     externalApplying = false;
     // 应用期间又来了新的事件，继续跟上
@@ -5297,7 +6403,16 @@ async function boot() {
   bindEvents();
   applyEditModeUI();
   setupHostBridge();
+  initDock();
+  setupPromptModal();
   setupWindowChannel();
+  setupLiveDraftSync();
+  // 窗口重新可见 / 获得焦点时，补上因后台暂停而没完成的同步
+  document.addEventListener('visibilitychange', () => { if (!document.hidden && state.pendingExternalMapId) applyPendingExternal(); });
+  window.addEventListener('focus', () => {
+    if (state.pendingExternalMapId) applyPendingExternal();
+    if (state.dirty) scheduleSave();
+  });
   setupHistoryShortcuts();
   setupRefWindowEvents();
   setupSidebarUI();
@@ -5330,7 +6445,25 @@ async function boot() {
   }
   setupSync();
   // 调试 / 端到端测试钩子（只读状态 + 统一打开入口）
-  window.__mindlink = { get state() { return state; }, get mind() { return mind; }, openExternally };
+  window.__mindlink = {
+    get state() { return state; },
+    get mind() { return mind; },
+    openExternally,
+    openDocPanel,
+    openLightbox,
+    openMediaItem,
+    openDockPanel,
+    addBookmarkAtCurrentView,
+    jumpToBookmark,
+    renameBookmark,
+    updateBookmarkView,
+    moveBookmarkToIndex,
+    moveBookmarkToPage,
+    removeBookmark,
+    get dock() { return dock; },
+    saveNow: () => saveNow(),
+    applyExternal: () => applyPendingExternal(),
+  };
 }
 
 boot();

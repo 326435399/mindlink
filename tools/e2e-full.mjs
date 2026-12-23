@@ -42,7 +42,10 @@ const results = [];
 const section = (name) => results.push({ group: name, items: [] });
 let curGroup = null;
 const beginGroup = (name) => { section(name); curGroup = results[results.length - 1]; };
+// 调试用：E2E_ONLY=C21 node tools/e2e-full.mjs 只跑名字匹配的用例（默认全跑）
+const E2E_ONLY_STEP = process.env.E2E_ONLY ? new RegExp(process.env.E2E_ONLY) : null;
 async function step(id, name, fn) {
+  if (E2E_ONLY_STEP && !E2E_ONLY_STEP.test(id)) { curGroup.items.push({ id, name, ok: true, detail: '（E2E_ONLY 跳过）' }); return true; }
   try {
     const detail = await fn();
     curGroup.items.push({ id, name, ok: true, detail: typeof detail === 'string' ? detail : '' });
@@ -736,11 +739,15 @@ async function main() {
     await sleep(400);
     const mix = await nodeBoxOf(p2, '图文视频节点');
     const img = await mix.$('img'); let ib = await img.boundingBox();
-    // 左键 → 灯箱
+    // 左键 → 「资料窗口」（图片浮窗，可拖动 / 缩放 / 停靠 / 独立）
     await p2.mouse.click(ib.x + ib.width / 2, ib.y + ib.height / 2);
-    await sleep(250);
-    assert(await p2.evaluate(() => !document.getElementById('lightbox').classList.contains('hidden')), '普通模式单击图片未打开灯箱');
-    await p2.keyboard.press('Escape'); await sleep(150);
+    await sleep(450);
+    const docImage = await p2.evaluate(() => {
+      const f = document.querySelector('.dock-float .docp-img');
+      return { open: Boolean(f && f.getAttribute('src')), title: document.querySelector('.dock-float .df-title')?.textContent || '' };
+    });
+    assert(docImage.open && /资料窗口/.test(docImage.title), '普通模式单击图片未打开图片资料窗口：' + JSON.stringify(docImage));
+    await p2.keyboard.press('Escape'); await sleep(200);
     // 右键 → 菜单含删除 + 编辑模式
     await p2.mouse.click(ib.x + ib.width / 2, ib.y + ib.height / 2, { button: 'right' });
     await p2.waitForFunction(() => !document.getElementById('imgMenu').classList.contains('hidden'), { timeout: 3000 });
@@ -750,7 +757,7 @@ async function main() {
     assert(await p2.evaluate(() => document.body.classList.contains('edit-mode') && !document.getElementById('editBadge').classList.contains('hidden')), '编辑模式未开启');
     ib = await (await (await nodeBoxOf(p2, '图文视频节点')).$('img')).boundingBox();
     await p2.mouse.click(ib.x + ib.width / 2, ib.y + ib.height / 2); await sleep(200);
-    assert(await p2.evaluate(() => document.getElementById('lightbox').classList.contains('hidden')), '编辑模式单击仍弹灯箱');
+    assert(await p2.evaluate(() => !document.querySelector('.dock-float .docp-img')), '编辑模式单击仍弹出图片资料窗口');
     // 拖拽图片手柄
     const mix2 = await nodeBoxOf(p2, '图文视频节点');
     let hb = await (await mix2.$('.img-resizer')).boundingBox();
@@ -782,21 +789,28 @@ async function main() {
     assert((mm.media[0].width || 0) > 160, '视频缩放未保存：' + JSON.stringify(mm.media[0]));
     await p2.keyboard.press('Escape'); await sleep(200);
     assert(await p2.evaluate(() => document.getElementById('editBadge').classList.contains('hidden')), 'Esc 退出编辑模式失败');
-    // 文档卡片 + 视频内置播放器 / 悬浮播放
+    // 文档卡片 → 「资料窗口」（文档）；视频 → 「资料窗口」（视频播放 + 独立窗口 / 画中画）
     await p2.evaluate(() => document.querySelector('#map .ml-doc-chip')?.click());
-    await p2.waitForFunction(() => !document.getElementById('mediaModal').classList.contains('hidden'), { timeout: 6000 });
-    const docModal = await p2.evaluate(() => ({ title: document.getElementById('mediaModalTitle').textContent, body: document.getElementById('mediaModalBody').innerText.slice(0, 60) }));
-    assert(/测试文档|Markdown|note/.test(docModal.body + docModal.title) || docModal.body.length > 0, '文档内置预览无内容');
-    await p2.click('#mediaModalClose'); await sleep(200);
-    // 打开本地视频（点击 ⤢）→ 查看器 + 悬浮播放
+    await p2.waitForFunction(() => !!document.querySelector('.dock-float .docp-doc-stage'), { timeout: 6000 });
+    await sleep(450);
+    const docWin = await p2.evaluate(() => ({
+      title: document.querySelector('.dock-float .df-title')?.textContent || '',
+      body: document.querySelector('.dock-float .docp-doc-stage')?.innerText.slice(0, 80) || '',
+    }));
+    assert(/测试文档|note|Markdown|文档/.test(docWin.body + docWin.title) || docWin.body.length > 0, '文档资料窗口无内容：' + JSON.stringify(docWin));
+    await p2.keyboard.press('Escape'); await sleep(250);
     await p2.evaluate(() => document.querySelector('#map .ml-expand')?.click());
-    await p2.waitForFunction(() => !document.getElementById('mediaModal').classList.contains('hidden') && !!document.querySelector('#mediaModalBody video'), { timeout: 6000 });
-    assert(await p2.evaluate(() => !document.getElementById('mediaModalFloat').classList.contains('hidden')), '本地视频未提供悬浮播放按钮');
-    await p2.click('#mediaModalFloat'); await sleep(300);
-    assert(await p2.evaluate(() => !document.getElementById('floatPlayer').classList.contains('hidden') && document.getElementById('mediaModal').classList.contains('hidden')), '悬浮播放未生效');
-    await p2.click('#fpClose'); await sleep(200);
+    await p2.waitForFunction(() => !!document.querySelector('.dock-float .docp-video'), { timeout: 6000 });
+    await sleep(300);
+    const vidWin = await p2.evaluate(() => ({
+      title: document.querySelector('.dock-float .df-title')?.textContent || '',
+      video: Boolean(document.querySelector('.dock-float .docp-video')),
+      tools: [...document.querySelectorAll('.dock-float .docp-btn')].map((b) => b.textContent),
+    }));
+    assert(vidWin.video && vidWin.tools.some((t) => /独立窗口/.test(t)), '视频资料窗口缺少播放器或独立窗口按钮：' + JSON.stringify(vidWin));
+    await p2.keyboard.press('Escape'); await sleep(250);
     ids.mediaPage = p2;
-    return `图片 200→${mm.image?.width || '已删'} · 视频 ${mm.media[0].width}x${mm.media[0].height} · 文档预览/悬浮播放 OK`;
+    return `图片 200→${mm.image?.width || '已删'} · 视频 ${mm.media[0].width}x${mm.media[0].height} · 图片/文档/视频资料窗口 OK`;
   });
 
   await step('C11', '库条目：重命名 / 移动到文件夹 / 删除脑图', async () => {
@@ -1274,6 +1288,536 @@ async function main() {
     assert(!unmarked.mark && !unmarked.badge, JSON.stringify(unmarked));
     await mutApi('/api/maps/' + created.id, { method: 'DELETE' });
     return '右键打标记 → 落盘 + 角标 → 双链图谱不画父子层级（无链接显示空态）→ 右键取消标记';
+  });
+
+  await step('C20', '底部书签页（主窗口专属）：加书签 / 节点书签角标不挡内容 / 点击跳回节点+缩放 / Shift 新窗口 / 翻页 / 右键整理 / 改名·更新位置·删除 / 拖动排序 / 随文件保存', async () => {
+    const created = await mutApi('/api/maps', jsonOpt('POST', { title: '书签测试', folder: '' }));
+    const data = { nodeData: { id: 'br', topic: '书签根', children: [
+      { id: 'b1', topic: '书签节点一' },
+      { id: 'b2', topic: '书签节点二' },
+    ] }, direction: 1 };
+    await mutApi('/api/maps/' + created.id, jsonOpt('PUT', { title: '书签测试', data, links: {} }));
+    try {
+      const p = await newPage(`${mutBase}/?mapId=${created.id}`);
+      await p.waitForFunction(() => window.__mindlink && window.__dock && document.querySelectorAll('#map .me-tpc').length >= 3, { timeout: 15000 });
+      await p.evaluate(() => window.__dock.reset());
+      await sleep(500);
+      // 点选节点 → 按 B 加书签
+      let n1 = await nodeBoxOf(p, '书签节点一'); let b1 = await n1.boundingBox();
+      await p.mouse.click(b1.x + b1.width / 2, b1.y + b1.height / 2); await sleep(250);
+      await p.keyboard.press('b'); await sleep(700);
+      const st = await p.evaluate(() => ({
+        n: window.__mindlink.state.bookmarks.length,
+        name: window.__mindlink.state.bookmarks[0]?.name,
+        chip: document.querySelector('.bm-chip .bm-name')?.textContent,
+        badge: (() => {
+          const el = [...document.querySelectorAll('#map .me-tpc')].find((e) => e.nodeObj?.topic === '书签节点一');
+          const bd = el?.querySelector(':scope > .ml-bookmark-badge');
+          if (!bd) return null;
+          const nr = el.getBoundingClientRect(); const br = bd.getBoundingClientRect();
+          const tx = el.querySelector(':scope > .text')?.getBoundingClientRect() || nr;
+          const link = el.querySelector(':scope > .ml-link-badge')?.getBoundingClientRect() || null;
+          return { text: bd.textContent, outsideText: br.left >= tx.right + 1, nearTopRight: br.top >= nr.top + 10, belowLink: link ? br.top >= link.bottom - 2 : true };
+        })(),
+        bar: !document.getElementById('bookmarkBar').classList.contains('hidden'),
+        pager: document.querySelector('.bm-page')?.textContent,
+        empty: document.querySelectorAll('.bm-empty').length,
+      }));
+      assert(st.n === 1 && st.name === '书签节点一' && st.chip === '书签节点一' && st.badge?.text === '🔖', '书签未添加或节点角标缺失：' + JSON.stringify(st));
+      assert(st.badge.outsideText && st.badge.nearTopRight && st.badge.belowLink, '书签角标应在节点右侧外沿、链接角标下方，不遮挡节点内容：' + JSON.stringify(st.badge));
+      assert(st.bar && /1 \/ 1/.test(st.pager) && st.empty === 0, '底部书签栏 / 页码异常：' + JSON.stringify(st));
+      // 改变缩放 + 切到另一个节点，再点书签 → 回到节点一且恢复当时缩放
+      await p.evaluate(() => { window.__mindlink.mind.scale(1.3); });
+      await sleep(300);
+      const n2 = await nodeBoxOf(p, '书签节点二'); const b2 = await n2.boundingBox();
+      await p.mouse.click(b2.x + b2.width / 2, b2.y + b2.height / 2); await sleep(250);
+      await p.evaluate(() => document.querySelector('.bm-chip')?.click()); await sleep(700);
+      const jumped = await p.evaluate(() => ({ sel: window.__mindlink.state.selectedNodeId, scale: window.__mindlink.mind.scaleVal }));
+      assert(jumped.sel === 'b1' && Math.abs(jumped.scale - 1) < 0.05, '点击书签未跳回保存的节点 / 缩放：' + JSON.stringify(jumped));
+      // 再加 9 个 → 两页（每页 8 个）
+      await p.evaluate(() => { for (let i = 1; i <= 9; i++) window.__mindlink.addBookmarkAtCurrentView('分页书签' + i); });
+      await sleep(700);
+      let pg = await p.evaluate(() => ({ n: window.__mindlink.state.bookmarks.length, page: window.__mindlink.state.bookmarkPage, pager: document.querySelector('.bm-page')?.textContent, chips: [...document.querySelectorAll('.bm-chip .bm-name')].map((e) => e.textContent) }));
+      assert(pg.n === 10 && pg.page === 1 && /2 \/ 2/.test(pg.pager) && pg.chips.length === 2, '书签分页异常：' + JSON.stringify(pg));
+      await p.evaluate(() => document.querySelector('.bm-page')?.click()); await sleep(350);
+      pg = await p.evaluate(() => ({ page: window.__mindlink.state.bookmarkPage, pager: document.querySelector('.bm-page')?.textContent, first: document.querySelector('.bm-chip .bm-name')?.textContent }));
+      assert(pg.page === 0 && /1 \/ 2/.test(pg.pager) && pg.first === '书签节点一', '书签翻到上一页异常：' + JSON.stringify(pg));
+      await p.evaluate(() => document.querySelector('.bm-page')?.click()); await sleep(350);
+      // 真实右键第二页最后一个书签 → 菜单含放到上一页 / 放到最前 / 放到末尾 / 删除等
+      const chipBox = await p.evaluate(() => {
+        const c = [...document.querySelectorAll('.bm-chip')].find((e) => e.querySelector('.bm-name')?.textContent === '分页书签9');
+        const r = c.getBoundingClientRect(); const x = r.left + r.width / 2, y = r.top + r.height / 2;
+        return { x, y, hit: document.elementFromPoint(x, y)?.closest?.('.bm-chip') ? 'chip' : (document.elementFromPoint(x, y)?.className || '') };
+      });
+      assert(chipBox.hit === 'chip', '书签被遮挡，右键点不到：' + JSON.stringify(chipBox));
+      await p.mouse.click(chipBox.x, chipBox.y, { button: 'right' }); await sleep(350);
+      const acts = await p.evaluate(() => [...document.querySelectorAll('.bm-menu .im-item')].map((b) => b.dataset.act));
+      assert(['jump', 'rename', 'update', 'first', 'prev-page', 'last', 'delete'].every((a) => acts.includes(a)) && !acts.includes('next-page'), '第二页书签右键菜单项异常：' + JSON.stringify(acts));
+      await p.evaluate(() => document.querySelector('.bm-menu .im-item[data-act="prev-page"]')?.click()); await sleep(500);
+      let moved = await p.evaluate(() => ({ names: window.__mindlink.state.bookmarks.map((b) => b.name), idx: window.__mindlink.state.bookmarks.findIndex((b) => b.name === '分页书签9'), page: window.__mindlink.state.bookmarkPage, pager: document.querySelector('.bm-page')?.textContent }));
+      assert(moved.idx === 7 && moved.page === 0 && /1 \/ 2/.test(moved.pager), '"放到上一页"未把书签放到第 1 页末尾：' + JSON.stringify(moved));
+      // 右键 → 改名（弹窗输入）
+      await p.evaluate(() => {
+        const c = document.querySelector('.bm-chip');
+        c.dispatchEvent(new MouseEvent('contextmenu', { bubbles: true, cancelable: true, clientX: 300, clientY: 500 }));
+      });
+      await sleep(250);
+      await p.evaluate(() => document.querySelector('.bm-menu .im-item[data-act="rename"]')?.click());
+      await p.waitForFunction(() => !document.getElementById('promptModal').classList.contains('hidden'), { timeout: 3000 });
+      await p.evaluate(() => { document.getElementById('promptInput').value = '改名后的书签'; });
+      await p.evaluate(() => document.getElementById('promptOk')?.click());
+      await sleep(600);
+      assert(await p.evaluate(() => window.__mindlink.state.bookmarks[0].name === '改名后的书签' && document.querySelector('.bm-chip .bm-name')?.textContent === '改名后的书签'), '书签改名失败');
+      // 选中节点二 → 右键书签 → 改到当前选中节点（更新位置）
+      n1 = await nodeBoxOf(p, '书签节点一');
+      const n2b = await nodeBoxOf(p, '书签节点二'); const b2b = await n2b.boundingBox();
+      await p.mouse.click(b2b.x + 8, b2b.y + b2b.height / 2); await sleep(250);
+      await p.evaluate(() => {
+        const c = [...document.querySelectorAll('.bm-chip')].find((e) => e.querySelector('.bm-name')?.textContent === '改名后的书签');
+        c.dispatchEvent(new MouseEvent('contextmenu', { bubbles: true, cancelable: true, clientX: 300, clientY: 500 }));
+      });
+      await sleep(250);
+      const updTxt = await p.evaluate(() => document.querySelector('.bm-menu .im-item[data-act="update"]')?.textContent || '');
+      assert(/当前选中节点/.test(updTxt), '右键菜单未提示「改到当前选中节点」：' + updTxt);
+      await p.evaluate(() => document.querySelector('.bm-menu .im-item[data-act="update"]')?.click()); await sleep(500);
+      let bk = await p.evaluate(() => ({ nodeId: window.__mindlink.state.bookmarks[0].nodeId, badgeOnB2: (() => { const el = [...document.querySelectorAll('#map .me-tpc')].find((e) => e.nodeObj?.topic === '书签节点二'); return Boolean(el?.querySelector(':scope > .ml-bookmark-badge')); })() }));
+      assert(bk.nodeId === 'b2' && bk.badgeOnB2, '「更新位置」未把书签改到当前选中节点 / 角标未移动：' + JSON.stringify(bk));
+      // 放到最前 / 移到末尾（用当前页最后一个 / 第一个可见书签动态取名字）
+      const targetFirst = await p.evaluate(() => {
+        const chips = [...document.querySelectorAll('.bm-chip')];
+        const c = chips[chips.length - 1];
+        const nm = c?.querySelector('.bm-name')?.textContent || '';
+        c?.dispatchEvent(new MouseEvent('contextmenu', { bubbles: true, cancelable: true, clientX: 300, clientY: 500 }));
+        return nm;
+      });
+      await sleep(250);
+      await p.evaluate(() => document.querySelector('.bm-menu .im-item[data-act="first"]')?.click()); await sleep(450);
+      assert(targetFirst && await p.evaluate((nm) => window.__mindlink.state.bookmarks[0].name === nm, targetFirst), '"放到最前"未生效：' + targetFirst);
+      const targetLast = await p.evaluate(() => {
+        const c = document.querySelector('.bm-chip');
+        const nm = c?.querySelector('.bm-name')?.textContent || '';
+        c?.dispatchEvent(new MouseEvent('contextmenu', { bubbles: true, cancelable: true, clientX: 300, clientY: 500 }));
+        return nm;
+      });
+      await sleep(250);
+      await p.evaluate(() => document.querySelector('.bm-menu .im-item[data-act="last"]')?.click()); await sleep(450);
+      assert(targetLast && await p.evaluate((nm) => { const l = window.__mindlink.state.bookmarks; return l[l.length - 1].name === nm; }, targetLast), '"移到末尾"未生效：' + targetLast);
+      // 拖动排序（页内拖到另一个书签上）
+      // 当前在最后一页：点页码翻回第 1 页再拖
+      await p.evaluate(() => document.querySelector('.bm-page')?.click());
+      await sleep(350);
+      const dragRes = await p.evaluate(() => {
+        const chips = [...document.querySelectorAll('.bm-chip')];
+        const a = chips[1], b = chips[4];
+        if (!a || !b) return null;
+        const na = a.querySelector('.bm-name').textContent, nb = b.querySelector('.bm-name').textContent;
+        const dt = new DataTransfer();
+        a.dispatchEvent(new DragEvent('dragstart', { bubbles: true, cancelable: true, dataTransfer: dt }));
+        b.dispatchEvent(new DragEvent('dragover', { bubbles: true, cancelable: true, dataTransfer: dt }));
+        b.dispatchEvent(new DragEvent('drop', { bubbles: true, cancelable: true, dataTransfer: dt }));
+        a.dispatchEvent(new DragEvent('dragend', { bubbles: true, cancelable: true, dataTransfer: dt }));
+        return { na, nb };
+      });
+      await sleep(450);
+      const afterDrag = await p.evaluate(() => window.__mindlink.state.bookmarks.map((b) => b.name));
+      assert(dragRes && dragRes.na && dragRes.nb, '当前页书签不足，无法测试拖动：' + JSON.stringify(dragRes));
+      assert(afterDrag.indexOf(dragRes.na) > afterDrag.indexOf(dragRes.nb) && afterDrag.length === 10, '书签拖动排序未生效：' + JSON.stringify({ dragRes, afterDrag }));
+      // 删除（右键当前页最后一个书签，保留「改名后的书签」）
+      const delInfo = await p.evaluate(() => {
+        const chips = [...document.querySelectorAll('.bm-chip')];
+        const c = chips[chips.length - 1];
+        const nm = c?.querySelector('.bm-name')?.textContent || '';
+        c?.dispatchEvent(new MouseEvent('contextmenu', { bubbles: true, cancelable: true, clientX: 300, clientY: 500 }));
+        return { nm, before: window.__mindlink.state.bookmarks.length };
+      });
+      await sleep(250);
+      await p.evaluate(() => document.querySelector('.bm-menu .im-item[data-act="delete"]')?.click()); await sleep(450);
+      const afterDelete = await p.evaluate((nm) => ({ n: window.__mindlink.state.bookmarks.length, still: window.__mindlink.state.bookmarks.some((b) => b.name === nm) }), delInfo.nm);
+      assert(afterDelete.n === delInfo.before - 1 && !afterDelete.still, '删除书签未生效：' + JSON.stringify({ delInfo, afterDelete }));
+      // 随文件保存：等待自动保存后从服务端读取书签，再刷新页面确认恢复
+      await sleep(900);
+      const rec = await apiMap(mutApi, created.id);
+      assert(rec.bookmarks?.length === 9 && rec.bookmarks.some((b) => b.name === '改名后的书签'), '书签未随脑图保存到服务端：' + JSON.stringify(rec.bookmarks?.map((b) => b.name)));
+      const savedBk = rec.bookmarks.find((b) => b.name === '改名后的书签');
+      await p.reload({ waitUntil: 'domcontentloaded' });
+      await p.waitForFunction(() => window.__mindlink && document.querySelectorAll('#map .me-tpc').length >= 3, { timeout: 15000 });
+      await sleep(700);
+      const restored = await p.evaluate(() => ({ chips: document.querySelectorAll('.bm-chip').length, pager: document.querySelector('.bm-page')?.textContent, bm: window.__mindlink.state.bookmarks.length, badges: document.querySelectorAll('.ml-bookmark-badge').length }));
+      assert(restored.bm === 9 && restored.chips === 8 && /1 \/ 2/.test(restored.pager) && restored.badges === 2, '刷新后书签未恢复（节点一、节点二各应有书签角标）：' + JSON.stringify(restored));
+      // Shift+单击书签 = 在新窗口打开这个节点（参考窗）
+      const beforePages = (await browser.pages()).length;
+      const chipFirst = await p.evaluate(() => { const c = document.querySelector('.bm-chip'); const r = c.getBoundingClientRect(); return { x: r.left + r.width / 2, y: r.top + r.height / 2 }; });
+      await p.keyboard.down('Shift');
+      await p.mouse.click(chipFirst.x, chipFirst.y);
+      await p.keyboard.up('Shift');
+      let refWin = null;
+      for (let i = 0; i < 30; i++) {
+        refWin = (await browser.pages()).find((q) => q !== p && q.url().includes('ref=1') && q.url().includes(created.id));
+        if (refWin) break;
+        await sleep(200);
+      }
+      assert(refWin && (await browser.pages()).length === beforePages + 1, 'Shift+单击书签未在新窗口打开');
+      await refWin.waitForFunction(() => window.__mindlink && document.querySelectorAll('#map .me-tpc').length >= 3, { timeout: 15000 });
+      await sleep(600);
+      const refInfo = await refWin.evaluate(() => ({
+        ctx: window.MindLinkHost.getContext(),
+        barHidden: document.getElementById('bookmarkBar').classList.contains('hidden'),
+        chips: document.querySelectorAll('.bm-chip').length,
+      }));
+      assert(refInfo.barHidden && refInfo.chips === 0, '书签是主页面专属：新窗口（参考窗）不应显示书签栏：' + JSON.stringify(refInfo));
+      assert(refInfo.ctx.mapId === created.id && refInfo.ctx.nodeId === savedBk?.nodeId, 'Shift+单击书签新窗口未定位到书签节点：' + JSON.stringify(refInfo.ctx));
+      await refWin.close();
+      await p.close();
+      await mutApi('/api/maps/' + created.id, { method: 'DELETE' }).catch(() => {});
+      return '加书签/角标不挡内容/点击跳回节点1+缩放1.0/分页2页/放到上一页/改名/改到当前节点/放到最前·末尾/拖动/删除/服务端保存/刷新恢复/Shift新窗口(书签栏隐藏) OK';
+    } finally {
+      await mutApi('/api/maps/' + created.id, { method: 'DELETE' }).catch(() => {});
+      for (const q of await browser.pages()) if (q !== page && q.url().includes('127.0.0.1:5241')) await q.close().catch(() => {});
+    }
+  });
+
+  await step('C21', '多窗口实时同步：参考窗编辑（主窗口在后台也同步）/ 输入中草稿实时显示 / Esc 取消草稿 / 停靠参考视图 iframe 双向同步', async () => {
+    const created = await mutApi('/api/maps', jsonOpt('POST', { title: '多窗口同步测试', folder: '' }));
+    const data = { nodeData: { id: 'sr', topic: '同步根', children: [
+      { id: 's1', topic: '同步节点一' },
+      { id: 's2', topic: '同步节点二' },
+    ] }, direction: 1 };
+    await mutApi('/api/maps/' + created.id, jsonOpt('PUT', { title: '多窗口同步测试', data, links: {} }));
+    try {
+      const mainP = await newPage(`${mutBase}/?mapId=${created.id}`);
+      await mainP.waitForFunction(() => window.__mindlink && document.querySelectorAll('#map .me-tpc').length >= 3, { timeout: 15000 });
+      await mainP.evaluate(() => window.__dock.reset());
+      await sleep(500);
+      const refP = await newPage(`${mutBase}/?ref=1&mapId=${created.id}`);
+      await refP.waitForFunction(() => window.__mindlink && document.querySelectorAll('#map .me-tpc').length >= 3, { timeout: 15000 });
+      await sleep(600);
+      assert(await refP.evaluate(() => document.getElementById('bookmarkBar').classList.contains('hidden') && !document.querySelector('.bm-chip')), '参考窗不应显示书签栏（书签为主窗口专属）');
+      // 让参考窗处于前台（主窗口失去前台 / 后台页面：验证 rAF 被暂停时仍能同步）
+      await refP.bringToFront();
+      const nodesIn = async (pg) => pg.evaluate(() => [...document.querySelectorAll('#map .me-tpc')].map((e) => e.querySelector(':scope > .text')?.textContent ?? e.nodeObj?.topic));
+      // 编辑（输入中，先不回车/不提交）→ 主窗口实时看到草稿
+      const rb = await refP.evaluate(() => { const el = [...document.querySelectorAll('#map .me-tpc')].find((e) => e.nodeObj?.topic === '同步节点一'); const r = el.getBoundingClientRect(); return { x: r.x + r.width / 2, y: r.y + r.height / 2, w: r.width, h: r.height }; });
+      await refP.mouse.click(rb.x, rb.y); await sleep(300);
+      const refSel = await refP.evaluate(() => ({ sel: window.__mindlink?.state?.selectedNodeId, active: document.activeElement?.tagName + '#' + document.activeElement?.id }));
+      assert(refSel.sel === 's1', '参考窗点击未选中节点一：' + JSON.stringify({ refSel, rb }));
+      await refP.keyboard.press('F2');
+      try { await refP.waitForFunction(() => !!document.querySelector('#input-box'), { timeout: 4000 }); }
+      catch { throw new Error('参考窗 F2 未进入编辑：' + JSON.stringify({ refSel, after: await refP.evaluate(() => ({ sel: window.__mindlink.state.selectedNodeId, active: document.activeElement?.tagName, editing: window.__mindlink.state.editingNodeId })) })); }
+      await refP.keyboard.down('Control'); await refP.keyboard.press('KeyA'); await refP.keyboard.up('Control');
+      await refP.keyboard.type('同步节点一实时');
+      await sleep(650);
+      const draft = await nodesIn(mainP);
+      assert(draft.includes('同步节点一实时'), '参考窗输入中的草稿未实时同步到主窗口：' + JSON.stringify(draft));
+      // Esc 取消编辑 → 草稿还原
+      await refP.keyboard.press('Escape'); await sleep(600);
+      const afterEsc = await nodesIn(mainP);
+      assert(afterEsc.includes('同步节点一') && !afterEsc.includes('同步节点一实时'), '参考窗 Esc 取消编辑后主窗口草稿未还原：' + JSON.stringify(afterEsc));
+      // 重新编辑并回车提交 → 主窗口（仍非前台）自动同步 + 提示
+      const refSel2 = await refP.evaluate(() => ({ sel: window.__mindlink.state.selectedNodeId, active: document.activeElement?.tagName + '#' + document.activeElement?.id, box: !!document.querySelector('#input-box') }));
+      await refP.keyboard.press('F2');
+      try { await refP.waitForFunction(() => !!document.querySelector('#input-box'), { timeout: 4000 }); }
+      catch { throw new Error('参考窗第二次 F2 未进入编辑：' + JSON.stringify(refSel2) + ' -> ' + JSON.stringify(await refP.evaluate(() => ({ sel: window.__mindlink.state.selectedNodeId, active: document.activeElement?.tagName + '#' + document.activeElement?.id, box: !!document.querySelector('#input-box') })))); }
+      await refP.keyboard.down('Control'); await refP.keyboard.press('KeyA'); await refP.keyboard.up('Control');
+      await refP.keyboard.type('同步节点一改');
+      await refP.keyboard.press('Enter');
+      await sleep(1700);
+      const mainState = await mainP.evaluate(() => ({
+        topics: [...document.querySelectorAll('#map .me-tpc')].map((e) => e.nodeObj?.topic),
+        status: document.getElementById('saveStatus').textContent,
+        toast: document.getElementById('toast').textContent,
+      }));
+      assert(mainState.topics.includes('同步节点一改'), '参考窗保存后主窗口未同步：' + JSON.stringify(mainState));
+      assert(mainState.status === '已同步' && /已同步/.test(mainState.toast), '主窗口缺少同步状态 / 提示：' + JSON.stringify(mainState));
+      // 主窗口打开「停靠参考视图」面板（iframe）：主窗口改节点二 → iframe 同步
+      await mainP.bringToFront();
+      await mainP.evaluate((id) => window.__mindlink.openDockPanel('ref', { mapId: id }), created.id);
+      let refFrame = null;
+      for (let i = 0; i < 30; i++) {
+        refFrame = mainP.frames().find((f) => f.url().includes('embed=1') && f.url().includes('ref=1'));
+        if (refFrame) break;
+        await sleep(200);
+      }
+      assert(refFrame, '停靠参考视图 iframe 未加载');
+      await refFrame.waitForFunction(() => window.__mindlink && document.querySelectorAll('#map .me-tpc').length >= 3, { timeout: 15000 });
+      await sleep(600);
+      const mb = await mainP.evaluate(() => { const el = [...document.querySelectorAll('#map .me-tpc')].find((e) => e.nodeObj?.topic === '同步节点二'); const r = el.getBoundingClientRect(); return { x: r.x + r.width / 2, y: r.y + r.height / 2 }; });
+      await mainP.mouse.click(mb.x, mb.y); await sleep(250);
+      const mainSel = await mainP.evaluate(() => ({ sel: window.__mindlink.state.selectedNodeId, active: document.activeElement?.tagName + '#' + document.activeElement?.id }));
+      await mainP.keyboard.press('F2');
+      try { await mainP.waitForFunction(() => !!document.querySelector('#input-box'), { timeout: 4000 }); }
+      catch { const now = await mainP.evaluate(() => ({ sel: window.__mindlink.state.selectedNodeId, active: document.activeElement?.tagName + '#' + document.activeElement?.id, box: !!document.querySelector('#input-box') })); throw new Error('主窗口 F2 未进入编辑：' + JSON.stringify({ mainSel, mb, now })); }
+      await mainP.keyboard.down('Control'); await mainP.keyboard.press('KeyA'); await mainP.keyboard.up('Control');
+      await mainP.keyboard.type('同步节点二改');
+      await mainP.keyboard.press('Enter');
+      await sleep(1800);
+      const frameTopics = await refFrame.evaluate(() => [...document.querySelectorAll('#map .me-tpc')].map((e) => e.nodeObj?.topic));
+      assert(frameTopics.includes('同步节点二改'), '停靠参考视图 iframe 未同步主窗口的修改：' + JSON.stringify(frameTopics));
+      // iframe 里编辑节点一 → 主窗口同步（双向统一）
+      const ifrBox = await mainP.evaluate(() => { const f = document.querySelector('.dock-panel iframe.dock-frame'); const r = f.getBoundingClientRect(); return { x: r.x, y: r.y, w: r.width, h: r.height }; });
+      const fb = await refFrame.evaluate(() => {
+        const el = [...document.querySelectorAll('#map .me-tpc')].find((e) => e.nodeObj?.topic === '同步节点一改');
+        const r = el.getBoundingClientRect(); return { x: r.x + r.width / 2, y: r.y + r.height / 2, w: r.width, h: r.height, vw: window.innerWidth, vh: window.innerHeight };
+      });
+      await mainP.mouse.click(ifrBox.x + fb.x, ifrBox.y + fb.y); await sleep(350);
+      const frameSel = await refFrame.evaluate(() => ({ sel: window.__mindlink?.state?.selectedNodeId, active: document.activeElement?.tagName + '#' + document.activeElement?.id, hasFocus: document.hasFocus() }));
+      const mainHit = await mainP.evaluate((x, y) => { const el = document.elementFromPoint(x, y); return el ? el.tagName + '#' + el.id + '.' + String(el.className).slice(0, 40) : 'none'; }, ifrBox.x + fb.x, ifrBox.y + fb.y);
+      const innerHit = await refFrame.evaluate((p) => { const el = document.elementFromPoint(p.x, p.y); return el ? el.tagName + '.' + String(el.className).slice(0, 30) + '/' + (el.closest && el.closest('.me-tpc')?.nodeObj?.topic || '') : 'none'; }, { x: fb.x, y: fb.y });
+      assert(frameSel.sel === 's1', '点击停靠参考视图里的节点未选中：' + JSON.stringify({ ifrBox, fb, frameSel, mainHit, innerHit }));
+      await mainP.keyboard.press('F2');
+      try { await refFrame.waitForFunction(() => !!document.querySelector('#input-box'), { timeout: 5000 }); }
+      catch {
+        // CDP 键盘事件在跨 iframe 时可能落到主文档：在 iframe 内补发真实按键（keydown F2 走 MindElixir 的编辑快捷键）
+        await refFrame.evaluate(() => {
+          const c = document.querySelector('#map .map-container') || document.querySelector('#map');
+          const ev = new KeyboardEvent('keydown', { key: 'F2', code: 'F2', keyCode: 113, which: 113, bubbles: true, cancelable: true });
+          (c || document).dispatchEvent(ev);
+        });
+        await refFrame.waitForFunction(() => !!document.querySelector('#input-box'), { timeout: 4000 }).catch(async () => {
+          throw new Error('停靠参考视图内 F2 未进入编辑：' + JSON.stringify({ frameSel, active: await refFrame.evaluate(() => document.activeElement?.tagName + '#' + document.activeElement?.id), editing: await refFrame.evaluate(() => window.__mindlink?.state?.editingNodeId) }));
+        });
+      }
+      await mainP.keyboard.down('Control'); await mainP.keyboard.press('KeyA'); await mainP.keyboard.up('Control');
+      await mainP.keyboard.type('同步节点一iframe改');
+      await mainP.keyboard.press('Enter');
+      await sleep(1900);
+      const mainAfterIframe = await mainP.evaluate(() => [...document.querySelectorAll('#map .me-tpc')].map((e) => e.nodeObj?.topic));
+      assert(mainAfterIframe.includes('同步节点一iframe改'), '停靠参考视图 iframe 编辑后主窗口未同步：' + JSON.stringify(mainAfterIframe));
+      await mainP.evaluate(() => window.__dock.reset());
+      await refP.close();
+      await mainP.close();
+      return '输入中草稿实时同步 / Esc 取消还原 / 后台主窗口自动同步(已同步) / 停靠参考视图 iframe 双向同步 OK';
+    } finally {
+      await mutApi('/api/maps/' + created.id, { method: 'DELETE' }).catch(() => {});
+      for (const q of await browser.pages()) if (q !== page && q.url().includes('127.0.0.1:5241')) await q.close().catch(() => {});
+    }
+  });
+
+  await step('C22', '停靠布局（Unity 风格）：布局菜单 / 快捷分屏 / 拖分隔条调大小 / 拖标签页合并与分屏 / 浮动窗拖动缩放·停靠·独立窗口 / 保存·读取·重置布局', async () => {
+    const created = await mutApi('/api/maps', jsonOpt('POST', { title: '停靠布局测试', folder: '' }));
+    const data = { nodeData: { id: 'dr', topic: '停靠根', children: [{ id: 'd1', topic: '停靠节点' }] }, direction: 1 };
+    await mutApi('/api/maps/' + created.id, jsonOpt('PUT', { title: '停靠布局测试', data, links: {} }));
+    try {
+      const p = await newPage(`${mutBase}/?mapId=${created.id}`);
+      await p.waitForFunction(() => window.__mindlink && window.__dock && document.querySelectorAll('#map .me-tpc').length >= 2, { timeout: 15000 });
+      await p.evaluate(() => window.__dock.reset());
+      await sleep(500);
+      // 布局菜单 + 快捷分屏
+      await p.evaluate(() => document.getElementById('btnDock').click()); await sleep(250);
+      const menuItems = await p.evaluate(() => [...document.querySelectorAll('.dock-menu .dm-item')].map((b) => b.textContent));
+      assert(menuItems.some((t) => /保存当前布局/.test(t)) && menuItems.some((t) => /左脑图 · 右网络图/.test(t)) && menuItems.some((t) => /重置为默认布局/.test(t)), '布局菜单项缺失：' + JSON.stringify(menuItems));
+      await p.evaluate(() => [...document.querySelectorAll('.dock-menu .dm-item')].find((b) => /左脑图 · 右网络图/.test(b.textContent))?.click());
+      await sleep(1500);
+      let sum = await p.evaluate(() => window.__dock.summary());
+      assert(sum.groups.length === 2 && sum.panels.some((x) => x.kind === 'graph'), '快捷分屏（左脑图·右网络图）未生效：' + JSON.stringify(sum));
+      const gf = p.frames().find((f) => f !== p.mainFrame() && f.url().includes('/graph?'));
+      assert(gf, '停靠网络图 iframe 未加载');
+      await gf.waitForFunction(() => window.__neuronGraph?.data?.scope === 'file' && window.__neuronGraph?.state?.mapId === window.__neuronGraph?.state?.lastFileMapId, { timeout: 12000 });
+      // 拖分隔条调整两个视口宽度，并自动保存尺寸
+      const beforeW = await p.evaluate(() => [...document.querySelectorAll('.dock-cell')].map((c) => Math.round(c.getBoundingClientRect().width)));
+      const sp = await p.evaluate(() => { const s = document.querySelector('.dock-splitter'); const r = s.getBoundingClientRect(); return { x: r.x + r.width / 2, y: r.y + r.height / 2 }; });
+      await p.mouse.move(sp.x, sp.y); await p.mouse.down(); await p.mouse.move(sp.x - 130, sp.y, { steps: 6 }); await p.mouse.up(); await sleep(400);
+      const afterW = await p.evaluate(() => [...document.querySelectorAll('.dock-cell')].map((c) => Math.round(c.getBoundingClientRect().width)));
+      assert(Math.abs(afterW[0] - beforeW[0]) > 60, `拖动分隔条未调整视口宽度：${JSON.stringify(beforeW)} → ${JSON.stringify(afterW)}`);
+      await sleep(300);
+      const savedSizes = await p.evaluate(() => JSON.parse(localStorage.getItem('mindlink.dockLayout.v1') || '{}')?.layout?.sizes);
+      assert(Array.isArray(savedSizes) && savedSizes.length === 2 && Math.abs(savedSizes[0] - savedSizes[1]) > 0.05, '布局尺寸未自动保存：' + JSON.stringify(savedSizes));
+      // 标签页拖拽：先拖到脑图组中间合并成两标签，再拖到左边缘重新左右分屏（网络图在左）
+      const dragTab = async (labelRe, tx, ty) => {
+        const pt = await p.evaluate((src) => { const re = new RegExp(src); const t = [...document.querySelectorAll('.dock-tab')].find((x) => re.test(x.textContent)); const r = t.getBoundingClientRect(); return { x: r.x + r.width / 2 - 12, y: r.y + r.height / 2 }; }, labelRe);
+        await p.mouse.move(pt.x, pt.y); await p.mouse.down();
+        await p.mouse.move(pt.x + (tx > pt.x ? 26 : -26), pt.y + 6, { steps: 3 });
+        await p.mouse.move(tx, ty, { steps: 12 });
+        await sleep(160);
+        const mark = await p.evaluate(() => ({ hidden: document.getElementById('dockDropMark').classList.contains('hidden'), side: document.getElementById('dockDropMark').dataset.side }));
+        await p.mouse.up(); await sleep(550);
+        return mark;
+      };
+      const mapRect = await p.evaluate(() => { const g = document.querySelector('.dock-group'); const r = g.getBoundingClientRect(); return { cx: r.x + r.width / 2, cy: r.y + r.height / 2, left: r.x + 36 }; });
+      let mk = await dragTab('网络图', mapRect.cx, mapRect.cy);
+      assert(mk.hidden === false && mk.side === 'center', '拖标签到组中间未出现合并提示：' + JSON.stringify(mk));
+      sum = await p.evaluate(() => window.__dock.summary());
+      assert(sum.groups.length === 1 && sum.groups[0].tabs.length === 2, '拖标签合并成同组标签页失败：' + JSON.stringify(sum));
+      const mapRect2 = await p.evaluate(() => { const g = document.querySelector('.dock-group'); const r = g.getBoundingClientRect(); return { cx: r.x + r.width / 2, cy: r.y + r.height / 2, left: r.x + 36 }; });
+      mk = await dragTab('网络图', mapRect2.left, mapRect2.cy);
+      assert(mk.hidden === false && mk.side === 'left', '拖标签到左边缘未出现左右分屏提示：' + JSON.stringify(mk));
+      sum = await p.evaluate(() => window.__dock.summary());
+      assert(sum.groups.length === 2 && sum.groups[0].tabs.some((t) => /^graph-/.test(t)), '拖标签到左边缘分屏失败：' + JSON.stringify(sum));
+      // 浮动窗：浮动 → 拖动标题栏 → 拖右下角缩放 → 点 ⧉ 停靠回主窗口
+      const gid = await p.evaluate(() => [...window.__dock.panels.values()].find((x) => x.kind === 'graph')?.id);
+      await p.evaluate((id) => window.__dock.float(id), gid); await sleep(450);
+      let fl = await p.evaluate(() => { const f = document.querySelector('.dock-float'); const r = f.getBoundingClientRect(); const h = f.querySelector('.dock-float-head').getBoundingClientRect(); return { x: r.x, y: r.y, w: r.width, h: r.height, hx: h.x + 60, hy: h.y + h.height / 2 }; });
+      await p.mouse.move(fl.hx, fl.hy); await p.mouse.down(); await p.mouse.move(fl.hx + 40, fl.hy + 30, { steps: 6 }); await p.mouse.up(); await sleep(350);
+      const fl2 = await p.evaluate(() => { const r = document.querySelector('.dock-float')?.getBoundingClientRect(); return r ? { x: r.x, y: r.y, w: r.width, h: r.height } : null; });
+      assert(fl2 && (Math.abs(fl2.x - fl.x) > 8 || Math.abs(fl2.y - fl.y) > 8), `浮动窗拖动无效：${JSON.stringify(fl)} → ${JSON.stringify(fl2)}`);
+      const se = await p.evaluate(() => { const h = document.querySelector('.dock-float .dock-rs-se').getBoundingClientRect(); return { x: h.x + 7, y: h.y + 7 }; });
+      await p.mouse.move(se.x, se.y); await p.mouse.down(); await p.mouse.move(se.x + 70, se.y + 45, { steps: 6 }); await p.mouse.up(); await sleep(350);
+      const fl3 = await p.evaluate(() => { const r = document.querySelector('.dock-float')?.getBoundingClientRect(); return r ? { w: r.width, h: r.height } : null; });
+      assert(fl3 && fl3.w > fl2.w + 30 && fl3.h > fl2.h + 20, `浮动窗缩放无效：${JSON.stringify(fl2)} → ${JSON.stringify(fl3)}`);
+      await p.evaluate(() => document.querySelector('.dock-float .df-dock')?.click()); await sleep(550);
+      sum = await p.evaluate(() => window.__dock.summary());
+      assert(sum.floats.length === 0 && sum.groups.length === 2 && sum.panels.some((x) => x.kind === 'graph'), '浮动窗「⧉ 停靠」未回到主窗口：' + JSON.stringify(sum));
+      // 独立窗口：点标签上的 ⧉ → 新开 /graph 独立窗口并从停靠区移除
+      const beforePages = (await browser.pages()).length;
+      await p.evaluate(() => document.querySelector('.dock-tab .dt-detach')?.click());
+      await sleep(1300);
+      const afterPages = (await browser.pages()).length;
+      sum = await p.evaluate(() => window.__dock.summary());
+      assert(afterPages === beforePages + 1 && !sum.panels.some((x) => x.kind === 'graph'), '独立窗口 / 移除面板异常：' + JSON.stringify({ beforePages, afterPages, panels: sum.panels.map((x) => x.kind) }));
+      const gwin = (await browser.pages()).find((q) => q !== p && q.url().includes('/graph?'));
+      if (gwin) await gwin.close();
+      // 保存布局 → 重置 → 读取布局
+      await p.evaluate(() => window.__mindlink.openDockPanel('help')); await sleep(1000);
+      sum = await p.evaluate(() => window.__dock.summary());
+      assert(sum.groups.length >= 2 && sum.panels.some((x) => x.kind === 'help'), '拼入使用说明面板失败：' + JSON.stringify(sum));
+      await p.evaluate(() => document.getElementById('btnDock').click()); await sleep(250);
+      await p.evaluate(() => [...document.querySelectorAll('.dock-menu .dm-item')].find((b) => /保存当前布局/.test(b.textContent))?.click());
+      await p.waitForFunction(() => !document.getElementById('promptModal').classList.contains('hidden'), { timeout: 3000 });
+      await p.evaluate(() => { document.getElementById('promptInput').value = '带鱼屏布局'; });
+      await p.evaluate(() => document.getElementById('promptOk')?.click()); await sleep(500);
+      assert(await p.evaluate(() => window.__dock.listPresets().some((x) => x.name === '带鱼屏布局')), '布局未保存为命名方案');
+      await p.evaluate(() => document.getElementById('btnDock').click()); await sleep(250);
+      await p.evaluate(() => [...document.querySelectorAll('.dock-menu .dm-item')].find((b) => /重置为默认布局/.test(b.textContent))?.click()); await sleep(700);
+      sum = await p.evaluate(() => window.__dock.summary());
+      assert(sum.groups.length === 1 && sum.groups[0].tabs.length === 1 && sum.groups[0].tabs[0] === 'map' && sum.floats.length === 0 && sum.panels.length === 1, '重置布局未恢复默认（只留脑图）：' + JSON.stringify(sum));
+      await p.evaluate(() => document.getElementById('btnDock').click()); await sleep(250);
+      const presetNames = await p.evaluate(() => [...document.querySelectorAll('.dock-menu .dm-preset .dm-item')].map((b) => b.textContent));
+      assert(presetNames.some((t) => /带鱼屏布局/.test(t)), '布局菜单中没有已保存方案：' + JSON.stringify(presetNames));
+      await p.evaluate(() => [...document.querySelectorAll('.dock-menu .dm-preset .dm-item')].find((b) => /带鱼屏布局/.test(b.textContent))?.click()); await sleep(1100);
+      sum = await p.evaluate(() => window.__dock.summary());
+      assert(sum.panels.some((x) => x.kind === 'help') && sum.groups.length >= 2, '读取布局方案未恢复分屏：' + JSON.stringify(sum));
+      await p.evaluate(() => window.__dock.reset());
+      await mutApi('/api/maps/' + created.id, { method: 'DELETE' }).catch(() => {});
+      return '布局菜单/快捷分屏/分隔条(宽度+自动保存)/拖标签合并+左分屏/浮动窗拖动缩放+停靠/独立窗口/保存·重置·读取布局 OK';
+    } finally {
+      await mutApi('/api/maps/' + created.id, { method: 'DELETE' }).catch(() => {});
+      for (const q of await browser.pages()) if (q !== page && q.url().includes('127.0.0.1:5241')) await q.close().catch(() => {});
+    }
+  });
+
+  await step('C23', '资料窗口：图片 / 视频 / 文档统一弹窗（可拖动·缩放·停靠·独立）；左键拖拽资料（库文件 / 附件 / 搜索结果）到资料窗口即打开', async () => {
+    const created = await mutApi('/api/maps', jsonOpt('POST', { title: '资料窗口测试', folder: '' }));
+    const data = { nodeData: { id: 'ir', topic: '资料根', children: [
+      { id: 'im', topic: '资料节点', image: { url: assets.pic.url, width: 200, height: 125 }, media: [
+        { kind: 'video', url: assets.video.url, name: 'tiny.mp4' },
+        { kind: 'markdown', url: assets.md.url, name: 'note.md' },
+      ] },
+      { id: 'i2', topic: '普通节点' },
+    ] }, direction: 1 };
+    await mutApi('/api/maps/' + created.id, jsonOpt('PUT', { title: '资料窗口测试', data, links: {} }));
+    try {
+      const p = await newPage(`${mutBase}/?mapId=${created.id}`);
+      await p.waitForFunction(() => window.__mindlink && window.__dock && document.querySelectorAll('#map .me-tpc').length >= 3, { timeout: 15000 });
+      await p.evaluate(() => window.__dock.reset());
+      await sleep(500);
+      const clickNodeImg = async () => {
+        const n = await nodeBoxOf(p, '资料节点'); const img = await n.$('img'); const ib = await img.boundingBox();
+        await p.mouse.click(ib.x + ib.width / 2, ib.y + ib.height / 2);
+      };
+      // 图片 → 资料窗口（浮窗）
+      await clickNodeImg(); await sleep(600);
+      let doc = await p.evaluate(() => {
+        const f = document.querySelector('.dock-float');
+        const img = f?.querySelector('.docp-img');
+        const r = f?.getBoundingClientRect();
+        return { title: f?.querySelector('.df-title')?.textContent || '', src: img?.getAttribute('src') || '', hasBar: !!f?.querySelector('.dock-float-head .df-dock'), tools: [...(f?.querySelectorAll('.docp-btn') || [])].map((b) => b.textContent), rect: r ? { x: Math.round(r.x), y: Math.round(r.y), w: Math.round(r.width), h: Math.round(r.height) } : null };
+      });
+      assert(/资料窗口/.test(doc.title) && doc.src.endsWith(assets.pic.url) && doc.hasBar && doc.rect, '点击图片未打开图片资料窗口：' + JSON.stringify(doc));
+      // 拖动资料窗口标题栏移动 + 拖右下角缩放
+      const head = await p.evaluate(() => { const h = document.querySelector('.dock-float .dock-float-head').getBoundingClientRect(); return { x: h.x + 70, y: h.y + h.height / 2 }; });
+      await p.mouse.move(head.x, head.y); await p.mouse.down(); await p.mouse.move(head.x - 90, head.y - 60, { steps: 6 }); await p.mouse.up(); await sleep(350);
+      const docMoved = await p.evaluate(() => { const r = document.querySelector('.dock-float .dock-float-head').closest('.dock-float').getBoundingClientRect(); return { x: Math.round(r.x), y: Math.round(r.y) }; });
+      assert(Math.abs(docMoved.x - doc.rect.x) > 20 || Math.abs(docMoved.y - doc.rect.y) > 20, `资料窗口未能拖动移动：${JSON.stringify(doc.rect)} → ${JSON.stringify(docMoved)}`);
+      const se = await p.evaluate(() => { const h = document.querySelector('.dock-float .dock-rs-se').getBoundingClientRect(); return { x: h.x + 7, y: h.y + 7 }; });
+      await p.mouse.move(se.x, se.y); await p.mouse.down(); await p.mouse.move(se.x + 80, se.y + 50, { steps: 6 }); await p.mouse.up(); await sleep(350);
+      const docBig = await p.evaluate(() => { const r = document.querySelector('.dock-float').getBoundingClientRect(); return { w: Math.round(r.width), h: Math.round(r.height) }; });
+      assert(docBig.w > doc.rect.w + 30 && docBig.h > doc.rect.h + 20, `资料窗口未能缩放：${JSON.stringify(doc.rect)} → ${JSON.stringify(docBig)}`);
+      // 单击图片切换「适应 / 原始大小」，Esc 关闭最上层资料窗口
+      await p.evaluate(() => document.querySelector('.dock-float .docp-img-stage')?.click()); await sleep(150);
+      assert(await p.evaluate(() => document.querySelector('.docp-img-stage').classList.contains('actual')), '单击图片未切换原始大小');
+      await p.evaluate(() => document.querySelector('.dock-float')?.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true })));
+      await p.keyboard.press('Escape'); await sleep(300);
+      assert(await p.evaluate(() => !document.querySelector('.dock-float')), 'Esc 未关闭浮动资料窗口');
+      // 文档卡片 → 资料窗口（文档）
+      await p.evaluate(() => document.querySelector('#map .ml-doc-chip')?.click());
+      await p.waitForFunction(() => !!document.querySelector('.dock-float .docp-doc-stage .docp-iframe, .dock-float .docp-doc-stage .docp-doc-text'), { timeout: 8000 });
+      await sleep(450);
+      const docText = await p.evaluate(() => ({
+        title: document.querySelector('.dock-float .df-title')?.textContent || '',
+        frame: !!document.querySelector('.dock-float .docp-doc-stage .docp-iframe'),
+        pre: !!document.querySelector('.dock-float .docp-doc-stage .docp-doc-text'),
+        loading: !!document.querySelector('.dock-float .docp-doc-stage .docp-loading'),
+      }));
+      assert(/note\.md|文档/.test(docText.title) && (docText.frame || docText.pre) && !docText.loading, '文档资料窗口无内容：' + JSON.stringify(docText));
+      // 拖拽：库侧栏的脑图条目 → 拖进当前资料窗口（文档）→ 换成该脑图资料，可继续在窗口内打开
+      const dropRes = await p.evaluate(() => {
+        const item = document.querySelector('#mapList .map-item');
+        const target = document.querySelector('.dock-float .docp');
+        if (!item || !target) return 'missing';
+        const dt = new DataTransfer();
+        item.dispatchEvent(new DragEvent('dragstart', { bubbles: true, cancelable: true, dataTransfer: dt }));
+        const payload = dt.getData('application/x-neuron-resource');
+        target.dispatchEvent(new DragEvent('dragover', { bubbles: true, cancelable: true, dataTransfer: dt }));
+        target.dispatchEvent(new DragEvent('drop', { bubbles: true, cancelable: true, dataTransfer: dt }));
+        return payload;
+      });
+      assert(typeof dropRes === 'string' && dropRes.includes('"r":"map"'), '拖拽资料未携带可打开数据：' + String(dropRes));
+      await p.waitForFunction(() => !!document.querySelector('.dock-float .docp-map-stage iframe'), { timeout: 6000 });
+      await sleep(500);
+      const mapDoc = await p.evaluate(() => ({
+        title: document.querySelector('.dock-float .df-title')?.textContent || '',
+        src: document.querySelector('.dock-float .docp-map-stage iframe')?.getAttribute('src') || '',
+        tools: [...document.querySelectorAll('.dock-float .docp-btn')].map((b) => b.textContent),
+      }));
+      assert(/资料窗口/.test(mapDoc.title) && /embed=1/.test(mapDoc.src) && /ref=1/.test(mapDoc.src) && /mapId=/.test(mapDoc.src), '拖入脑图资料后资料窗口未打开该脑图：' + JSON.stringify(mapDoc));
+      assert(mapDoc.tools.some((t) => /在主视图打开/.test(t)), '拖入的脑图资料窗口缺少「在主视图打开」按钮：' + JSON.stringify(mapDoc.tools));
+      // 选中「资料节点」→ 右侧附件行（视频）拖拽到资料窗口 → 换成视频播放
+      await p.evaluate(() => document.querySelector('.dock-float .df-close')?.click()); await sleep(300);
+      const nb = await nodeBoxOf(p, '资料节点'); const nbb = await nb.boundingBox();
+      await p.mouse.click(nbb.x + 6, nbb.y + nbb.height / 2); await sleep(350);
+      await clickNodeImg(); await sleep(600);
+      const assetDrop = await p.evaluate(() => {
+        const rows = [...document.querySelectorAll('#mediaList .media-row')];
+        const target = document.querySelector('.dock-float .docp');
+        if (!rows.length || !target) return null;
+        const dt = new DataTransfer();
+        rows[0].dispatchEvent(new DragEvent('dragstart', { bubbles: true, cancelable: true, dataTransfer: dt }));
+        const payload = dt.getData('application/x-neuron-resource');
+        target.dispatchEvent(new DragEvent('dragover', { bubbles: true, cancelable: true, dataTransfer: dt }));
+        target.dispatchEvent(new DragEvent('drop', { bubbles: true, cancelable: true, dataTransfer: dt }));
+        return payload;
+      });
+      assert(assetDrop && assetDrop.includes('"r":"asset"'), '右侧附件行未提供可拖拽资料数据：' + String(assetDrop));
+      await p.waitForFunction(() => !!document.querySelector('.dock-float .docp-video'), { timeout: 6000 });
+      await sleep(500);
+      const vidDoc = await p.evaluate(() => ({
+        title: document.querySelector('.dock-float .df-title')?.textContent || '',
+        tools: [...document.querySelectorAll('.dock-float .docp-btn')].map((b) => b.textContent),
+        hasVideo: !!document.querySelector('.dock-float .docp-video'),
+      }));
+      assert(vidDoc.hasVideo && vidDoc.tools.some((t) => /独立窗口/.test(t)), '拖入视频附件后资料窗口未播放 / 缺独立窗口按钮：' + JSON.stringify(vidDoc));
+      // 资料窗口「⧉ 停靠」→ 变成主窗口里的标签页；再关闭标签
+      await p.evaluate(() => document.querySelector('.dock-float .df-dock')?.click()); await sleep(600);
+      const dockedDoc = await p.evaluate(() => ({ s: window.__dock.summary(), tab: [...document.querySelectorAll('.dock-tab .dt-label')].map((e) => e.textContent).find((t) => /^资料窗口/.test(t)) || '' }));
+      assert(dockedDoc.s.floats.length === 0 && dockedDoc.s.panels.some((x) => x.kind === 'doc' && !x.float) && /资料窗口/.test(dockedDoc.tab), '资料窗口停靠失败：' + JSON.stringify({ floats: dockedDoc.s.floats.length, panels: dockedDoc.s.panels, tab: dockedDoc.tab }));
+      // 独立窗口（播放器）：视频资料窗口头部「↗ 独立窗口」→ 新开 /player 窗口
+      const beforePages = (await browser.pages()).length;
+      const winBtn = await p.evaluate(() => { const b = [...document.querySelectorAll('.dock-group .docp-btn')].find((x) => /独立窗口/.test(x.textContent)); const r = b?.getBoundingClientRect(); return r ? { x: r.x + r.width / 2, y: r.y + r.height / 2 } : null; });
+      if (winBtn) await p.mouse.click(winBtn.x, winBtn.y);
+      await sleep(1400);
+      const afterPages = (await browser.pages()).length;
+      const plWin = (await browser.pages()).find((q) => q !== p && q.url().includes('/player?'));
+      assert(afterPages === beforePages + 1 && plWin, '资料窗口「独立窗口」未打开播放器窗口');
+      await plWin.close();
+      await p.evaluate(() => { const t = [...document.querySelectorAll('.dock-tab')].find((x) => /^资料窗口/.test(x.querySelector('.dt-label')?.textContent || '')); t?.querySelector('.dt-close')?.click(); });
+      await sleep(450);
+      assert(await p.evaluate(() => !window.__dock.summary().panels.some((x) => x.kind === 'doc')), '资料窗口标签关闭失败');
+      await p.evaluate(() => window.__dock.reset());
+      await mutApi('/api/maps/' + created.id, { method: 'DELETE' }).catch(() => {});
+      return '图片/文档/视频资料窗口 + 拖动 + 缩放 + 停靠 + 独立窗口 + 拖拽脑图/附件到资料窗口打开 OK';
+    } finally {
+      await mutApi('/api/maps/' + created.id, { method: 'DELETE' }).catch(() => {});
+      for (const q of await browser.pages()) if (q !== page && q.url().includes('127.0.0.1:5241')) await q.close().catch(() => {});
+    }
   });
 
   // ============================================================

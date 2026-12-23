@@ -376,6 +376,35 @@ function sanitizeMedia(raw) {
   return out.length ? out : undefined;
 }
 
+/** 统一清洗底部书签：只保留稳定字段，防止脏数据写盘（每张图最多 500 个） */
+export function cleanBookmarks(input) {
+  if (!Array.isArray(input)) return [];
+  const out = [];
+  const num = (v, d) => (Number.isFinite(Number(v)) ? Number(v) : d);
+  for (const b of input) {
+    if (!b || typeof b !== 'object') continue;
+    const nodeId = String(b.nodeId || '');
+    if (!nodeId) continue;
+    const v = b.view && typeof b.view === 'object' ? b.view : {};
+    out.push({
+      id: String(b.id || randomHex(6)),
+      name: String(b.name || '书签').trim().slice(0, 80) || '书签',
+      nodeId,
+      view: {
+        x: num(v.x, 0),
+        y: num(v.y, 0),
+        scale: Math.min(4, Math.max(0.1, num(v.scale, 1))),
+        dx: num(v.dx, 0),
+        dy: num(v.dy, 0),
+      },
+      createdAt: b.createdAt || new Date().toISOString(),
+      updatedAt: b.updatedAt || b.createdAt || new Date().toISOString(),
+    });
+    if (out.length >= 500) break;
+  }
+  return out;
+}
+
 export function randomHex(bytes) {
   return crypto.randomBytes(bytes).toString('hex');
 }
@@ -910,6 +939,22 @@ export class Vault {
     rec._data = parsed.data;
     rec._loaded = true;
     rec._nodeCountValid = false;
+    if (parsed.bookmarks !== undefined) rec.bookmarks = cleanBookmarks(parsed.bookmarks);
+  }
+
+  /** 惰性记录可能来自旧索引缓存：缺书签字段时单独读一次文件补齐 */
+  _ensureBookmarks(rec) {
+    if (!rec) return [];
+    if (Array.isArray(rec.bookmarks)) return rec.bookmarks;
+    if (!rec._loaded) {
+      try {
+        const parsed = JSON.parse(fs.readFileSync(path.join(this.dir, rec.fileName), 'utf8'));
+        rec.bookmarks = cleanBookmarks(parsed.bookmarks);
+      } catch { rec.bookmarks = []; }
+    } else {
+      rec.bookmarks = cleanBookmarks(rec.bookmarks);
+    }
+    return rec.bookmarks;
   }
 
   _normalizeLoadedRecord(parsed, name) {
@@ -921,6 +966,7 @@ export class Vault {
       createdAt: parsed.createdAt || new Date().toISOString(),
       updatedAt: parsed.updatedAt || parsed.createdAt || new Date().toISOString(),
       links: parsed.links && typeof parsed.links === 'object' ? parsed.links : {},
+      bookmarks: cleanBookmarks(parsed.bookmarks),
       fileName: name,
     };
     this._attachData(rec, parsed.data);
@@ -936,6 +982,7 @@ export class Vault {
       createdAt: c.createdAt || new Date().toISOString(),
       updatedAt: c.updatedAt || new Date().toISOString(),
       links: c.links && typeof c.links === 'object' ? c.links : {},
+      bookmarks: Array.isArray(c.bookmarks) ? cleanBookmarks(c.bookmarks) : undefined,
       fileName: name,
       _nodeCount: Number(c.nodeCount) || 0,
       _nodeCountValid: true,
@@ -954,6 +1001,7 @@ export class Vault {
       createdAt: rec.createdAt,
       updatedAt: rec.updatedAt,
       links: rec.links || {},
+      bookmarks: Array.isArray(rec.bookmarks) ? rec.bookmarks : [],
       nodeCount: this._nodeCount(rec),
     };
   }
@@ -1315,6 +1363,7 @@ export class Vault {
   }
 
   serialize(rec) {
+    this._ensureBookmarks(rec);
     return (
       JSON.stringify(
         {
@@ -1326,6 +1375,7 @@ export class Vault {
           updatedAt: rec.updatedAt,
           data: rec.data,
           links: rec.links,
+          bookmarks: rec.bookmarks || [],
         },
         null,
         2
@@ -1379,6 +1429,7 @@ export class Vault {
       createdAt: now,
       updatedAt: now,
       links: {},
+      bookmarks: [],
     };
     this._attachData(rec, { nodeData: rootNode ?? { id: randomHex(8), topic: cleanTitle }, direction: 1 });
     this.maps.set(id, rec);
@@ -1400,6 +1451,7 @@ export class Vault {
       resolvedLinks: this.resolveLinks(rec),
       // 指向本图各节点的入链（含其它 Neuron 的单向引用与双向链接），供节点角标 / 右键菜单使用
       incomingLinks: this.incomingLinks(rec),
+      bookmarks: structuredClone(this._ensureBookmarks(rec)),
     };
   }
 
@@ -1449,6 +1501,14 @@ export class Vault {
     if (typeof patch.title === 'string' && patch.title.trim()) rec.title = patch.title.trim();
     if (patch.data) rec.data = this.pruneRichLinks(id, sanitizeData(patch.data));
     rec.links = this.pruneLinks(id, rec.data, patch.links ?? rec.links);
+    if (Array.isArray(patch.bookmarks)) {
+      // 书签指向的节点必须仍存在（删除节点后失效的书签自动清理）
+      const valid = new Set();
+      const walk = (n) => { if (!n) return; valid.add(String(n.id)); for (const c of n.children || []) walk(c); };
+      walk(rec.data?.nodeData);
+      rec.bookmarks = cleanBookmarks(patch.bookmarks).filter((b) => valid.has(b.nodeId));
+    }
+    if (!Array.isArray(rec.bookmarks)) this._ensureBookmarks(rec);
     rec.updatedAt = new Date().toISOString();
     this.write(rec);
     this.pruneIncoming(rec);

@@ -737,3 +737,64 @@ test('搜索：地图标题/文件夹上下文、备注别名与自然语言查�
   assert.ok(vault.search('插入骨骼').some((h) => h.nodeId === 'joint1'), JSON.stringify(vault.search('插入骨骼')));
   assert.equal(vault.search('不存在关键词xyz').length, 0);
 });
+
+test('底部书签：随脑图保存 / 重新加载 / 清洗脏数据 / 删除节点后自动清理失效书签', () => {
+  const { dir, vault } = tempVault();
+  const meta = vault.create('书签保存测试');
+  const rec = vault.get(meta.id);
+  rec.data.nodeData.children = [
+    { id: 'bmA', topic: '书签节点A' },
+    { id: 'bmB', topic: '书签节点B', children: [{ id: 'bmB1', topic: '孙节点' }] },
+  ];
+  const saved = vault.save(meta.id, {
+    title: '书签保存测试',
+    data: rec.data,
+    links: {},
+    bookmarks: [
+      { id: 'k1', name: ' 第一个书签 ', nodeId: 'bmA', view: { x: 10, y: 20, scale: 1.25, dx: 30, dy: -12 } },
+      { id: 'k2', name: '第二个', nodeId: 'bmB', view: { x: 0, y: 0, scale: 99, dx: 0, dy: 0 } },
+      { id: 'bad', name: '没有节点', view: {} },
+      { id: 'k3', name: '指向不存在节点', nodeId: 'ghost', view: {} },
+    ],
+  });
+  assert.equal(saved.bookmarks.length, 2, '无效书签（没有节点 / 节点不存在）应被清理：' + JSON.stringify(saved.bookmarks));
+  assert.deepEqual(saved.bookmarks.map((b) => b.id), ['k1', 'k2']);
+  assert.equal(saved.bookmarks[0].name, '第一个书签');
+  assert.equal(saved.bookmarks[0].nodeId, 'bmA');
+  assert.deepEqual(saved.bookmarks[0].view, { x: 10, y: 20, scale: 1.25, dx: 30, dy: -12 });
+  assert.equal(saved.bookmarks[1].view.scale, 4, '缩放应被夹到上限 4');
+
+  // 重新从磁盘加载（新 Vault 实例）仍可读到书签
+  const vault2 = new Vault(dir);
+  const loaded = vault2.get(meta.id);
+  assert.equal(loaded.bookmarks.length, 2);
+  assert.equal(loaded.bookmarks[1].name, '第二个');
+  assert.equal(loaded.bookmarks[1].nodeId, 'bmB');
+
+  // 不带 bookmarks 字段的保存（例如旧客户端只改正文）不应该把已有书签清空
+  const keep = vault2.save(meta.id, { title: '书签保存测试', data: { nodeData: { id: 'root', topic: '改标题' } }, links: {} });
+  assert.equal(keep.bookmarks.length, 2, '不带书签字段的保存不应清掉已有书签');
+  // 客户端提交书签时，指向已不存在节点的书签会被清理
+  const cleaned = vault2.save(meta.id, { title: '书签保存测试', data: keep.data, links: {}, bookmarks: keep.bookmarks });
+  assert.equal(cleaned.bookmarks.length, 0, '节点被替换后提交的失效书签应自动清理');
+
+  // 再存一份带书签的，然后修改书签名 / 移到子节点
+  const again = vault2.save(meta.id, {
+    title: '书签保存测试',
+    data: { nodeData: { id: 'r2', topic: '根', children: [{ id: 'n1', topic: '一' }, { id: 'n2', topic: '二', children: [{ id: 'n21', topic: '二子' }] }] } },
+    links: {},
+    bookmarks: [{ id: 'b1', name: '书签一', nodeId: 'n1', view: { scale: 1 } }],
+  });
+  assert.equal(again.bookmarks.length, 1);
+  const renamed = vault2.save(meta.id, {
+    title: '书签保存测试',
+    data: again.data,
+    links: {},
+    bookmarks: [{ ...again.bookmarks[0], name: '改了名', nodeId: 'n21' }],
+  });
+  assert.equal(renamed.bookmarks[0].name, '改了名');
+  assert.equal(renamed.bookmarks[0].nodeId, 'n21');
+  const reloaded = new Vault(dir).get(meta.id);
+  assert.equal(reloaded.bookmarks[0].name, '改了名');
+  assert.equal(reloaded.bookmarks[0].nodeId, 'n21');
+});
