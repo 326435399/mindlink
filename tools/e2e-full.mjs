@@ -1334,6 +1334,32 @@ async function main() {
       await p.evaluate(() => document.querySelector('.bm-chip')?.click()); await sleep(700);
       const jumped = await p.evaluate(() => ({ sel: window.__mindlink.state.selectedNodeId, scale: window.__mindlink.mind.scaleVal }));
       assert(jumped.sel === 'b1' && Math.abs(jumped.scale - 1) < 0.05, '点击书签未跳回保存的节点 / 缩放：' + JSON.stringify(jumped));
+      // 回归：把视图移远（书签节点在屏幕外）再真实点击书签 → 仍回到保存的位置 / 缩放（不能乱飞；不能受选中节点平移动画影响）
+      const savedView = await p.evaluate(() => ({ ...window.__mindlink.state.bookmarks[0].view }));
+      await p.evaluate(() => window.__mindlink.mind.scale(0.55));
+      await sleep(250);
+      for (let i = 0; i < 2; i++) {
+        await p.mouse.move(1050, 700); await p.mouse.down({ button: 'middle' }); await p.mouse.move(360, 300, { steps: 8 }); await p.mouse.up({ button: 'middle' }); await sleep(220);
+      }
+      const offscreen = await p.evaluate(() => {
+        const map = document.getElementById('map').getBoundingClientRect();
+        const el = [...document.querySelectorAll('#map .me-tpc')].find((e) => e.nodeObj?.id === 'b1');
+        const r = el.getBoundingClientRect();
+        return { visible: r.right > map.left && r.left < map.right && r.bottom > map.top && r.top < map.bottom, w: Math.round(map.width), h: Math.round(map.height) };
+      });
+      assert(!offscreen.visible, '书签跳转回归前置：节点应已移出视口：' + JSON.stringify(offscreen));
+      const cb0 = await p.evaluate(() => { const c = document.querySelector('.bm-chip'); const r = c.getBoundingClientRect(); return { x: r.left + r.width / 2, y: r.top + r.height / 2 }; });
+      await p.mouse.click(cb0.x, cb0.y); await sleep(950);
+      const landed = await p.evaluate(() => {
+        const map = document.getElementById('map').getBoundingClientRect();
+        const el = [...document.querySelectorAll('#map .me-tpc')].find((e) => e.nodeObj?.id === 'b1');
+        const r = el.getBoundingClientRect();
+        return { sel: window.__mindlink.state.selectedNodeId, scale: window.__mindlink.mind.scaleVal, dx: Math.round(r.left + r.width / 2 - (map.left + map.width / 2)), dy: Math.round(r.top + r.height / 2 - (map.top + map.height / 2)) };
+      });
+      const clampV = (v, max) => Math.max(-max, Math.min(max, Number(v) || 0));
+      const expDx = Math.round(clampV(savedView.dx, offscreen.w / 2)), expDy = Math.round(clampV(savedView.dy, offscreen.h / 2));
+      assert(landed.sel === 'b1' && Math.abs(landed.scale - savedView.scale) < 0.05 && Math.abs(landed.dx - expDx) <= 2 && Math.abs(landed.dy - expDy) <= 2,
+        '书签跳转位置偏移（离屏节点点击后未回到保存位置）：' + JSON.stringify({ savedView, exp: { dx: expDx, dy: expDy }, landed, offscreen }));
       // 再加 9 个 → 两页（每页 8 个）
       await p.evaluate(() => { for (let i = 1; i <= 9; i++) window.__mindlink.addBookmarkAtCurrentView('分页书签' + i); });
       await sleep(700);
@@ -1685,6 +1711,29 @@ async function main() {
       await p.evaluate(() => [...document.querySelectorAll('.dock-menu .dm-preset .dm-item')].find((b) => /带鱼屏布局/.test(b.textContent))?.click()); await sleep(1100);
       sum = await p.evaluate(() => window.__dock.summary());
       assert(sum.panels.some((x) => x.kind === 'help') && sum.groups.length >= 2, '读取布局方案未恢复分屏：' + JSON.stringify(sum));
+      // 拼入参考视图（内嵌 iframe）：不得恢复 / 嵌套主窗口的停靠布局（防止「参考视图里再套参考视图 / 网络图」）
+      await p.evaluate(() => window.__mindlink.openDockPanel('ref', {}));
+      let rf = null;
+      for (let i = 0; i < 40; i++) {
+        rf = p.frames().find((f) => f !== p.mainFrame() && f.url().includes('embed=1') && f.url().includes('ref=1'));
+        if (rf) break;
+        await sleep(200);
+      }
+      assert(rf, '停靠参考视图 iframe 未加载');
+      await rf.waitForFunction(() => window.__mindlink && window.__dock, { timeout: 15000 });
+      await sleep(900);
+      const innerSum = await rf.evaluate(() => ({
+        embed: document.body.classList.contains('embed'),
+        panels: window.__dock.summary().panels.map((x) => x.kind),
+        frames: document.querySelectorAll('iframe.dock-frame').length,
+        tabsVisible: [...document.querySelectorAll('.dock-tabs')].filter((t) => getComputedStyle(t).display !== 'none').length,
+        bookmarkBarHidden: document.getElementById('bookmarkBar').classList.contains('hidden'),
+        btnDock: getComputedStyle(document.getElementById('btnDock')).display,
+      }));
+      assert(innerSum.embed && innerSum.panels.length === 1 && innerSum.panels[0] === 'map' && innerSum.frames === 0 && innerSum.tabsVisible === 0 && innerSum.bookmarkBarHidden && innerSum.btnDock === 'none',
+        '停靠参考视图内不应嵌套主窗口的停靠面板（应只显示脑图并进入嵌入模式）：' + JSON.stringify(innerSum));
+      const nestedGuard = await rf.evaluate(() => { const r = window.__mindlink.openDockPanel('ref', {}); return { blocked: r === null, panels: window.__dock.summary().panels.map((x) => x.kind) }; });
+      assert(nestedGuard.blocked && nestedGuard.panels.length === 1, '参考视图内应禁止再嵌套参考视图：' + JSON.stringify(nestedGuard));
       await p.evaluate(() => window.__dock.reset());
       await mutApi('/api/maps/' + created.id, { method: 'DELETE' }).catch(() => {});
       return '布局菜单/快捷分屏/分隔条(宽度+自动保存)/拖标签合并+左分屏/浮动窗拖动缩放+停靠/独立窗口/保存·重置·读取布局 OK';

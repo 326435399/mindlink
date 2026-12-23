@@ -4678,6 +4678,11 @@ function registerDockKinds() {
 /** 打开（或复用）一个停靠面板。kind: graph / ref / help / doc */
 function openDockPanel(kind, params = {}, opts = {}) {
   if (!dock) return null;
+  // 参考视图本身不能嵌套在参考窗 / 内嵌视图里（避免无限套娃），只在主窗口拼入
+  if (kind === 'ref' && (IS_REF || IS_EMBED)) {
+    toast('参考视图只在主窗口拼入（「布局 ▾ → 参考视图」）；当前已是参考窗口');
+    return null;
+  }
   if (kind === 'graph') {
     const existing = [...dock.panels.values()].find((p) => p.kind === 'graph' && params.follow !== false && p.params?.follow !== false);
     if (existing && opts.reuse !== false) {
@@ -4810,10 +4815,20 @@ function setupDockUI() {
 }
 
 function initDock() {
+  // 只有主窗口持久化停靠布局：
+  // - 内嵌视图（?embed=1，停靠的参考视图 / 说明页 iframe）不读取也不写入，只显示脑图本身（否则会恢复主窗口的布局，拼出「参考视图里再套参考视图」）
+  // - 独立参考窗用 sessionStorage 各存各的，不覆盖主窗口布局
+  const embed = IS_EMBED;
+  const store = embed ? null : (IS_REF ? window.sessionStorage : window.localStorage);
   dock = createDock({
     layoutEl: els.dockLayout,
     floatEl: els.dockFloatLayer,
     dropMark: els.dockDropMark,
+    storage: store,
+    presetsStorage: store,
+    storageKey: IS_REF ? 'mindlink.dockLayout.ref.v1' : 'mindlink.dockLayout.v1',
+    presetsKey: IS_REF ? 'mindlink.dockPresets.ref.v1' : 'mindlink.dockPresets.v1',
+    persist: !embed,
     onChange: () => {},
   });
   registerDockKinds();
@@ -4876,23 +4891,33 @@ async function jumpToBookmark(bm) {
     }
   }
   if (!el) { toast('书签对应的节点已不存在（可能已被删除）'); return false; }
-  selectTpc(el);
-  const view = bm.view || {};
-  const scale = Math.min(Number(mind.scaleMax) || 2.4, Math.max(Number(mind.scaleMin) || 0.3, Number(view.scale) || 1));
+  // 关键：不要走 MindElixir 的 scrollIntoView 平移动画（选中的节点离屏时它会触发 0.3s transition，
+  // 在动画未结束时测量节点坐标会算错偏移 → 跳过去「乱飞」）。这里直接定位 + 临时关掉画布过渡。
+  const transformEl = getMapTransformEl();
   state.autoFitView = false;
   state.lastFocus = null;
+  if (transformEl) transformEl.style.transition = 'none';
+  state.selectedNodeId = bm.nodeId;
+  try { mind.selectNode(el, false); } catch { /* ignore */ }
+  renderInspector();
+  syncImageResizer();
+  if (transformEl) { transformEl.style.transition = 'none'; void transformEl.offsetWidth; }
+  const view = bm.view || {};
+  const scale = Math.min(Number(mind.scaleMax) || 2.4, Math.max(Number(mind.scaleMin) || 0.3, Number(view.scale) || 1));
   try { mind.scale(scale); } catch { /* ignore */ }
   await nextFrame();
+  if (transformEl) transformEl.style.transition = 'none';
   const canvas = els.map.getBoundingClientRect();
   const r = el.getBoundingClientRect();
   const curCx = r.left + r.width / 2, curCy = r.top + r.height / 2;
   const tr = readCanvasView();
-  // 换窗口 / 停靠分屏后视口大小可能不同：把偏移夹回可见范围，避免书签跳到屏幕外
-  const maxDx = Math.max(0, canvas.width / 2 - 40);
-  const maxDy = Math.max(0, canvas.height / 2 - 40);
+  // 恢复「节点相对画布中心的偏移 + 缩放」：同尺寸视口下与保存时位置完全一致；
+  // 视口变小（例如只占半屏 / 停靠分屏）时只夹到视口内，保证节点仍看得见。
+  const maxDx = Math.max(0, canvas.width / 2);
+  const maxDy = Math.max(0, canvas.height / 2);
   const wantCx = canvas.left + canvas.width / 2 + Math.max(-maxDx, Math.min(maxDx, Number(view.dx) || 0));
   const wantCy = canvas.top + canvas.height / 2 + Math.max(-maxDy, Math.min(maxDy, Number(view.dy) || 0));
-  applyCanvasView((tr.x || 0) + (wantCx - curCx), (tr.y || 0) + (wantCy - curCy), mind.scaleVal || scale);
+  applyCanvasView((tr.x || 0) + (wantCx - curCx), (tr.y || 0) + (wantCy - curCy), scale);
   el.classList.add('pulse');
   setTimeout(() => { try { el.classList.remove('pulse'); } catch { /* ignore */ } }, 1600);
   state.bookmarkPage = bookmarkPageOfIndex(state.bookmarks.findIndex((b) => b.id === bm.id));

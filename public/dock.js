@@ -26,8 +26,13 @@ export function createDock({
   bodyEl,               // 用于判断「拖出窗口外」的元素（默认 document.body）
   storageKey = 'mindlink.dockLayout.v1',
   presetsKey = 'mindlink.dockPresets.v1',
+  storage = null,       // 可注入 Storage（例如内嵌视图不持久化 / 参考窗用 sessionStorage）
+  presetsStorage = null,
+  persist = true,       // false：不读取也不保存布局（内嵌 iframe 必须关闭，否则会恢复主窗口布局造成嵌套）
   onChange = null,
 }) {
+  const store = storage || (() => { try { return window.localStorage; } catch { return null; } })();
+  const presetStore = presetsStorage || store;
   const kinds = new Map();
   /** @type {Map<string, any>} panelId -> panel */
   const panels = new Map();
@@ -900,9 +905,11 @@ export function createDock({
   }
 
   function persistNow() {
-    try { localStorage.setItem(storageKey, JSON.stringify(serialize())); } catch { /* ignore */ }
+    if (!persist || !store) return;
+    try { store.setItem(storageKey, JSON.stringify(serialize())); } catch { /* ignore */ }
   }
   function persistSoon() {
+    if (!persist || !store) return;
     clearTimeout(saveTimer);
     saveTimer = setTimeout(persistNow, 150);
   }
@@ -938,30 +945,34 @@ export function createDock({
 
   function saveLayoutNow() { persistNow(); }
   function loadSavedLayout() {
+    if (!persist || !store) return false;
     try {
-      const raw = localStorage.getItem(storageKey);
+      const raw = store.getItem(storageKey);
       if (!raw) return false;
       return restore(JSON.parse(raw));
     } catch { return false; }
   }
 
   function listPresets() {
+    if (!persist || !presetStore) return [];
     try {
-      const arr = JSON.parse(localStorage.getItem(presetsKey) || '[]');
+      const arr = JSON.parse(presetStore.getItem(presetsKey) || '[]');
       return Array.isArray(arr) ? arr.filter((x) => x && x.name && x.data) : [];
     } catch { return []; }
   }
   function savePreset(name) {
+    if (!persist || !presetStore) return false;
     const nm = String(name || '').trim();
     if (!nm) return false;
     const list = listPresets().filter((x) => x.name !== nm);
     list.push({ name: nm, savedAt: Date.now(), data: serialize() });
-    try { localStorage.setItem(presetsKey, JSON.stringify(list)); } catch { /* ignore */ }
+    try { presetStore.setItem(presetsKey, JSON.stringify(list)); } catch { /* ignore */ }
     return true;
   }
   function deletePreset(name) {
+    if (!persist || !presetStore) return;
     const list = listPresets().filter((x) => x.name !== name);
-    try { localStorage.setItem(presetsKey, JSON.stringify(list)); } catch { /* ignore */ }
+    try { presetStore.setItem(presetsKey, JSON.stringify(list)); } catch { /* ignore */ }
   }
   function applyPreset(name) {
     const found = listPresets().find((x) => x.name === name);
