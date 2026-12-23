@@ -11,3 +11,7 @@ dist/
 
 # 运行时性能索引（自动生成，会随文件变化，不提交）
 vault/.neuron-*.json*
+
+# 数据目录里的运行时回收站 / 历史版本快照（用户本地数据，不提交）
+vault/.trash/
+vault/.history/
