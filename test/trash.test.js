@@ -83,6 +83,22 @@ test('回收站：损坏条目与缺字段条目跳过且报明确错误；超�
   assert.equal(fs.existsSync(path.join(trashDir, '1100000000204-批量204.mind.json')), true, '最新的条目应保留');
 });
 
+test('回收站：移入回收站失败时抛 500、保留库内原文件且不从列表移除（不误报 400）', () => {
+  const { dir, vault } = tempVault();
+  const a = vault.create('回收站失败测试');
+  const fileName = vault.list().find((m) => m.id === a.id).fileName;
+  // 让 vault/.trash 变成一个普通文件：mkdirSync / rename 必然失败
+  fs.writeFileSync(path.join(dir, TRASH_DIR), 'not a dir');
+  assert.throws(
+    () => vault.delete(a.id),
+    (err) => err.status === 500 && /移入回收站失败/.test(err.message),
+    '应抛出带 status=500 的明确错误',
+  );
+  assert.equal(fs.existsSync(path.join(dir, fileName)), true, '删除失败时库内原文件必须保留');
+  assert.equal(vault.list().some((m) => m.id === a.id), true, '删除失败时脑图仍留在列表');
+  assert.equal(new Vault(dir).list().some((m) => m.id === a.id), true, '重新加载后脑图仍在库中');
+});
+
 test('回收站：删除不存在的脑图返回 false，不产生回收站条目', () => {
   const { vault } = tempVault();
   assert.equal(vault.delete('m_nope'), false);

@@ -1902,15 +1902,20 @@ export class Vault {
   /** 把要删除的脑图文件移进回收站（同盘 rename；失败时退化为复制后删除，保证不误删） */
   _moveToTrash(rec) {
     const trashDir = this._trashDirPath();
-    fs.mkdirSync(trashDir, { recursive: true });
     const entry = `${Date.now()}-${rec.fileName}`;
     const from = path.join(this.dir, rec.fileName);
     const to = path.join(trashDir, entry);
     try {
-      fs.renameSync(from, to);
-    } catch {
-      fs.copyFileSync(from, to);
-      fs.rmSync(from, { force: true });
+      fs.mkdirSync(trashDir, { recursive: true });
+      try {
+        fs.renameSync(from, to);
+      } catch {
+        fs.copyFileSync(from, to);
+        fs.rmSync(from, { force: true });
+      }
+    } catch (err) {
+      // 回收站不可写 / 移动失败：库内原文件保持不动，按服务端错误上报（500），避免被当成请求参数错误（400）
+      throw Object.assign(new Error(`移入回收站失败，文件未被删除：${err.message}`), { status: 500 });
     }
     return entry;
   }

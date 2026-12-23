@@ -524,9 +524,13 @@ export function createHttpServer(vault) {
           return saved ? sendJson(res, 200, saved) : sendJson(res, 404, { error: '脑图不存在' });
         }
         if (method === 'DELETE') {
-          const deleted = vault.delete(id);
-          if (deleted) broadcast({ type: 'map-deleted', id }, clientOf(req));
-          return deleted ? (res.writeHead(204), res.end()) : sendJson(res, 404, { error: '脑图不存在' });
+          try {
+            const deleted = vault.delete(id);
+            if (deleted) broadcast({ type: 'map-deleted', id }, clientOf(req));
+            return deleted ? (res.writeHead(204), res.end()) : sendJson(res, 404, { error: '脑图不存在' });
+          } catch (err) {
+            return sendJson(res, err.status || 500, { error: err.message || '删除失败' });
+          }
         }
         return sendJson(res, 405, { error: 'Method Not Allowed' });
       }

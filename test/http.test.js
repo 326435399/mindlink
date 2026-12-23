@@ -15,7 +15,7 @@ async function startServer() {
   const port = server.address().port;
   const base = `http://127.0.0.1:${port}`;
   const stop = () => new Promise((resolve) => server.close(resolve));
-  return { base, stop };
+  return { base, stop, dir };
 }
 
 test('HTTP API：建图/保存/搜索/反链/删除', async () => {
@@ -725,6 +725,26 @@ test('HTTP API：回收站 /api/trash 列表与 /api/trash/restore 恢复（400 
       method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ entry: list.items[0].entry }),
     });
     assert.equal(twice.status, 404);
+  } finally {
+    await stop();
+  }
+});
+
+test('HTTP API：DELETE 移入回收站失败返回 500（非 400）且脑图仍在库中', async () => {
+  const { dir, base, stop } = await startServer();
+  try {
+    const created = await fetch(`${base}/api/maps`, {
+      method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ title: '删除失败测试' }),
+    }).then((r) => r.json());
+    // 让 vault/.trash 成为普通文件，制造移入回收站失败
+    fs.writeFileSync(path.join(dir, '.trash'), 'not a dir');
+    const res = await fetch(`${base}/api/maps/${created.id}`, { method: 'DELETE' });
+    assert.equal(res.status, 500);
+    const body = await res.json();
+    assert.match(body.error, /移入回收站失败/);
+    assert.equal((await fetch(`${base}/api/maps/${created.id}`)).status, 200, '删除失败后脑图应仍可读取');
+    const list = await fetch(`${base}/api/maps`).then((r) => r.json());
+    assert.ok(list.maps.some((m) => m.id === created.id), '删除失败后脑图应仍在列表里');
   } finally {
     await stop();
   }
