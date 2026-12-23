@@ -959,31 +959,45 @@ async function main() {
       sel: window.__neuronGraph.state.selectedKey,
     }));
     assert(relInfo.pairs >= 1 && /关联神经元（共 \d+ 对）/.test(relInfo.detail), '关联神经元未渲染');
-    // 切到章节结构 → 折叠气泡（onode）；点未展开分支 → 节点变多
+    // 切到章节结构（星系）：根层只有少量分支星系；点分支 → 拉近进入它的内部星系，顶部出现层级可跳回
     await g.select('#gScope', 'outline');
     await g.waitForFunction(() => window.__neuronGraph?.data?.scope === 'outline', { timeout: 15000 });
-    await sleep(500);
+    await sleep(900);
     const oinfo = await g.evaluate(() => ({
       nodes: window.__neuronGraph.state.nodes.length,
       kinds: [...new Set(window.__neuronGraph.state.nodes.map((n) => n.kind))].join(','),
       branches: window.__neuronGraph.state.nodes.filter((n) => n.oKind === 'branch').length,
       sel: document.getElementById('gScope').value,
-      stats: document.getElementById('gStats').textContent,
+      crumbs: [...document.querySelectorAll('#gCrumb .gc-item')].map((e) => e.textContent.trim()),
     }));
     assert(oinfo.kinds === 'onode' && oinfo.nodes >= 4 && oinfo.sel === 'outline' && oinfo.branches >= 1, JSON.stringify(oinfo));
-    let expandedTo = oinfo.nodes;
-    const brKey = await g.evaluate(() => window.__neuronGraph.state.nodes.find((n) => n.oKind === 'branch' && !n.expanded && n.kidsCount > 0)?.id);
+    assert(oinfo.crumbs.length === 2 && oinfo.crumbs[0].includes('全部星系'), '章节根层层级不对：' + JSON.stringify(oinfo.crumbs));
+    const brKey = await g.evaluate(() => window.__neuronGraph.state.nodes.find((n) => n.oKind === 'branch' && !n.isCore && n.hasChildren)?.id);
+    let enteredInfo = null;
+    let backNodes = 0;
     if (brKey) {
       const bp = await g.evaluate((k) => window.__neuronGraph.screenPos(k), brKey);
       await g.mouse.click(bp.x, bp.y);
-      await sleep(600);
-      expandedTo = await g.evaluate(() => window.__neuronGraph.state.nodes.length);
-      assert(expandedTo > oinfo.nodes, `层级未展开 ${oinfo.nodes}→${expandedTo}`);
+      await g.waitForFunction(() => window.__neuronGraph.state.outlineTrail.length === 1, { timeout: 6000 });
+      await sleep(700);
+      enteredInfo = await g.evaluate(() => ({
+        trail: window.__neuronGraph.state.outlineTrail.length,
+        sel: window.__neuronGraph.state.selectedKey,
+        nodes: window.__neuronGraph.state.nodes.length,
+        crumbs: [...document.querySelectorAll('#gCrumb .gc-item')].map((e) => e.textContent.trim()),
+      }));
+      assert(enteredInfo.trail === 1 && enteredInfo.crumbs.length === 3 && enteredInfo.sel === brKey, JSON.stringify(enteredInfo));
+      // 点画布顶部层级第 2 项（文件名）→ 跳回根层
+      await g.evaluate(() => document.querySelectorAll('#gCrumb .gc-item')[1].click());
+      await g.waitForFunction(() => window.__neuronGraph.state.outlineTrail.length === 0, { timeout: 6000 });
+      await sleep(700);
+      backNodes = await g.evaluate(() => window.__neuronGraph.state.nodes.length);
+      assert(backNodes === oinfo.nodes, `层级返回后节点数未还原 ${oinfo.nodes}→${backNodes}`);
     }
-    // 切到领域总览 → 只有领域节点；点当前文件所在领域展开
+    // 切到全部星系（领域总览）→ 只有领域星系；点领域 → 拉近进入，顶部层级出现；点层级第 1 项 → 回到总览
     await g.select('#gScope', 'domains');
     await g.waitForFunction(() => window.__neuronGraph?.data?.scope === 'domains', { timeout: 15000 });
-    await sleep(500);
+    await sleep(900);
     const dinfo = await g.evaluate(() => ({
       domains: window.__neuronGraph.state.data.domains.length,
       nodes: window.__neuronGraph.state.nodes.length,
@@ -995,12 +1009,22 @@ async function main() {
     const dp = await g.evaluate((k) => window.__neuronGraph.screenPos(k), dKey);
     assert(dp, '找不到当前文件所在的领域节点：' + dKey);
     await g.mouse.click(dp.x, dp.y);
-    await sleep(600);
-    const afterDom = await g.evaluate(() => ({ n: window.__neuronGraph.state.nodes.length, sel: window.__neuronGraph.state.selectedKey, detail: document.getElementById('gDetail').textContent.slice(0, 30) }));
-    assert(afterDom.n > dinfo.nodes && afterDom.sel === dKey, JSON.stringify(afterDom));
+    await g.waitForFunction(() => window.__neuronGraph.state.expandedDomains.size === 1, { timeout: 6000 });
+    await sleep(700);
+    const afterDom = await g.evaluate(() => ({
+      n: window.__neuronGraph.state.nodes.length,
+      sel: window.__neuronGraph.state.selectedKey,
+      crumbs: [...document.querySelectorAll('#gCrumb .gc-item')].map((e) => e.textContent.trim()),
+    }));
+    assert(afterDom.sel === dKey && afterDom.crumbs.length === 2 && afterDom.n >= 2, JSON.stringify(afterDom));
+    await g.evaluate(() => document.querySelectorAll('#gCrumb .gc-item')[0].click());
+    await g.waitForFunction(() => window.__neuronGraph.state.expandedDomains.size === 0, { timeout: 6000 });
+    await sleep(700);
+    const backAll = await g.evaluate(() => window.__neuronGraph.state.nodes.length);
+    assert(backAll === dinfo.nodes, `回到全部星系后节点数未还原 ${dinfo.nodes}→${backAll}`);
     await g.close();
     await mutApi('/api/links/remove', jsonOpt('POST', { from: { mapId: ids.zongmu, nodeId: aId }, to: { mapId: ids.zhishi, nodeId: bId } }));
-    return `关联 ${finfo.rel} 文件 / 对应 ${relInfo.pairs} 对 · 章节 ${oinfo.nodes}→${expandedTo} · 领域 ${dinfo.domains} 个→展开 ${afterDom.n} 项`;
+    return `关联 ${finfo.rel} 文件 / 对应 ${relInfo.pairs} 对 · 章节 ${oinfo.nodes}→进入 ${enteredInfo ? enteredInfo.nodes : '-'} 项→返回 ${backNodes} · 领域 ${dinfo.domains} 个→进入 ${afterDom.n} 项→返回 ${backAll}`;
   });
   await step('C16', '参考窗（独立完整工作窗口）与多窗口 SSE 同步', async () => {
     const beforePages = (await browser.pages()).length;
@@ -1140,19 +1164,48 @@ async function main() {
     await sleep(700);
     const dom = await p0.evaluate(() => ({ nodes: window.__neuronGraph.state.nodes.length, edges: window.__neuronGraph.state.edges.length, domains: window.__neuronGraph.state.data.domains.length, stats: document.getElementById('gStats').textContent }));
     assert(dom.nodes === 17 && dom.domains === 17 && dom.edges > 0 && dom.edges <= 30 && /17 个领域/.test(dom.stats), JSON.stringify(dom));
-    // 点第一个领域（5_学习文件）→ 它变成中心，32 个文件夹围在周围，其它领域退到外圈
-    const dp = await p0.evaluate(() => window.__neuronGraph.screenPos('domain:' + window.__neuronGraph.state.data.domains[0].key));
+    // 点第一个领域（5_学习文件）→ 镜头拉近进入：中心是领域核 + 32 个文件夹星系；顶部层级变成 2 项
+    const firstDomainKey = await p0.evaluate(() => window.__neuronGraph.state.data.domains[0].key);
+    const dp = await p0.evaluate((k) => window.__neuronGraph.screenPos('domain:' + k), firstDomainKey);
     await p0.mouse.click(dp.x, dp.y);
-    await sleep(800);
-    const exp = await p0.evaluate(() => ({ nodes: window.__neuronGraph.state.nodes.length, groups: window.__neuronGraph.state.nodes.filter((n) => n.kind === 'group').length, detail: document.getElementById('gDetail').textContent.slice(0, 20), sel: window.__neuronGraph.state.selectedKey }));
-    assert(exp.groups >= 20 && exp.nodes === 17 + exp.groups && /领域/.test(exp.detail), JSON.stringify(exp));
-    // 点一个文件夹 → 右侧列出组内文件
+    await p0.waitForFunction(() => window.__neuronGraph.state.expandedDomains.size === 1, { timeout: 6000 });
+    await sleep(900);
+    const exp = await p0.evaluate(() => ({
+      nodes: window.__neuronGraph.state.nodes.length,
+      groups: window.__neuronGraph.state.nodes.filter((n) => n.kind === 'group').length,
+      detail: document.getElementById('gDetail').textContent.slice(0, 20),
+      sel: window.__neuronGraph.state.selectedKey,
+      crumbs: window.__neuronGraph.renderCrumbs(),
+    }));
+    assert(exp.groups >= 20 && exp.nodes === 1 + exp.groups && /领域/.test(exp.detail) && exp.sel === 'domain:' + firstDomainKey && exp.crumbs.length === 2, JSON.stringify(exp));
+    // 点一个文件夹星系 → 拉近进入文件夹内部（中心文件夹核 + 文件恒星），层级变成 3 项
     const gKey = await p0.evaluate(() => window.__neuronGraph.state.nodes.find((n) => n.kind === 'group')?.id);
     const gp = await p0.evaluate((k) => window.__neuronGraph.screenPos(k), gKey);
     await p0.mouse.click(gp.x, gp.y);
-    await sleep(500);
-    const gdetail = await p0.evaluate(() => ({ rows: document.querySelectorAll('#gDetail .gd-rel-row').length, text: document.getElementById('gDetail').textContent.slice(0, 30) }));
-    assert(gdetail.rows > 0 && /文件夹/.test(gdetail.text), JSON.stringify(gdetail));
+    await p0.waitForFunction(() => Boolean(window.__neuronGraph.state.focusGroupKey), { timeout: 6000 });
+    await sleep(900);
+    const gdetail = await p0.evaluate(() => ({
+      rows: document.querySelectorAll('#gDetail .gd-rel-row').length,
+      text: document.getElementById('gDetail').textContent.slice(0, 30),
+      crumbs: window.__neuronGraph.renderCrumbs(),
+      maps: window.__neuronGraph.state.nodes.filter((n) => n.kind === 'map').length,
+    }));
+    assert(gdetail.rows > 0 && /文件夹星系/.test(gdetail.text) && gdetail.crumbs.length === 3 && gdetail.maps > 0, JSON.stringify(gdetail));
+    // 右侧点一个文件 → 进入该文件的星系网络，层级出现 4 项（全部星系 › 领域 › 文件夹 › 文件）
+    await p0.click('#gDetail .gd-rel-row');
+    await p0.waitForFunction(() => window.__neuronGraph?.data?.scope === 'file' && window.__neuronGraph.renderCrumbs().length === 4, { timeout: 15000 });
+    await sleep(800);
+    const fromGroup = await p0.evaluate(() => {
+      const t = window.__neuronGraph.crumbs();
+      return { kinds: t.map((c) => c.kind).join('>'), crumbs: window.__neuronGraph.renderCrumbs(), stats: document.getElementById('gStats').textContent.slice(0, 26) };
+    });
+    assert(fromGroup.kinds === 'all>domain>group>file' && /关联文件/.test(fromGroup.stats), JSON.stringify(fromGroup));
+    // 点顶部层级里的「领域」项 → 跨范围跳回领域星系（镜头拉远）
+    await p0.evaluate(() => document.querySelectorAll('#gCrumb .gc-item')[1].click());
+    await p0.waitForFunction(() => window.__neuronGraph?.data?.scope === 'domains' && window.__neuronGraph.state.expandedDomains.size === 1 && !window.__neuronGraph.state.focusGroupKey && window.__neuronGraph.renderCrumbs().length === 2, { timeout: 15000 });
+    await sleep(700);
+    const backDomain = await p0.evaluate(() => ({ crumbs: window.__neuronGraph.renderCrumbs(), sel: window.__neuronGraph.state.selectedKey, nodes: window.__neuronGraph.state.nodes.length }));
+    assert(backDomain.sel === 'domain:' + firstDomainKey && backDomain.nodes === exp.nodes, JSON.stringify(backDomain));
     await p0.close();
 
     // Maya汇总：当前文件关联网络（15 个关联文件）
@@ -1187,18 +1240,27 @@ async function main() {
     const p3 = await newPage(`${realBase}/graph?scope=outline&mapId=${maya.id}`);
     await p3.waitForFunction(() => window.__neuronGraph?.data?.scope === 'outline', { timeout: 20000 });
     await sleep(700);
-    const oinfo = await p3.evaluate(() => ({ nodes: window.__neuronGraph.state.nodes.length, branches: window.__neuronGraph.state.nodes.filter((n) => n.oKind === 'branch').length, stats: document.getElementById('gStats').textContent }));
-    assert(oinfo.nodes > 4 && oinfo.nodes < 60 && oinfo.branches >= 3 && /2,023 个节点/.test(oinfo.stats), JSON.stringify(oinfo));
-    const brKey = await p3.evaluate(() => window.__neuronGraph.state.nodes.find((n) => n.oKind === 'branch' && !n.expanded && n.kidsCount > 0)?.id);
+    const oinfo = await p3.evaluate(() => ({ nodes: window.__neuronGraph.state.nodes.length, branches: window.__neuronGraph.state.nodes.filter((n) => n.oKind === 'branch').length, stats: document.getElementById('gStats').textContent, crumbs: window.__neuronGraph.renderCrumbs() }));
+    assert(oinfo.nodes > 4 && oinfo.nodes < 60 && oinfo.branches >= 3 && /2,023 个节点/.test(oinfo.stats) && oinfo.crumbs.length === 2, JSON.stringify(oinfo));
+    // 点分支星系 → 拉近进入它的内部（当前星系核 + 一层子星系 / 恒星），顶部层级 3 项；再点层级里的文件项跳回根层
+    const brKey = await p3.evaluate(() => window.__neuronGraph.state.nodes.find((n) => n.oKind === 'branch' && !n.isCore && n.hasChildren)?.id);
+    let drill = null;
     if (brKey) {
       const bp = await p3.evaluate((k) => window.__neuronGraph.screenPos(k), brKey);
       await p3.mouse.click(bp.x, bp.y);
-      await sleep(600);
-      const after = await p3.evaluate(() => ({ n: window.__neuronGraph.state.nodes.length, sel: window.__neuronGraph.state.selectedKey }));
-      assert(after.n > oinfo.nodes && after.sel === brKey, JSON.stringify(after));
+      await p3.waitForFunction(() => window.__neuronGraph.state.outlineTrail.length === 1, { timeout: 6000 });
+      await sleep(800);
+      drill = await p3.evaluate(() => ({ n: window.__neuronGraph.state.nodes.length, sel: window.__neuronGraph.state.selectedKey, crumbs: window.__neuronGraph.renderCrumbs(), layer: window.__neuronGraph.state.outlineTrail.length }));
+      assert(drill.crumbs.length === 3 && drill.sel === brKey && drill.layer === 1 && drill.n >= 2, JSON.stringify(drill));
+      await p3.evaluate(() => document.querySelectorAll('#gCrumb .gc-item')[1].click());
+      await p3.waitForFunction(() => window.__neuronGraph.state.outlineTrail.length === 0 && window.__neuronGraph.state.nodes.length > 4, { timeout: 6000 });
+      await sleep(700);
+      const backRoot = await p3.evaluate(() => ({ nodes: window.__neuronGraph.state.nodes.length, crumbs: window.__neuronGraph.renderCrumbs() }));
+      assert(backRoot.nodes === oinfo.nodes && backRoot.crumbs.length === 2, JSON.stringify(backRoot));
+      drill.backNodes = backRoot.nodes;
     }
     await p3.close();
-    return `领域 17 → 展开 ${exp.groups} 个文件夹 · Maya汇总 ${finfo.rel} 个关联文件 / 对应 ${pr.pairs} 对 · 章节 ${oinfo.nodes} 项`;
+    return `领域 17 → 进入领域核 + ${exp.groups} 个文件夹星系 → 文件夹内 ${gdetail.maps} 个文件恒星 → 文件网络 4 级层级 → 点层级跳回领域；章节 ${oinfo.nodes} 项 → 进入分支 ${drill ? drill.n : '-'} 项 → 返回 ${drill ? drill.backNodes : '-'} 项`;
   });
 
   // 无 JS 错误汇总（仅针对写入库页面）
