@@ -339,19 +339,39 @@ test('新版网络图：领域总览 / 当前文件关联网络 / 章节折叠�
   assert.equal(fa.counts.linkEntries, 4); // 原始条目数（a→b 2 + a→c 1 + c→a 1）；前端按双向去重后显示 3 条
   assert.equal(vault.graph({ scope: 'file', mapId: 'nope' }), null);
 
-  // ---------- 章节结构（折叠树 + 标记） ----------
+  // ---------- 文件双链图谱（只画跳转双链，不输出父子树） ----------
   const ol = vault.graph({ scope: 'outline', mapId: a.id });
   assert.equal(ol.scope, 'outline');
   assert.equal(ol.map.id, a.id);
-  assert.equal(ol.outline.topic, '甲根');
-  assert.equal(ol.outline.count, 8); // root + A(3) + B(3) + a3
+  assert.equal(ol.outline, undefined); // 不再输出脑图父子树
   assert.equal(ol.counts.neurons, 8);
   assert.equal(ol.counts.marked, 1);
-  const secA = ol.outline.children[0];
-  assert.equal(secA.mark, '骨骼组');
-  assert.equal(secA.count, 3);
-  assert.equal(secA.children.length, 2);
-  assert.equal(ol.outline.children[1].children[0].children[0].topic, '孙1');
+  assert.equal(ol.counts.treeLinks, 0);
+  assert.equal(ol.counts.localNodes, 3); // a1x / a2x / a3 参与双链
+  assert.equal(ol.counts.externalNodes, 3); // 乙的 b1/b2 + 丙的 c1
+  assert.equal(ol.counts.linkedNodes, 6);
+  assert.equal(ol.links.length, 3);
+  assert.equal(ol.counts.crossLinks, 3);
+  assert.equal(ol.counts.internalLinks, 0);
+  assert.equal(ol.counts.bidirectionalLinks, 1); // a3 ⇄ c1（a→c + c→a）
+  const a1x = ol.nodes.find((n) => n.nodeId === 'a1x');
+  assert.equal(a1x.external, false);
+  assert.equal(a1x.section, '章节A');
+  assert.ok(a1x.path.includes('甲根'));
+  assert.ok(!('children' in a1x)); // 节点只带分组 / 路径信息，不带父子结构
+  const b1 = ol.nodes.find((n) => n.nodeId === 'b1');
+  assert.equal(b1.external, true);
+  assert.equal(b1.mapId, b.id);
+  assert.equal(b1.topic, '目标一');
+  const lAB1 = ol.links.find((l) => l.source === 'm:a1x' && l.target === `x:${b.id}:b1`);
+  assert.ok(lAB1, '缺少跨文件双链 a1x → b1');
+  assert.equal(lAB1.bidirectional, false);
+  assert.equal(lAB1.cross, true);
+  const lAC = ol.links.find((l) => l.source === 'm:a3' && l.target === `x:${c.id}:c1`);
+  assert.ok(lAC, '缺少双向双链 a3 ⇄ c1');
+  assert.equal(lAC.bidirectional, true);
+  assert.equal(lAC.count, 2);
+  assert.ok(ol.links.every((l) => !('weight' in l) || typeof l.weight === 'number'));
 
   // ---------- 两个文件之间的节点对应 ----------
   const pairsAB = vault.graphPairs(a.id, b.id, 8);
@@ -383,7 +403,10 @@ test('新版网络图：领域总览 / 当前文件关联网络 / 章节折叠�
     assert.equal(r2.scope, 'file');
     assert.equal(r2.maps.length, 2);
     const r3 = await fetch(`${base}/api/graph?scope=outline&mapId=${a.id}`).then((r) => r.json());
-    assert.equal(r3.outline.children[0].mark, '骨骼组');
+    assert.equal(r3.scope, 'outline');
+    assert.equal(r3.outline, undefined);
+    assert.equal(r3.counts.treeLinks, 0);
+    assert.equal(r3.links.length, 3);
     assert.equal((await fetch(`${base}/api/graph?scope=file`)).status, 400);
     assert.equal((await fetch(`${base}/api/graph?scope=outline&mapId=nope`)).status, 404);
     const r4 = await fetch(`${base}/api/graph/pairs?a=${a.id}&b=${b.id}&limit=1`).then((r) => r.json());
@@ -397,9 +420,13 @@ test('新版网络图：领域总览 / 当前文件关联网络 / 章节折叠�
   }
 });
 
-test('文件内部神经网络：outline 接口输出同文件知识链接（含双向去重与行内链接）', () => {
+test('文件双链图谱：outline 接口只输出跳转双链（含跨文件节点、双向合并、行内链接，不含父子树）', () => {
   const vault = tempVault();
   const m = vault.create('内部链接测试', '思维导图/5_学习文件/1_code/内部');
+  const other = vault.create('外部文件', '思维导图/5_学习文件/1_code/外部');
+  const mo = vault.get(other.id);
+  mo.data.nodeData = { id: 'oroot', topic: '外根', children: [{ id: 'on1', topic: '外部节点' }] };
+  vault.save(other.id, { data: mo.data, links: {} });
   const rec = vault.get(m.id);
   rec.data.nodeData = {
     id: 'root', topic: '根',
@@ -407,26 +434,52 @@ test('文件内部神经网络：outline 接口输出同文件知识链接（含
       { id: 'a', topic: '甲' },
       { id: 'b', topic: '乙' },
       { id: 'c', topic: '丙', rich: [{ l: `mindlink://${m.id}:b`, t: '行内链到乙' }] },
+      { id: 'd', topic: '丁' },
     ],
   };
   vault.save(m.id, {
     data: rec.data,
     links: {
-      a: [{ to: `${m.id}:b` }, { to: 'other-map:zzz' }],
-      b: [{ to: `${m.id}:a` }], // 双向镜像 → 只输出一条且 bidirectional: true
-      a_unknown: [{ to: `${m.id}:a` }],
+      a: [{ to: `${m.id}:b` }, { to: 'other-map:zzz' }, { to: `${other.id}:on1` }],
+      b: [{ to: `${m.id}:a` }], // 双向镜像 → 合并成一条 bidirectional 双链
+      a_unknown: [{ to: `${m.id}:a` }], // 源节点不存在 → 忽略
+      d: [{ to: `${m.id}:not-there` }], // 目标节点不存在 → 忽略
     },
   });
   const ol = vault.graph({ scope: 'outline', mapId: m.id });
   assert.equal(ol.scope, 'outline');
-  assert.equal(ol.counts.neurons, 4);
-  // a↔b 合并为 1 条双向；c → b 行内链接 1 条；跨文件 / 不存在的源节点被忽略
-  assert.equal(ol.links.length, 2);
-  assert.equal(ol.counts.knowledgeLinks, 2);
-  const ab = ol.links.find((l) => l.source === 'a' && l.target === 'b');
-  assert.ok(ab, '缺少 a↔b 内部链接');
+  assert.equal(ol.outline, undefined);
+  assert.equal(ol.counts.neurons, 5); // root + a + b + c + d
+  assert.equal(ol.counts.treeLinks, 0);
+  assert.equal(ol.counts.linkedNodes, 4); // 本文件 a / b / c + 外部 on1（root、d 不参与双链）
+  assert.equal(ol.counts.localNodes, 3);
+  assert.equal(ol.counts.externalNodes, 1);
+  assert.equal(ol.counts.links, 3); // a⇄b、c⇢b（行内）、a→on1（跨文件）
+  assert.equal(ol.counts.internalLinks, 2);
+  assert.equal(ol.counts.crossLinks, 1);
+  assert.equal(ol.counts.bidirectionalLinks, 1);
+  assert.equal(ol.counts.inlineLinks, 1);
+  assert.ok(!('children' in ol));
+  assert.ok(ol.nodes.every((n) => !('children' in n)));
+  // a ↔ b：双向合并，条数 2
+  const ab = ol.links.find((l) => l.source === 'm:a' && l.target === 'm:b');
+  assert.ok(ab, '缺少 a⇄b 内部双链');
   assert.equal(ab.bidirectional, true);
-  const cb = ol.links.find((l) => (l.source === 'c' && l.target === 'b') || (l.source === 'b' && l.target === 'c'));
+  assert.equal(ab.count, 2);
+  assert.equal(ab.cross, false);
+  // c → b：行内链接（单向）
+  const cb = ol.links.find((l) => l.source === 'm:c' && l.target === 'm:b');
   assert.ok(cb, '缺少行内链接 c→b');
-  assert.ok(ol.links.every((l) => !String(l.source).includes(':') && !String(l.target).includes(':')));
+  assert.equal(cb.inline, true);
+  assert.equal(cb.bidirectional, false);
+  // a → on1：跨文件双链，外部节点带文件信息
+  const ax = ol.links.find((l) => l.source === 'm:a' && l.target === `x:${other.id}:on1`);
+  assert.ok(ax, '缺少跨文件双链 a→on1');
+  assert.equal(ax.cross, true);
+  const on1 = ol.nodes.find((n) => n.key === `x:${other.id}:on1`);
+  assert.equal(on1.external, true);
+  assert.equal(on1.topic, '外部节点');
+  assert.equal(on1.mapId, other.id);
+  assert.equal(on1.mapTitle, '外部文件');
+  // 入链：其他文件指向本文件的节点也会出现（c1→a3 场景已在上一个测试覆盖：a3 ⇄ c1）
 });

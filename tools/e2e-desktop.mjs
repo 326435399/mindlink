@@ -186,7 +186,7 @@ try {
       const btn = !!document.getElementById('btnHelp');
       return {
         btn,
-        helpOk: /Neuron 使用说明/.test(help) && /打标记/.test(help) && help.length > 3000,
+        helpOk: /Neuron 使用说明/.test(help) && /双链图谱/.test(help) && help.length > 3000,
         helpLen: help.length,
         scope: dom.scope,
         domains: dom.domains?.length,
