@@ -415,6 +415,21 @@ export function randomHex(bytes) {
   return crypto.randomBytes(bytes).toString('hex');
 }
 
+/**
+ * 原子写盘：先写同目录临时文件，再改名替换目标；失败时清理临时文件并抛出原错误（目标文件保持不变）。
+ * 临时文件与目标同目录（同一分区）保证 rename 是原子的，不会出现读到半截 JSON 的中间态。
+ */
+export function atomicWriteFileSync(file, data, { encoding } = {}) {
+  const tmp = `${file}.tmp-${process.pid}-${Date.now()}-${randomHex(2)}`;
+  try {
+    fs.writeFileSync(tmp, data, encoding === undefined ? undefined : encoding);
+    fs.renameSync(tmp, file);
+  } catch (err) {
+    try { fs.unlinkSync(tmp); } catch { /* ignore */ }
+    throw err;
+  }
+}
+
 export function walkNodes(node, fn) {
   if (!node || typeof node !== 'object') return;
   fn(node);
@@ -729,9 +744,7 @@ export class Vault {
     const full = path.join(this.assetsDir, fileName);
     if (!fs.existsSync(full)) {
       fs.mkdirSync(this.assetsDir, { recursive: true });
-      const tmp = `${full}.tmp-${process.pid}-${Date.now()}`;
-      fs.writeFileSync(tmp, buffer);
-      fs.renameSync(tmp, full);
+      atomicWriteFileSync(full, buffer);
     }
     const isVideo = VIDEO_EXTS.has(ext);
     const docKind = DOC_KIND_BY_EXT[ext] || '';
@@ -1048,13 +1061,9 @@ export class Vault {
   _flushIndex() {
     if (!this._cachedIndex) return;
     this._indexDirty = false;
-    const tmp = `${this._indexFile}.tmp-${process.pid}-${Date.now()}`;
     try {
-      fs.writeFileSync(tmp, JSON.stringify(this._cachedIndex), 'utf8');
-      fs.renameSync(tmp, this._indexFile);
-    } catch (err) {
-      try { fs.unlinkSync(tmp); } catch { /* ignore */ }
-    }
+      atomicWriteFileSync(this._indexFile, JSON.stringify(this._cachedIndex), { encoding: 'utf8' });
+    } catch (err) { /* 索引只是加速缓存，失败不影响数据 */ }
   }
 
   /** 测试 / 退出前强制落盘索引（正常运行时 700ms 防抖自动写，索引丢失只影响下次启动速度） */
@@ -1078,13 +1087,9 @@ export class Vault {
 
   _flushSearchIndex() {
     if (!this._searchIdx) return;
-    const tmp = `${this._searchFile}.tmp-${process.pid}-${Date.now()}`;
     try {
-      fs.writeFileSync(tmp, JSON.stringify(this._searchIdx), 'utf8');
-      fs.renameSync(tmp, this._searchFile);
-    } catch (err) {
-      try { fs.unlinkSync(tmp); } catch { /* ignore */ }
-    }
+      atomicWriteFileSync(this._searchFile, JSON.stringify(this._searchIdx), { encoding: 'utf8' });
+    } catch (err) { /* 检索索引只是加速缓存，失败不影响数据 */ }
   }
 
   _buildSearchEntry(rec) {
@@ -1273,9 +1278,7 @@ export class Vault {
 
   writeFolders() {
     const full = path.join(this.dir, FOLDERS_FILE);
-    const tmp = `${full}.tmp-${process.pid}-${Date.now()}`;
-    fs.writeFileSync(tmp, JSON.stringify([...this.folders].sort((a, b) => a.localeCompare(b, 'zh-CN')), null, 2) + '\n', 'utf8');
-    fs.renameSync(tmp, full);
+    atomicWriteFileSync(full, JSON.stringify([...this.folders].sort((a, b) => a.localeCompare(b, 'zh-CN')), null, 2) + '\n', { encoding: 'utf8' });
   }
 
   listFolders() {
@@ -1402,11 +1405,9 @@ export class Vault {
 
   write(rec) {
     const full = path.join(this.dir, rec.fileName);
-    const tmp = `${full}.tmp-${process.pid}-${Date.now()}`;
     rec._nodeCountValid = false; // 内容可能变了：下次取节点数时重算
     const text = this.serialize(rec); // 惰性记录在这里按需读文件
-    fs.writeFileSync(tmp, text, 'utf8');
-    fs.renameSync(tmp, full);
+    atomicWriteFileSync(full, text, { encoding: 'utf8' });
     this._reindexLinks(rec);
     this._searchCache.clear();
     this._invalidateSearchEntry(rec.fileName);
@@ -3190,9 +3191,7 @@ export class Vault {
       if (!/^[a-f0-9]{8,64}\.[a-z0-9]{2,5}$/i.test(base)) continue;
       const full = path.join(this.assetsDir, base);
       if (!fs.existsSync(full)) {
-        const tmp = `${full}.tmp-${process.pid}-${Date.now()}`;
-        fs.writeFileSync(tmp, Buffer.from(data));
-        fs.renameSync(tmp, full);
+        atomicWriteFileSync(full, Buffer.from(data));
       }
     }
 
