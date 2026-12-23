@@ -534,6 +534,68 @@ test('HTTP API：单文件另存（.lcyx）、重新打开、库文件夹信息�
   }
 });
 
+test('HTTP API：导出到指定路径走原子写（rename 短暂 EPERM 自动重试；持续失败返回 500 且保留旧文件、不残留临时文件）', async () => {
+  const { base, stop } = await startServer();
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'mindlink-export-atomic-'));
+  const origRename = fs.renameSync;
+  try {
+    const created = await fetch(`${base}/api/maps`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ title: '导出原子写测试' }),
+    }).then((r) => r.json());
+    const target = path.join(dir, '导出测试.lcyx');
+    const doExport = () => fetch(`${base}/api/export/to`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ mapId: created.id, path: target }),
+    });
+    // 1) 首次导出正常落盘
+    const first = await doExport();
+    assert.equal(first.status, 200);
+    const goodSize = fs.statSync(target).size;
+    assert.ok(goodSize > 100, '导出文件过小：' + goodSize);
+    // 2) 目标已存在：前两次 rename 抛 EPERM（模拟杀毒 / 同步盘短暂占用）→ 退避重试后成功覆盖
+    let failRenames = 2;
+    fs.renameSync = function patchedRename(src, dest) {
+      if (dest === target && failRenames > 0) {
+        failRenames -= 1;
+        const err = new Error('EPERM: operation not permitted, rename');
+        err.code = 'EPERM';
+        throw err;
+      }
+      return origRename.call(fs, src, dest);
+    };
+    const second = await doExport();
+    assert.equal(second.status, 200, '短暂占用应重试成功：' + second.status);
+    assert.equal(failRenames, 0, '未走重试逻辑');
+    assert.ok(fs.statSync(target).size > 100 && fs.readFileSync(target)[0] === 0x50 && fs.readFileSync(target)[1] === 0x4b, '重试后导出文件不是合法 .lcyx（应为 zip）');
+    assert.deepEqual(fs.readdirSync(dir).filter((f) => f.includes('.tmp-')), []);
+    // 3) 持续 EBUSY：重试耗尽 → 500、旧文件内容保持完整、不残留临时文件
+    const before = fs.readFileSync(target);
+    let busyAttempts = 0;
+    fs.renameSync = function busyRename(src, dest) {
+      if (dest === target) {
+        busyAttempts += 1;
+        const err = new Error('EBUSY: resource busy or locked, rename');
+        err.code = 'EBUSY';
+        throw err;
+      }
+      return origRename.call(fs, src, dest);
+    };
+    const third = await doExport();
+    assert.equal(third.status, 500, '持续占用应返回 500：' + third.status);
+    const body3 = await third.json();
+    assert(/导出失败/.test(body3.error || '') && /EBUSY/.test(body3.error || ''), '错误信息不明确：' + body3.error);
+    assert.equal(busyAttempts, 5, '应 1 次原始尝试 + 4 次重试，实际 ' + busyAttempts);
+    assert.ok(before.equals(fs.readFileSync(target)), '导出失败不应改动已存在的旧文件');
+    assert.deepEqual(fs.readdirSync(dir).filter((f) => f.includes('.tmp-')), []);
+  } finally {
+    fs.renameSync = origRename;
+    await stop();
+  }
+});
+
 test('HTTP API：/api/open 用系统默认程序打开附件（只接受 /assets/…，测试中不真正拉起进程）', async () => {
   const { base, stop } = await startServer();
   const prev = process.env.MINDLINK_NO_OPEN;
