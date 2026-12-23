@@ -471,6 +471,25 @@ export function createHttpServer(vault) {
         }
       }
 
+      // 拆分节点到新脑图并留下双向跳转链接（拆分 + 跳转）
+      const splitMatch = pathname.match(/^\/api\/maps\/([\w-]+)\/split$/);
+      if (splitMatch) {
+        if (method !== 'POST') return sendJson(res, 405, { error: 'Method Not Allowed' });
+        try {
+          const body = await readJson(req).catch(() => ({}));
+          const result = vault.splitNode(splitMatch[1], body?.nodeId, { title: body?.title });
+          const source = clientOf(req);
+          broadcast({ type: 'map-created', id: result.map.id, title: result.map.title }, source);
+          broadcast({ type: 'map-saved', id: result.source.id, updatedAt: result.source.updatedAt, nodeCount: result.source.nodeCount }, source);
+          for (const c of result.changedMaps || []) {
+            broadcast({ type: 'map-saved', id: c.id, updatedAt: c.updatedAt, nodeCount: c.nodeCount }, source);
+          }
+          return sendJson(res, 200, result);
+        } catch (err) {
+          return sendJson(res, err.status || 500, { error: err.message || '拆分失败' });
+        }
+      }
+
       const mapMatch = pathname.match(/^\/api\/maps\/([\w-]+)$/);
       if (mapMatch) {
         const id = mapMatch[1];

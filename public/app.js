@@ -1134,6 +1134,29 @@ function decorateNodeContextMenu(nodeId) {
     sep.className = 'ml-ctx-sep';
     sep.dataset.mlCtx = '1';
     list.appendChild(sep);
+    // 拆分为新脑图：把当前节点和全部子节点移到一个新文件，原位置留下跳转链接（双向互链）
+    const rootNodeId = mind?.nodeData?.id || '';
+    if (String(nodeId) !== String(rootNodeId)) {
+      const splitLi = document.createElement('li');
+      splitLi.id = 'ml-ctx-split';
+      splitLi.dataset.mlCtx = '1';
+      splitLi.title = '把当前节点和它的全部子节点移到一个新建的独立脑图文件（放在同一文件夹）；原位置留下一个链接节点（标题取首行，点击跳转新文件），新文件根节点也会链回这里。适合内容变大时拆分 + 跳转';
+      const s1 = document.createElement('span');
+      s1.className = 'ml-ctx-label';
+      s1.textContent = '🗂 拆分为新脑图（保留链接）';
+      const s2 = document.createElement('span');
+      s2.className = 'key';
+      s2.textContent = '⇥';
+      splitLi.appendChild(s1);
+      splitLi.appendChild(s2);
+      splitLi.addEventListener('click', (e) => {
+        e.preventDefault();
+        e.stopPropagation();
+        closeMindMenu();
+        splitNodeToNewMap(nodeId);
+      });
+      list.appendChild(splitLi);
+    }
     const li = document.createElement('li');
     li.id = 'ml-ctx-offline';
     li.dataset.mlCtx = '1';
@@ -4019,6 +4042,47 @@ async function importXmindFile(file) {
   }
 }
 
+// ---------------- 拆分为新脑图（拆分节点子树到新文件 + 原位留链接 + 双向互链） ----------------
+async function splitNodeToNewMap(nodeId = state.selectedNodeId) {
+  if (!state.currentMapId || !mind) { toast('先打开一张脑图，再拆分节点'); return null; }
+  if (state.editingNodeId || document.querySelector('#input-box')) {
+    toast('正在编辑节点文字：先按 Enter 确认（或 Esc 取消），再拆分节点');
+    return null;
+  }
+  const el = nodeId ? findNodeElement(nodeId) : null;
+  if (!el?.nodeObj) { toast('先选中要拆分的节点'); return null; }
+  const rootNodeId = mind.nodeData?.id || mind.getData?.()?.nodeData?.id || '';
+  if (String(el.nodeObj.id) === String(rootNodeId)) {
+    toast('根节点就是整张脑图本身，不能拆分：请右键它下面的子节点');
+    return null;
+  }
+  const mapId = state.currentMapId;
+  const splitNodeId = el.nodeObj.id;
+  const firstLine = String(el.nodeObj.topic || '').split(/\r?\n/).map((x) => x.trim()).find(Boolean) || '拆分脑图';
+  try {
+    // 先把当前未保存改动 / 链接写盘，保证服务端拆分的是最新内容
+    if (state.dirty) await saveNow();
+    const res = await api(`/api/maps/${encodeURIComponent(mapId)}/split`, jsonOptions('POST', { nodeId: splitNodeId }));
+    await loadMaps();
+    if (state.currentMapId === mapId) {
+      await reloadCurrentMapFromServer(mapId, { preserveView: true });
+      const sel = findNodeElement(res.nodeId);
+      if (sel) {
+        state.selectedNodeId = res.nodeId;
+        try { mind.selectNode(sel); } catch { /* ignore */ }
+        sel.classList.add('pulse');
+        setTimeout(() => sel.classList.remove('pulse'), 1800);
+        renderInspector();
+      }
+    }
+    toast(`已拆分为新脑图「${res.map.title}」：原位置留下链接节点（点击跳转），新脑图根节点也已链回这里`, 4800);
+    return res;
+  } catch (err) {
+    toast('拆分失败：' + (err?.message || err));
+    return null;
+  }
+}
+
 // ---------------- 离线知识点导出（单个自包含 HTML，发到手机用浏览器直接离线查看） ----------------
 async function exportOfflineHtml({ mapId = state.currentMapId, nodeId = null, title = '' } = {}) {
   if (!mapId) { toast('先打开一张脑图，再导出离线知识点'); return null; }
@@ -6266,14 +6330,17 @@ function parseHtmlOutline(html) {
 }
 
 function parseClipboardOutline(plain, html) {
+  // 优先解析 HTML 大纲：XMind 的纯文本是「前导 Tab 表层级、节点标题原样拼在 Tab 后」，
+  // 标题里带换行（多行节点）时后续行没有 Tab 前缀，会被误判成同级 / 错位节点；
+  // HTML（<li><p>…</p><ul>…</ul></li>）保留真实层级与标题内的换行，所以先走 HTML 再退回纯文本。
+  if (html && /<(?:ul|ol)\b/i.test(html)) {
+    const fromHtml = parseHtmlOutline(html);
+    if (fromHtml && fromHtml.length) return fromHtml;
+  }
   const text = String(plain || '').replace(/\r\n?/g, '\n');
   if (text.includes('\t') || /\n[ \t]{2,}\S/.test(text)) {
     const fromText = parseIndentedOutline(text);
     if (fromText && fromText.length) return fromText;
-  }
-  if (html) {
-    const fromHtml = parseHtmlOutline(html);
-    if (fromHtml && fromHtml.length) return fromHtml;
   }
   return null;
 }
@@ -7317,6 +7384,7 @@ async function boot() {
     activateMaterial,
     toggleInlineImgZoom,
     exportOfflineHtml,
+    splitNodeToNewMap,
     openDocPanel,
     openLightbox,
     openMediaItem,

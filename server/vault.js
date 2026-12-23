@@ -1518,6 +1518,185 @@ export class Vault {
     return this.get(id);
   }
 
+  /**
+   * 拆分节点到新脑图（拆分 + 跳转链接）：
+   *  - 把 nodeId 及其全部子节点移到一个新建的独立脑图（同一文件夹，标题默认取节点标题首行）；
+   *  - 新脑图根节点沿用原子树（根节点换新 id，子节点 id 保持），内容/备注/图片/附件原样保留；
+   *  - 原位置留下一个新的链接节点：标题取原节点首行，hyperLink 指向新脑图根节点，并与新根建立双向知识链接；
+   *  - 书签随子树迁移；子树内部 / 外部指向子树节点的链接自动改指新脑图（含其它脑图的链接与 hyperLink / 行内链接）。
+   */
+  splitNode(mapId, nodeId, opts = {}) {
+    const src = this.maps.get(String(mapId || ''));
+    if (!src) throw Object.assign(new Error('源脑图不存在'), { status: 404 });
+    const root = src.data?.nodeData;
+    const targetId = String(nodeId || '');
+    if (!root || !targetId) throw Object.assign(new Error('缺少源脑图或要拆分的节点'), { status: 400 });
+    if (String(root.id) === targetId) {
+      throw Object.assign(new Error('根节点就是整张脑图本身，不能拆分；请右键它下面的子节点'), { status: 400 });
+    }
+    let parent = null, target = null;
+    const findIn = (n) => {
+      for (const c of Array.isArray(n.children) ? n.children : []) {
+        if (String(c.id) === targetId) { parent = n; target = c; return true; }
+        if (findIn(c)) return true;
+      }
+      return false;
+    };
+    if (!findIn(root) || !target) throw Object.assign(new Error('要拆分的节点不存在（可能已被删除）'), { status: 404 });
+    const siblings = parent.children;
+    const idx = siblings.findIndex((c) => String(c.id) === targetId);
+    if (idx < 0) throw Object.assign(new Error('要拆分的节点不存在（可能已被删除）'), { status: 404 });
+
+    const now = new Date().toISOString();
+    const moved = structuredClone(target);
+    const movedIds = new Set();
+    walkNodes(moved, (n) => movedIds.add(String(n.id)));
+    const origRootId = targetId;
+    const newRootId = randomHex(8);
+    moved.id = newRootId;
+    const firstLine = String(target.topic ?? '').split(/\r?\n/).map((x) => x.trim()).find(Boolean) || '';
+    const title = String(opts.title || firstLine || '拆分脑图').trim().slice(0, 80) || '拆分脑图';
+
+    const movedRec = this.createRecord(title, moved, { folder: src.folder || '' });
+
+    // 原位置替换为链接占位节点（新 id，只保留标题首行 + 指向新脑图的跳转链接）
+    const placeholderId = randomHex(8);
+    const placeholder = {
+      id: placeholderId,
+      topic: firstLine || '（已拆分）',
+      hyperLink: `mindlink://${movedRec.id}:${newRootId}`,
+    };
+    siblings.splice(idx, 1, placeholder);
+
+    const mapMovedId = (id) => (String(id) === origRootId ? newRootId : String(id));
+    const remapTarget = (to) => {
+      if (typeof to !== 'string') return to;
+      const sep = to.indexOf(':');
+      if (sep <= 0) return to;
+      const tm = to.slice(0, sep), tn = to.slice(sep + 1);
+      if (tm !== src.id || !movedIds.has(tn)) return to;
+      return `${movedRec.id}:${mapMovedId(tn)}`;
+    };
+    const mapLinkEntry = (l) => {
+      if (!l || typeof l !== 'object') return null;
+      if (typeof l.url === 'string' && l.url) return { ...l };
+      if (typeof l.to !== 'string') return null;
+      return { ...l, to: remapTarget(l.to) };
+    };
+
+    // 书签：指向子树节点的随拆分迁到新脑图；留在原图的保留
+    const srcBookmarks = [];
+    const movedBookmarks = [];
+    for (const b of cleanBookmarks(src.bookmarks || [])) {
+      if (movedIds.has(String(b.nodeId))) movedBookmarks.push({ ...b, nodeId: mapMovedId(b.nodeId) });
+      else srcBookmarks.push(b);
+    }
+
+    // 源图 links：子树节点的出链搬到新图；留在原图的条目里指向子树的目标改指新图
+    const sourceLinks = {};
+    const movedLinks = {};
+    for (const [key, arr] of Object.entries(src.links || {})) {
+      if (!Array.isArray(arr)) continue;
+      const next = arr.map(mapLinkEntry).filter(Boolean);
+      if (movedIds.has(key)) {
+        const nk = mapMovedId(key);
+        movedLinks[nk] = (movedLinks[nk] || []).concat(next);
+      } else if (next.length) {
+        sourceLinks[key] = next;
+      }
+    }
+    // 占位链接节点 ↔ 新脑图根节点：双向链接
+    sourceLinks[placeholderId] = [{ to: `${movedRec.id}:${newRootId}` }];
+    movedLinks[newRootId] = (movedLinks[newRootId] || []).filter((l) => l?.to !== `${src.id}:${placeholderId}`);
+    movedLinks[newRootId].push({ to: `${src.id}:${placeholderId}` });
+
+    // 节点上的 hyperLink / 行内链接字符串同步改指新脑图
+    const fromPrefix = `mindlink://${src.id}:`;
+    const rewriteHref = (href) => {
+      if (typeof href !== 'string' || !href.startsWith(fromPrefix)) return href;
+      const rest = href.slice(fromPrefix.length);
+      const sep = rest.indexOf(':');
+      const nid = sep >= 0 ? rest.slice(0, sep) : rest;
+      if (!movedIds.has(nid)) return href;
+      return `mindlink://${movedRec.id}:${mapMovedId(nid)}${sep >= 0 ? rest.slice(sep) : ''}`;
+    };
+    const rewriteNodeHrefs = (node) => {
+      let dirty = false;
+      walkNodes(node, (n) => {
+        if (typeof n.hyperLink === 'string') {
+          const next = rewriteHref(n.hyperLink);
+          if (next !== n.hyperLink) { n.hyperLink = next; dirty = true; }
+        }
+        if (Array.isArray(n.rich)) {
+          for (const r of n.rich) {
+            if (typeof r?.l === 'string') {
+              const next = rewriteHref(r.l);
+              if (next !== r.l) { r.l = next; dirty = true; }
+            }
+          }
+        }
+      });
+      return dirty;
+    };
+    rewriteNodeHrefs(root);   // 原图剩余节点（指向被拆分子的链接改指新图）
+    rewriteNodeHrefs(moved);  // 被拆分子树内部指向自己的链接改指新图
+
+    // 其它脑图：把指向被拆分子树节点的链接 / hyperLink 改指新脑图（只扫链到本图的脑图）
+    const changedMaps = [];
+    const inIdx = this._inIndex.get(src.id);
+    if (inIdx) {
+      for (const otherId of [...inIdx.keys()]) {
+        if (otherId === src.id || otherId === movedRec.id) continue;
+        const other = this.maps.get(otherId);
+        if (!other) continue;
+        const nextLinks = {};
+        let linksDirty = false;
+        for (const [key, arr] of Object.entries(other.links || {})) {
+          if (!Array.isArray(arr)) continue;
+          const next = [];
+          for (const l of arr) {
+            if (!l || typeof l !== 'object') continue;
+            if (typeof l.url === 'string' && l.url) { next.push({ ...l }); continue; }
+            if (typeof l.to !== 'string') continue;
+            const mapped = remapTarget(l.to);
+            if (mapped !== l.to) linksDirty = true;
+            next.push({ ...l, to: mapped });
+          }
+          if (next.length) nextLinks[key] = next;
+        }
+        const hrefDirty = rewriteNodeHrefs(other.data.nodeData);
+        if (linksDirty || hrefDirty) {
+          other.links = this.pruneLinks(other.id, other.data, nextLinks);
+          other.updatedAt = now;
+          this.write(other);
+          changedMaps.push({ id: other.id, updatedAt: other.updatedAt, nodeCount: this._nodeCount(other) });
+        }
+      }
+    }
+
+    // 写回源图与新图
+    src.bookmarks = cleanBookmarks(srcBookmarks);
+    src.links = this.pruneLinks(src.id, src.data, sourceLinks);
+    src.updatedAt = now;
+    this.write(src);
+
+    movedRec.bookmarks = cleanBookmarks(movedBookmarks);
+    movedRec.links = this.pruneLinks(movedRec.id, movedRec.data, movedLinks);
+    movedRec.updatedAt = now;
+    this.write(movedRec);
+
+    return {
+      ok: true,
+      map: this.summary(movedRec),
+      source: this.summary(src),
+      changedMaps,
+      nodeId: placeholderId,
+      movedRootId: newRootId,
+      movedNodeCount: movedIds.size,
+      bookmarksMoved: movedBookmarks.length,
+    };
+  }
+
   /** 双向知识链接：source ↔ target 两边都写入出链（同图写同一记录，跨图分别写两份记录） */
   linkNodes(fromMapId, fromNodeId, toMapId, toNodeId) {
     const fail = (status, error) => ({ ok: false, status, error });
