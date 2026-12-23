@@ -413,7 +413,14 @@ export function createHttpServer(vault) {
 
       // ---------- API ----------
       if (method === 'GET' && pathname === '/api/health') {
-        return sendJson(res, 200, { ok: true, vault: vault.dir, maps: vault.maps.size });
+        const corrupt = Array.isArray(vault.corruptFiles) ? vault.corruptFiles : [];
+        return sendJson(res, 200, {
+          ok: true,
+          vault: vault.dir,
+          maps: vault.maps.size,
+          corruptCount: corrupt.length,
+          corrupt: corrupt.slice(0, 20),
+        });
       }
 
       if (pathname === '/api/maps') {

@@ -2874,6 +2874,37 @@ async function main() {
     }
   });
 
+  await step('C32', '损坏文件可见化：库里存在无法解析的 .mind.json 时 /api/health 暴露 + 主窗口启动提示（原文件不动、不进列表）', async () => {
+    const corruptVault = path.join(tmpRoot, 'vault-corrupt');
+    const corruptPort = 5243;
+    const corruptBase = `http://127.0.0.1:${corruptPort}`;
+    const brokenFile = '损坏样例-0000.mind.json';
+    const brokenText = '{ 这不是合法 JSON';
+    fs.mkdirSync(corruptVault, { recursive: true });
+    fs.writeFileSync(path.join(corruptVault, brokenFile), brokenText, 'utf8');
+    const srv = await startServer(corruptPort, corruptVault);
+    let p = null;
+    try {
+      const h = await apiFn(corruptBase)('/api/health');
+      assert(h.ok && h.maps === 0, '损坏文件不应进入脑图列表：' + JSON.stringify(h));
+      assert(h.corruptCount === 1 && h.corrupt.length === 1 && h.corrupt[0].file === brokenFile && !!h.corrupt[0].error, '健康检查应暴露损坏文件：' + JSON.stringify(h));
+      p = await newPage(`${corruptBase}/`);
+      await p.waitForFunction(() => /无法解析/.test(document.getElementById('toast')?.textContent || ''), { timeout: 10000 });
+      const info = await p.evaluate(() => ({
+        toast: document.getElementById('toast')?.textContent || '',
+        hidden: document.getElementById('toast')?.classList.contains('hidden'),
+        maps: document.querySelectorAll('#mapList .map-item').length,
+      }));
+      assert(!info.hidden && info.maps === 0, '启动提示应可见且损坏文件不进列表：' + JSON.stringify(info));
+      assert(/有 1 个脑图文件无法解析/.test(info.toast) && info.toast.includes(brokenFile) && /原文件未改动/.test(info.toast), '启动提示文案不对：' + info.toast);
+      assert(fs.readFileSync(path.join(corruptVault, brokenFile), 'utf8') === brokenText, '损坏的原文件不应被改动');
+      return `health corruptCount=${h.corruptCount}（${h.corrupt[0].file}）· 启动 toast 可见且含文件名 · 原文件原样保留`;
+    } finally {
+      if (p) await p.close().catch(() => {});
+      try { srv.kill(); } catch { /* ignore */ }
+    }
+  });
+
   // ============================================================
   beginGroup('D. 真实库只读：Maya汇总 媒体卡片与文档预览（浏览器）');
   await step('D1', '真实 Maya汇总：文档单元格 / 视频卡片 / 图片节点渲染', async () => {

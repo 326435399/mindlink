@@ -847,3 +847,22 @@ test('删除被引用脑图：stripRichLinksByPrefix 只重建真正被改动的
   assert.deepEqual(reloaded.data.nodeData.children[0].rich, [{ t: '指向', b: true }, { t: '目标' }]);
   assert.deepEqual(reloaded.data.nodeData.children[1].rich, [{ t: '无关' }]);
 });
+
+test('损坏的 .mind.json：loadAll 收集到 vault.corruptFiles（原文件不动 / 不进列表），修复后 loadAll 清空', () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'mindlink-vault-corrupt-'));
+  const broken = path.join(dir, '坏图-bbbb.mind.json');
+  fs.writeFileSync(broken, '{ 坏掉的 JSON', 'utf8');
+  fs.writeFileSync(path.join(dir, '缺字段-cccc.mind.json'), JSON.stringify({ id: 'm_empty', data: {} }), 'utf8');
+  const vault = new Vault(dir);
+  assert.equal(vault.maps.size, 0);
+  assert.deepEqual(vault.corruptFiles.map((c) => c.file).sort(), ['坏图-bbbb.mind.json', '缺字段-cccc.mind.json']);
+  assert.ok(vault.corruptFiles.every((c) => typeof c.error === 'string' && c.error.length > 0));
+  // 原文件保持原样（不移动 / 不删除 / 不改写）
+  assert.equal(fs.readFileSync(broken, 'utf8'), '{ 坏掉的 JSON');
+
+  // 修复其中一个后重新加载：只剩仍损坏的那个
+  fs.writeFileSync(broken, JSON.stringify({ version: 1, id: 'm_ok0001', title: '修好了', data: { nodeData: { id: 'r', topic: '根' } }, links: {} }), 'utf8');
+  vault.loadAll();
+  assert.ok(vault.maps.has('m_ok0001'));
+  assert.deepEqual(vault.corruptFiles.map((c) => c.file), ['缺字段-cccc.mind.json']);
+});

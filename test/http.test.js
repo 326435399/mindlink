@@ -7,8 +7,9 @@ import { Vault } from '../server/vault.js';
 import { createHttpServer } from '../server/http.js';
 import { zipSync, strToU8 } from 'fflate';
 
-async function startServer() {
+async function startServer(prepare = null) {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'mindlink-http-'));
+  if (typeof prepare === 'function') prepare(dir);
   const vault = new Vault(dir);
   const server = createHttpServer(vault);
   await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
@@ -745,6 +746,33 @@ test('HTTP API：DELETE 移入回收站失败返回 500（非 400）且脑图仍
     assert.equal((await fetch(`${base}/api/maps/${created.id}`)).status, 200, '删除失败后脑图应仍可读取');
     const list = await fetch(`${base}/api/maps`).then((r) => r.json());
     assert.ok(list.maps.some((m) => m.id === created.id), '删除失败后脑图应仍在列表里');
+  } finally {
+    await stop();
+  }
+});
+
+test('HTTP API：/api/health 暴露损坏的 .mind.json（corruptCount / corrupt），不进脑图列表', async () => {
+  const { dir, base, stop } = await startServer((d) => {
+    fs.writeFileSync(path.join(d, '损坏样例-aaaa.mind.json'), '{ 这不是合法 JSON');
+  });
+  try {
+    const h = await fetch(`${base}/api/health`).then((r) => r.json());
+    assert.equal(h.ok, true);
+    assert.equal(h.corruptCount, 1);
+    assert.equal(h.corrupt.length, 1);
+    assert.equal(h.corrupt[0].file, '损坏样例-aaaa.mind.json');
+    assert.ok(typeof h.corrupt[0].error === 'string' && h.corrupt[0].error.length > 0, 'corrupt 条目应带解析错误信息');
+    assert.equal(h.maps, 0, '损坏文件不应进入脑图列表');
+    const list = await fetch(`${base}/api/maps`).then((r) => r.json());
+    assert.equal(list.maps.length, 0, '损坏文件不应出现在 /api/maps');
+
+    // 修复文件后重新加载（新实例读同一目录）：不再报损坏，脑图正常进列表
+    fs.writeFileSync(path.join(dir, '损坏样例-aaaa.mind.json'), JSON.stringify({
+      version: 1, id: 'm_fix0001', title: '修好的图', data: { nodeData: { id: 'r1', topic: '根' }, direction: 1 }, links: {},
+    }));
+    const v = new Vault(dir);
+    assert.equal(v.corruptFiles.length, 0);
+    assert.ok(v.maps.has('m_fix0001'));
   } finally {
     await stop();
   }

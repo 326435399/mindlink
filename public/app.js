@@ -4295,6 +4295,20 @@ async function loadVaultInfo() {
   } catch { /* ignore */ }
 }
 
+// 启动时检查库健康：有无法解析而被跳过的 .mind.json 时提示一次（只提示，不改动 / 不移动原文件）
+async function checkVaultHealth() {
+  if (IS_REF || IS_EMBED) return;
+  try {
+    const h = await api('/api/health');
+    const list = Array.isArray(h?.corrupt) ? h.corrupt : [];
+    const n = Number(h?.corruptCount) || list.length;
+    if (!n) return;
+    const names = list.map((c) => c && c.file).filter(Boolean);
+    const shown = names.slice(0, 2).join('、') + (n > 2 ? ` 等 ${n} 个` : '');
+    toast(`⚠ 有 ${n} 个脑图文件无法解析，已跳过（原文件未改动）：${shown}${names.length ? '' : '（详见 /api/health）'}。请到库文件夹检查或从备份恢复`, 9000);
+  } catch { /* 健康检查失败不影响启动 */ }
+}
+
 async function applyBackupImportResult(data, fileName = '') {
   await loadMaps();
   const baseName = String(fileName || '').split(/[\\/]/).pop();
@@ -7443,6 +7457,7 @@ async function boot() {
   setupMapItemMenuUI();
   setupSidebarUI();
   loadVaultInfo();
+  checkVaultHealth();
   try {
     await loadMaps();
     const paramMapId = PAGE_PARAMS.get('mapId');

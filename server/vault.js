@@ -687,6 +687,7 @@ export class Vault {
     this.assetsDir = path.join(this.dir, 'assets');
     this.maps = new Map(); // id -> record（含 fileName；data 为按需读取的惰性属性，见 _attachData）
     this.folders = new Set(); // 分类文件夹路径（"学习/Unity" 形式，已展开所有上级）
+    this.corruptFiles = []; // 解析失败被跳过的 .mind.json（loadAll 时收集；供 /api/health 与启动提示，原文件不动）
     // 派生索引（链接计数 / 反向索引 / 搜索结果缓存），随每次 write 增量更新
     this._outIndex = new Map(); // mapId -> Map(targetMapId -> 链接条目数)
     this._inIndex = new Map(); // mapId -> Map(sourceMapId -> 链接条目数)
@@ -1189,6 +1190,7 @@ export class Vault {
   loadAll() {
     this.maps.clear();
     this.folders.clear();
+    this.corruptFiles = [];
     this._outIndex = new Map();
     this._inIndex = new Map();
     this._searchCache.clear();
@@ -1244,6 +1246,7 @@ export class Vault {
         cacheChanged = true;
       } catch (err) {
         console.warn(`[vault] 跳过损坏的文件 ${name}: ${err.message}`);
+        this.corruptFiles.push({ file: name, error: String(err?.message || err) });
         cacheChanged = true;
       }
     }
