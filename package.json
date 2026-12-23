@@ -1,6 +1,6 @@
 {
   "name": "mindlink",
-  "version": "0.2.3",
+  "version": "0.2.4",
   "description": "Neuron（MindLink）：Windows 桌面版本地优先脑图知识库，XMind 式布局 + 双向链接 + 跨文件全局搜索",
   "type": "module",
   "private": true,
@@ -11,7 +11,9 @@
     "desktop": "electron .",
     "dist:win": "electron-builder --win portable --x64",
     "test:e2e": "node tools/e2e-full.mjs",
-    "test:all": "npm test && node tools/e2e-full.mjs"
+    "test:e2e:desktop": "node tools/e2e-desktop.mjs",
+    "test:all": "npm test && node tools/e2e-full.mjs",
+    "bench": "node tools/bench.mjs"
   },
   "keywords": [
     "mindmap",

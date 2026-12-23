@@ -8,3 +8,6 @@ kb/
 
 # Electron 桌面打包产物
 dist/
+
+# 运行时性能索引（自动生成，会随文件变化，不提交）
+vault/.neuron-*.json*

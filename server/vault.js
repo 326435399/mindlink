@@ -9,6 +9,19 @@ import { unzipSync, zipSync, strToU8, strFromU8 } from 'fflate';
 export const MAP_EXT = '.mind.json';
 export const FOLDERS_FILE = 'folders.json';
 const BACKUP_MANIFEST = 'mindlink-backup.json';
+// 元信息索引缓存（不参与导出/备份）：启动时按文件 mtime+size 校验，未变动的文件只读索引、不解析整份脑图
+const INDEX_FILE = '.neuron-index.json';
+const INDEX_VERSION = 1;
+// 全文检索索引（不参与导出/备份）：按文件存 [节点id, topic, note, tags]，首次搜索时按需读取，
+// 之后搜索不再加载任何脑图正文；保存 / 删除时只让对应文件条目失效并按需重建
+const SEARCH_INDEX_FILE = '.neuron-search.json';
+const SEARCH_INDEX_VERSION = 2;
+const SEARCH_CACHE_MAX = 24;
+const SEARCH_HIT_LIMIT = 100;
+
+function nodeSearchTags(n) {
+  return Array.isArray(n.tags) ? n.tags.map((t) => (typeof t === 'string' ? t : t?.text || '')).filter(Boolean).join(' ') : '';
+}
 
 /** 归一化分类文件夹路径：统一用 / 分隔、去空段、去掉控制字符，禁止相对跳转；根目录返回 '' */
 export function normalizeFolderPath(input) {
@@ -637,8 +650,22 @@ export class Vault {
     this.dir = path.resolve(dir);
     fs.mkdirSync(this.dir, { recursive: true });
     this.assetsDir = path.join(this.dir, 'assets');
-    this.maps = new Map(); // id -> record (含内存字段 fileName)
+    this.maps = new Map(); // id -> record（含 fileName；data 为按需读取的惰性属性，见 _attachData）
     this.folders = new Set(); // 分类文件夹路径（"学习/Unity" 形式，已展开所有上级）
+    // 派生索引（链接计数 / 反向索引 / 搜索结果缓存），随每次 write 增量更新
+    this._outIndex = new Map(); // mapId -> Map(targetMapId -> 链接条目数)
+    this._inIndex = new Map(); // mapId -> Map(sourceMapId -> 链接条目数)
+    this._linkVersion = 0;
+    this._pairCache = null;
+    this._searchCache = new Map();
+    this._indexFile = path.join(this.dir, INDEX_FILE);
+    this._cachedIndex = null;
+    this._indexSaveTimer = null;
+    this._indexDirty = false;
+    // 全文检索索引：懒加载 + 每文件条目（sig 与元信息索引一致时直接复用）
+    this._searchFile = path.join(this.dir, SEARCH_INDEX_FILE);
+    this._searchIdx = null; // { version, files: { fileName: { sig, nodes: [[id, topic, hay, note]] } } }
+    this._searchIdxSaveTimer = null;
     this.loadAll();
   }
 
@@ -845,9 +872,276 @@ export class Vault {
     return { url: saved.url, width: saved.width || 240, height: saved.height || 160 };
   }
 
+  /** 给记录挂上惰性 data 属性：首次访问 rec.data 时才读文件 + JSON.parse；data 是显式字段，不污染索引 */
+  _attachData(rec, data) {
+    if (data !== undefined) {
+      rec._data = data;
+      rec._loaded = true;
+      rec._nodeCountValid = false;
+    } else {
+      rec._loaded = false;
+      rec._nodeCountValid = false;
+    }
+    Object.defineProperty(rec, 'data', {
+      enumerable: true,
+      configurable: true,
+      get: () => {
+        if (!rec._loaded) this._loadRecordData(rec);
+        return rec._data;
+      },
+      set: (v) => {
+        rec._data = v;
+        rec._loaded = true;
+        rec._nodeCountValid = false;
+      },
+    });
+  }
+
+  _loadRecordData(rec) {
+    const full = path.join(this.dir, rec.fileName);
+    let parsed;
+    try {
+      parsed = JSON.parse(fs.readFileSync(full, 'utf8'));
+    } catch (err) {
+      throw new Error(`读取脑图文件失败：${rec.fileName}（${err.message}）`);
+    }
+    if (!parsed || !parsed.data || !parsed.data.nodeData) throw new Error(`脑图文件内容损坏：${rec.fileName}`);
+    rec._data = parsed.data;
+    rec._loaded = true;
+    rec._nodeCountValid = false;
+  }
+
+  _normalizeLoadedRecord(parsed, name) {
+    if (!parsed?.id || !parsed?.data?.nodeData) throw new Error('缺少 id 或 data.nodeData');
+    const rec = {
+      id: parsed.id,
+      title: String(parsed.title || '未命名'),
+      folder: normalizeFolderPath(parsed.folder || ''),
+      createdAt: parsed.createdAt || new Date().toISOString(),
+      updatedAt: parsed.updatedAt || parsed.createdAt || new Date().toISOString(),
+      links: parsed.links && typeof parsed.links === 'object' ? parsed.links : {},
+      fileName: name,
+    };
+    this._attachData(rec, parsed.data);
+    return rec;
+  }
+
+  /** 从磁盘索引缓存恢复记录：只有元信息 + links + nodeCount 在内存，data 等真正用到时再读文件 */
+  _hydrateCachedRecord(c, name) {
+    const rec = {
+      id: c.id,
+      title: c.title || '未命名',
+      folder: normalizeFolderPath(c.folder || ''),
+      createdAt: c.createdAt || new Date().toISOString(),
+      updatedAt: c.updatedAt || new Date().toISOString(),
+      links: c.links && typeof c.links === 'object' ? c.links : {},
+      fileName: name,
+      _nodeCount: Number(c.nodeCount) || 0,
+      _nodeCountValid: true,
+    };
+    this._attachData(rec); // 不传 data：惰性
+    rec._nodeCount = Number(c.nodeCount) || 0;
+    rec._nodeCountValid = true;
+    return rec;
+  }
+
+  _storableRecord(rec) {
+    return {
+      id: rec.id,
+      title: rec.title,
+      folder: rec.folder || '',
+      createdAt: rec.createdAt,
+      updatedAt: rec.updatedAt,
+      links: rec.links || {},
+      nodeCount: this._nodeCount(rec),
+    };
+  }
+
+  _nodeCount(rec) {
+    if (!rec) return 0;
+    if (!rec._nodeCountValid) {
+      rec._nodeCount = countNodes(rec.data?.nodeData);
+      rec._nodeCountValid = true;
+    }
+    return rec._nodeCount;
+  }
+
+  _indexSig(stat) {
+    return `${Math.round(stat.mtimeMs)}:${stat.size}`;
+  }
+
+  _scheduleIndexSave(delay = 700) {
+    this._indexDirty = true;
+    if (delay <= 0) { this._flushIndex(); return; }
+    if (this._indexSaveTimer) return;
+    this._indexSaveTimer = setTimeout(() => {
+      this._indexSaveTimer = null;
+      this._flushIndex();
+    }, delay);
+    if (this._indexSaveTimer.unref) this._indexSaveTimer.unref();
+  }
+
+  _flushIndex() {
+    if (!this._cachedIndex) return;
+    this._indexDirty = false;
+    const tmp = `${this._indexFile}.tmp-${process.pid}-${Date.now()}`;
+    try {
+      fs.writeFileSync(tmp, JSON.stringify(this._cachedIndex), 'utf8');
+      fs.renameSync(tmp, this._indexFile);
+    } catch (err) {
+      try { fs.unlinkSync(tmp); } catch { /* ignore */ }
+    }
+  }
+
+  /** 测试 / 退出前强制落盘索引（正常运行时 700ms 防抖自动写，索引丢失只影响下次启动速度） */
+  flushIndex() {
+    if (this._indexSaveTimer) { clearTimeout(this._indexSaveTimer); this._indexSaveTimer = null; }
+    this._flushIndex();
+    if (this._searchIdxSaveTimer) { clearTimeout(this._searchIdxSaveTimer); this._searchIdxSaveTimer = null; }
+    this._flushSearchIndex();
+  }
+
+  // ---- 全文检索索引：懒加载、按文件增量重建 ----
+  _scheduleSearchIndexSave(delay = 700) {
+    if (delay <= 0) { this._flushSearchIndex(); return; }
+    if (this._searchIdxSaveTimer) return;
+    this._searchIdxSaveTimer = setTimeout(() => {
+      this._searchIdxSaveTimer = null;
+      this._flushSearchIndex();
+    }, delay);
+    if (this._searchIdxSaveTimer.unref) this._searchIdxSaveTimer.unref();
+  }
+
+  _flushSearchIndex() {
+    if (!this._searchIdx) return;
+    const tmp = `${this._searchFile}.tmp-${process.pid}-${Date.now()}`;
+    try {
+      fs.writeFileSync(tmp, JSON.stringify(this._searchIdx), 'utf8');
+      fs.renameSync(tmp, this._searchFile);
+    } catch (err) {
+      try { fs.unlinkSync(tmp); } catch { /* ignore */ }
+    }
+  }
+
+  _buildSearchEntry(rec) {
+    const nodes = [];
+    walkNodes(rec.data?.nodeData, (n) => {
+      const topic = String(n.topic ?? '');
+      const note = String(n.note ?? '');
+      // 行格式 [id, 原始标题, 小写检索文本（标题+备注+标签）, 原始备注（仅命中后取摘要）]
+      nodes.push([n.id ?? null, topic, `${topic}\n${note}\n${nodeSearchTags(n)}`.toLowerCase(), note]);
+    });
+    return { nodes };
+  }
+
+  /** 文件当前签名：优先用元信息索引（写入时已更新），退化为现取 stat */
+  _fileSig(fileName) {
+    const sig = this._cachedIndex?.files?.[fileName]?.sig;
+    if (sig) return sig;
+    try {
+      return this._indexSig(fs.statSync(path.join(this.dir, fileName)));
+    } catch {
+      return '';
+    }
+  }
+
+  /** 首次搜索前调用：读取磁盘检索索引，只重建缺失 / 已改动的文件条目（不加载未改动文件的正文） */
+  _ensureSearchIndex() {
+    if (!this._searchIdx) {
+      let loaded = null;
+      try { loaded = JSON.parse(fs.readFileSync(this._searchFile, 'utf8')); } catch { loaded = null; }
+      const ok = loaded && loaded.version === SEARCH_INDEX_VERSION && loaded.files && typeof loaded.files === 'object';
+      this._searchIdx = ok ? loaded : { version: SEARCH_INDEX_VERSION, files: {} };
+      this._searchDirty = !ok;
+    }
+    const idx = this._searchIdx;
+    let changed = false;
+    if (this._searchDirty) { this._searchDirty = false; changed = true; }
+    const alive = new Set();
+    for (const m of this.maps.values()) {
+      alive.add(m.fileName);
+      const entry = idx.files[m.fileName];
+      if (entry && entry.sig === this._fileSig(m.fileName) && Array.isArray(entry.nodes)) continue;
+      idx.files[m.fileName] = { sig: this._fileSig(m.fileName), ...this._buildSearchEntry(m) };
+      changed = true;
+    }
+    for (const name of Object.keys(idx.files)) {
+      if (!alive.has(name)) {
+        delete idx.files[name];
+        changed = true;
+      }
+    }
+    if (changed) this._scheduleSearchIndexSave(0);
+  }
+
+  /** 某张脑图内容变了：只删掉它的检索条目，下次搜索按需重建 */
+  _invalidateSearchEntry(fileName) {
+    if (this._searchIdx && fileName in this._searchIdx.files) {
+      delete this._searchIdx.files[fileName];
+      this._scheduleSearchIndexSave();
+    }
+  }
+
+  _rebuildLinkIndex() {
+    this._outIndex = new Map();
+    this._inIndex = new Map();
+    for (const rec of this.maps.values()) this._addOutToIndex(rec.id, rec.links);
+    this._linkVersion++;
+    this._pairCache = null;
+  }
+
+  _addOutToIndex(mapId, links) {
+    const out = new Map();
+    for (const arr of Object.values(links || {})) {
+      if (!Array.isArray(arr)) continue;
+      for (const l of arr) {
+        if (typeof l?.to !== 'string') continue;
+        const sep = l.to.indexOf(':');
+        if (sep <= 0) continue;
+        const tid = l.to.slice(0, sep);
+        if (!tid || tid === mapId) continue;
+        out.set(tid, (out.get(tid) || 0) + 1);
+      }
+    }
+    if (!out.size) return;
+    this._outIndex.set(mapId, out);
+    for (const [tid, cnt] of out) {
+      let inMap = this._inIndex.get(tid);
+      if (!inMap) { inMap = new Map(); this._inIndex.set(tid, inMap); }
+      inMap.set(mapId, cnt);
+    }
+  }
+
+  _removeOutFromIndex(mapId) {
+    const old = this._outIndex.get(mapId);
+    if (!old) return;
+    for (const tid of old.keys()) {
+      const inMap = this._inIndex.get(tid);
+      if (!inMap) continue;
+      inMap.delete(mapId);
+      if (!inMap.size) this._inIndex.delete(tid);
+    }
+    this._outIndex.delete(mapId);
+  }
+
+  _reindexLinks(rec) {
+    this._removeOutFromIndex(rec.id);
+    this._addOutToIndex(rec.id, rec.links);
+    this._linkVersion++;
+    this._pairCache = null;
+  }
+
   loadAll() {
     this.maps.clear();
     this.folders.clear();
+    this._outIndex = new Map();
+    this._inIndex = new Map();
+    this._searchCache.clear();
+    this._searchIdx = null;
+    this._searchDirty = false;
+    if (this._searchIdxSaveTimer) { clearTimeout(this._searchIdxSaveTimer); this._searchIdxSaveTimer = null; }
+    this._pairCache = null;
+    this._linkVersion++;
     const foldersPath = path.join(this.dir, FOLDERS_FILE);
     if (fs.existsSync(foldersPath)) {
       try {
@@ -859,24 +1153,49 @@ export class Vault {
         console.warn(`[vault] 读取分类文件夹失败: ${err.message}`);
       }
     }
-    for (const name of fs.readdirSync(this.dir)) {
-      if (!name.endsWith(MAP_EXT)) continue;
-      const full = path.join(this.dir, name);
-      try {
-        const rec = JSON.parse(fs.readFileSync(full, 'utf8'));
-        if (!rec?.id || !rec?.data?.nodeData) continue;
-        rec.links = rec.links && typeof rec.links === 'object' ? rec.links : {};
-        rec.title = String(rec.title || '未命名');
-        rec.createdAt = rec.createdAt || new Date().toISOString();
-        rec.updatedAt = rec.updatedAt || rec.createdAt;
-        rec.folder = normalizeFolderPath(rec.folder || '');
-        rec.fileName = name;
-        this.maps.set(rec.id, rec);
-        if (rec.folder) this.addFolderPrefixes(rec.folder);
-      } catch (err) {
-        console.warn(`[vault] 跳过损坏的文件 ${name}: ${err.message}`);
+    let cached = null;
+    try {
+      cached = JSON.parse(fs.readFileSync(this._indexFile, 'utf8'));
+    } catch { cached = null; }
+    const cacheFiles = cached && cached.version === INDEX_VERSION && cached.files && typeof cached.files === 'object' ? cached.files : null;
+    const nextFiles = {};
+    let cacheChanged = !cacheFiles;
+    const names = fs.readdirSync(this.dir).filter((name) => name.endsWith(MAP_EXT)).sort();
+    if (cacheFiles) {
+      for (const oldName of Object.keys(cacheFiles)) {
+        if (!names.includes(oldName)) { cacheChanged = true; break; }
       }
     }
+    for (const name of names) {
+      const full = path.join(this.dir, name);
+      let stat;
+      try { stat = fs.statSync(full); } catch { continue; }
+      const sig = this._indexSig(stat);
+      const hit = cacheFiles && cacheFiles[name] && cacheFiles[name].sig === sig && cacheFiles[name].rec && cacheFiles[name].rec.id;
+      if (hit) {
+        const rec = this._hydrateCachedRecord(cacheFiles[name].rec, name);
+        this.maps.set(rec.id, rec);
+        if (rec.folder) this.addFolderPrefixes(rec.folder);
+        nextFiles[name] = cacheFiles[name];
+        continue;
+      }
+      try {
+        const parsed = JSON.parse(fs.readFileSync(full, 'utf8'));
+        const rec = this._normalizeLoadedRecord(parsed, name);
+        this.maps.set(rec.id, rec);
+        if (rec.folder) this.addFolderPrefixes(rec.folder);
+        nextFiles[name] = { sig, rec: this._storableRecord(rec) };
+        cacheChanged = true;
+      } catch (err) {
+        console.warn(`[vault] 跳过损坏的文件 ${name}: ${err.message}`);
+        cacheChanged = true;
+      }
+    }
+    this._cachedIndex = { version: INDEX_VERSION, files: nextFiles };
+    if (cacheChanged) this._scheduleIndexSave(0);
+    for (const rec of this.maps.values()) this._addOutToIndex(rec.id, rec.links);
+    this._linkVersion++;
+    this._pairCache = null;
   }
 
   addFolderPrefixes(folder) {
@@ -983,7 +1302,7 @@ export class Vault {
       fileName: rec.fileName,
       createdAt: rec.createdAt,
       updatedAt: rec.updatedAt,
-      nodeCount: countNodes(rec.data?.nodeData),
+      nodeCount: this._nodeCount(rec),
     };
   }
 
@@ -1015,8 +1334,20 @@ export class Vault {
   write(rec) {
     const full = path.join(this.dir, rec.fileName);
     const tmp = `${full}.tmp-${process.pid}-${Date.now()}`;
-    fs.writeFileSync(tmp, this.serialize(rec), 'utf8');
+    rec._nodeCountValid = false; // 内容可能变了：下次取节点数时重算
+    const text = this.serialize(rec); // 惰性记录在这里按需读文件
+    fs.writeFileSync(tmp, text, 'utf8');
     fs.renameSync(tmp, full);
+    this._reindexLinks(rec);
+    this._searchCache.clear();
+    this._invalidateSearchEntry(rec.fileName);
+    // 增量更新磁盘索引（只留元信息 + links + nodeCount，不存脑图正文）
+    try {
+      const stat = fs.statSync(full);
+      if (!this._cachedIndex) this._cachedIndex = { version: INDEX_VERSION, files: {} };
+      this._cachedIndex.files[rec.fileName] = { sig: this._indexSig(stat), rec: this._storableRecord(rec) };
+      this._scheduleIndexSave();
+    } catch { /* 索引只是加速缓存，失败不影响数据 */ }
   }
 
   uniqueFileName(title, id) {
@@ -1045,9 +1376,9 @@ export class Vault {
       fileName: this.uniqueFileName(cleanTitle, id),
       createdAt: now,
       updatedAt: now,
-      data: { nodeData: rootNode ?? { id: randomHex(8), topic: cleanTitle }, direction: 1 },
       links: {},
     };
+    this._attachData(rec, { nodeData: rootNode ?? { id: randomHex(8), topic: cleanTitle }, direction: 1 });
     this.maps.set(id, rec);
     this.write(rec);
     return rec;
@@ -1076,7 +1407,13 @@ export class Vault {
     if (!rec) return out;
     const ownIds = new Set();
     walkNodes(rec.data?.nodeData, (n) => ownIds.add(n.id));
-    for (const m of this.maps.values()) {
+    // 只看链接索引里真正指向本图的来源文件，不再每次打开都扫全库所有文件的 links
+    const srcIds = new Set([rec.id]);
+    const idx = this._inIndex.get(rec.id);
+    if (idx) for (const id of idx.keys()) srcIds.add(id);
+    for (const srcMapId of srcIds) {
+      const m = this.maps.get(srcMapId);
+      if (!m) continue;
       for (const [sourceId, arr] of Object.entries(m.links || {})) {
         if (!Array.isArray(arr)) continue;
         let sourceNode = null;
@@ -1183,11 +1520,11 @@ export class Vault {
       from: { mapId: from.id, nodeId: sNode },
       to: { mapId: to.id, nodeId: dNode },
       updatedAt: from.updatedAt,
-      nodeCount: countNodes(from.data?.nodeData),
+      nodeCount: this._nodeCount(from),
       changedMaps: [...changed].map((rec) => ({
         id: rec.id,
         updatedAt: rec.updatedAt,
-        nodeCount: countNodes(rec.data?.nodeData),
+        nodeCount: this._nodeCount(rec),
       })),
     };
   }
@@ -1264,7 +1601,7 @@ export class Vault {
       changedMaps: [...changed].map((rec) => ({
         id: rec.id,
         updatedAt: rec.updatedAt,
-        nodeCount: countNodes(rec.data?.nodeData),
+        nodeCount: this._nodeCount(rec),
       })),
     };
   }
@@ -1312,6 +1649,15 @@ export class Vault {
     if (!rec) return false;
     fs.rmSync(path.join(this.dir, rec.fileName), { force: true });
     this.maps.delete(id);
+    this._removeOutFromIndex(id);
+    this._linkVersion++;
+    this._pairCache = null;
+    this._searchCache.clear();
+    this._invalidateSearchEntry(rec.fileName);
+    if (this._cachedIndex) {
+      delete this._cachedIndex.files[rec.fileName];
+      this._scheduleIndexSave();
+    }
     // 清掉其他图里指向它的链接（含节点行内链接标记）
     for (const m of this.maps.values()) {
       const linksChanged = this.removeLinksByPrefix(m, `${id}:`);
@@ -1342,6 +1688,18 @@ export class Vault {
     walkNodes(data.nodeData, (n) => ownIds.add(n.id));
     const out = {};
     if (!rawLinks || typeof rawLinks !== 'object') return out;
+    // 目标图节点 id 集合在本图保存时按需建一次并复用（同一次保存里 1000 条链接不再对目标图做 1000 次整树 findNode）
+    const idSets = new Map([[mapId, ownIds]]);
+    const hasNode = (mid, nid) => {
+      let set = idSets.get(mid);
+      if (!set) {
+        const targetMap = this.maps.get(mid);
+        set = new Set();
+        if (targetMap) walkNodes(targetMap.data?.nodeData, (n) => set.add(n.id));
+        idSets.set(mid, set);
+      }
+      return set.has(nid);
+    };
     for (const [sourceId, arr] of Object.entries(rawLinks)) {
       if (!ownIds.has(sourceId) || !Array.isArray(arr)) continue;
       const kept = [];
@@ -1361,10 +1719,7 @@ export class Vault {
         if (!targetMapId || !targetNodeId) continue;
         if (targetMapId === mapId) {
           if (!ownIds.has(targetNodeId)) continue;
-        } else {
-          const targetMap = this.maps.get(targetMapId);
-          if (!targetMap || !findNode(targetMap.data?.nodeData, targetNodeId)) continue;
-        }
+        } else if (!this.maps.has(targetMapId) || !hasNode(targetMapId, targetNodeId)) continue;
         const item = { to: l.to };
         if (l.label) item.label = String(l.label);
         kept.push(item);
@@ -1401,20 +1756,34 @@ export class Vault {
 
   resolveLinks(rec) {
     const out = {};
+    // 目标地图建一次 id→节点 的 Map，避免每条链接都整树 findNode（大图 1000+ 链接时从 O(链接×节点) 降到 O(节点+链接)）
+    const lookups = new Map();
+    const lookup = (mapId) => {
+      let hit = lookups.get(mapId);
+      if (hit !== undefined) return hit;
+      const targetMap = this.maps.get(mapId);
+      if (!targetMap) { hit = null; } else {
+        const byId = new Map();
+        walkNodes(targetMap.data?.nodeData, (n) => { if (!byId.has(n.id)) byId.set(n.id, n); });
+        hit = { map: targetMap, byId };
+      }
+      lookups.set(mapId, hit);
+      return hit;
+    };
     for (const [sourceId, arr] of Object.entries(rec.links || {})) {
       out[sourceId] = arr.map((l) => {
         if (l.url) return { type: 'url', url: l.url, label: l.label || l.url, exists: true };
         const sep = l.to.indexOf(':');
         const targetMapId = l.to.slice(0, sep);
         const targetNodeId = l.to.slice(sep + 1);
-        const targetMap = this.maps.get(targetMapId);
-        const targetNode = targetMap ? findNode(targetMap.data?.nodeData, targetNodeId) : null;
+        const lk = lookup(targetMapId);
+        const targetNode = lk ? lk.byId.get(targetNodeId) || null : null;
         return {
           type: 'node',
           to: l.to,
           mapId: targetMapId,
           nodeId: targetNodeId,
-          mapTitle: targetMap?.title || '',
+          mapTitle: lk?.map?.title || '',
           label: l.label || (targetNode ? targetNode.topic || '（空主题）' : '（已失效）'),
           exists: Boolean(targetNode),
         };
@@ -1434,27 +1803,41 @@ export class Vault {
       title,
       topic: title,
       ...info,
-      nodeCount: countNodes(m.data?.nodeData),
+      nodeCount: this._nodeCount(m),
       updatedAt: m.updatedAt || '',
     };
   }
 
-  /** 跨文件链接：统计 source 文件 → target 文件的链接条目数（同文件内链接不算） */
+  /** 跨文件链接：source 文件 → target 文件的链接条目数（读内存链接索引，不扫任何脑图内容） */
   _graphOutCounts(m) {
     const out = new Map();
     if (!m) return out;
-    for (const arr of Object.values(m.links || {})) {
-      if (!Array.isArray(arr)) continue;
-      for (const l of arr) {
-        if (typeof l?.to !== 'string') continue;
-        const sep = l.to.indexOf(':');
-        if (sep <= 0) continue;
-        const tid = l.to.slice(0, sep);
-        if (tid === m.id || !this.maps.has(tid)) continue;
-        out.set(tid, (out.get(tid) || 0) + 1);
+    const idx = this._outIndex.get(m.id);
+    if (!idx) return out;
+    for (const [tid, cnt] of idx) if (this.maps.has(tid)) out.set(tid, cnt);
+    return out;
+  }
+
+  /** 全库文件对权重（按链接索引缓存；任意文件 links 变化后自动重建） */
+  _pairList() {
+    if (this._pairCache && this._pairCache.version === this._linkVersion) return this._pairCache.list;
+    const pairs = new Map();
+    for (const [srcId, out] of this._outIndex) {
+      if (!this.maps.has(srcId)) continue;
+      for (const [tid, cnt] of out) {
+        if (tid === srcId || !this.maps.has(tid)) continue;
+        const a = srcId < tid ? srcId : tid;
+        const b = srcId < tid ? tid : srcId;
+        const key = `${a}\u0000${b}`;
+        let p = pairs.get(key);
+        if (!p) { p = { source: a, target: b, weight: 0, ab: 0, ba: 0 }; pairs.set(key, p); }
+        if (srcId === a) p.ab += cnt; else p.ba += cnt;
+        p.weight += cnt;
       }
     }
-    return out;
+    const list = [...pairs.values()];
+    this._pairCache = { version: this._linkVersion, list };
+    return list;
   }
 
   /**
@@ -1464,22 +1847,9 @@ export class Vault {
   _graphDomains() {
     const records = [...this.maps.values()];
     const metas = records.map((m) => this._graphMapMeta(m));
-    const byId = new Map(records.map((m) => [m.id, m]));
-    const pairs = new Map();
+    const cleanLinks = this._pairList();
     let crossEntries = 0;
-    for (const m of records) {
-      const out = this._graphOutCounts(m);
-      for (const [tid, cnt] of out) {
-        crossEntries += cnt;
-        const a = m.id < tid ? m.id : tid;
-        const b = m.id < tid ? tid : m.id;
-        const key = `${a}\u0000${b}`;
-        let p = pairs.get(key);
-        if (!p) { p = { source: a, target: b, weight: 0, ab: 0, ba: 0 }; pairs.set(key, p); }
-        if (m.id === a) p.ab += cnt; else p.ba += cnt;
-        p.weight += cnt;
-      }
-    }
+    for (const p of cleanLinks) crossEntries += p.weight;
     const domains = new Map();
     for (const meta of metas) {
       let d = domains.get(meta.domain);
@@ -1492,7 +1862,6 @@ export class Vault {
     }
     const domList = [...domains.values()].sort((x, y) => (y.fileCount - x.fileCount) || x.key.localeCompare(y.key, 'zh'));
     domList.forEach((d, i) => { d.index = i; });
-    const cleanLinks = [...pairs.values()].filter((p) => byId.has(p.source) && byId.has(p.target));
     return {
       scope: 'domains',
       domains: domList,
@@ -1521,11 +1890,11 @@ export class Vault {
     if (!m) return null;
     const out = this._graphOutCounts(m);
     const inc = new Map();
-    for (const other of this.maps.values()) {
-      if (other.id === m.id) continue;
-      const o = this._graphOutCounts(other);
-      const cnt = o.get(m.id) || 0;
-      if (cnt) inc.set(other.id, cnt);
+    const inIdx = this._inIndex.get(m.id);
+    if (inIdx) {
+      for (const [otherId, cnt] of inIdx) {
+        if (otherId !== m.id && cnt > 0 && this.maps.has(otherId)) inc.set(otherId, cnt);
+      }
     }
     const center = this._graphMapMeta(m);
     center.outEntries = [...out.values()].reduce((s, n) => s + n, 0);
@@ -1784,7 +2153,7 @@ export class Vault {
     const records = [...this.maps.values()]
       .sort((a, b) => String(a.createdAt || '').localeCompare(String(b.createdAt || '')) || String(a.id).localeCompare(String(b.id)));
     for (const m of records) {
-      const meta = { id: m.id, title: m.title, folder: m.folder || '', nodeCount: countNodes(m.data?.nodeData), updatedAt: m.updatedAt };
+      const meta = { id: m.id, title: m.title, folder: m.folder || '', nodeCount: this._nodeCount(m), updatedAt: m.updatedAt };
       maps.push(meta);
       const item = {
         id: `map:${m.id}`,
@@ -1800,29 +2169,7 @@ export class Vault {
       nodes.push(item);
       byId.set(m.id, item);
     }
-    const pairs = new Map();
-    const addPair = (aId, bId) => {
-      if (!aId || !bId || aId === bId || !byId.has(aId) || !byId.has(bId)) return;
-      const a = aId < bId ? aId : bId;
-      const b = aId < bId ? bId : aId;
-      const key = `${a}\u0000${b}`;
-      let e = pairs.get(key);
-      if (!e) { e = { source: `map:${a}`, target: `map:${b}`, kind: 'link', weight: 0 }; pairs.set(key, e); }
-      e.weight++;
-    };
-    for (const m of records) {
-      for (const [sourceId, arr] of Object.entries(m.links || {})) {
-        if (!Array.isArray(arr) || !sourceId) continue;
-        for (const l of arr) {
-          if (typeof l?.to !== 'string') continue;
-          const sep = l.to.indexOf(':');
-          if (sep <= 0) continue;
-          const targetMapId = l.to.slice(0, sep);
-          if (targetMapId !== m.id) addPair(m.id, targetMapId);
-        }
-      }
-    }
-    const links = [...pairs.values()];
+    const links = this._pairList().map((p) => ({ source: `map:${p.source}`, target: `map:${p.target}`, kind: 'link', weight: p.weight }));
     for (const e of links) {
       const s = byId.get(e.source.slice(4));
       const t = byId.get(e.target.slice(4));
@@ -1836,7 +2183,7 @@ export class Vault {
       links,
       counts: {
         maps: nodes.length,
-        neurons: records.reduce((sum, m) => sum + (maps.find((x) => x.id === m.id)?.nodeCount || 0), 0),
+        neurons: maps.reduce((sum, m) => sum + (m.nodeCount || 0), 0),
         knowledgeLinks: links.reduce((sum, e) => sum + (e.weight || 0), 0),
         mapLinks: links.length,
         treeLinks: 0,
@@ -1886,7 +2233,7 @@ export class Vault {
       maps.push({
         id: m.id,
         title: m.title,
-        nodeCount: countNodes(m.data?.nodeData),
+        nodeCount: this._nodeCount(m),
         updatedAt: m.updatedAt,
       });
       const walk = (n, parentKey) => {
@@ -1968,9 +2315,14 @@ export class Vault {
   backlinks(mapId, nodeId) {
     const target = `${mapId}:${nodeId}`;
     const out = [];
-    for (const m of this.maps.values()) {
+    const srcIds = new Set([mapId]);
+    const idx = this._inIndex.get(mapId);
+    if (idx) for (const id of idx.keys()) srcIds.add(id);
+    for (const srcMapId of srcIds) {
+      const m = this.maps.get(srcMapId);
+      if (!m) continue;
       for (const [sourceId, arr] of Object.entries(m.links || {})) {
-        if (!arr.some((l) => l?.to === target)) continue;
+        if (!Array.isArray(arr) || !arr.some((l) => l?.to === target)) continue;
         const sourceNode = findNode(m.data?.nodeData, sourceId);
         if (!sourceNode) continue;
         out.push({
@@ -1985,7 +2337,6 @@ export class Vault {
   }
 
   _searchByTerms(terms, { loose = false } = {}) {
-    const results = [];
     // 宽松匹配（仅在精确搜索完全无结果时使用）：中文长词允许“按顺序包含每个字”，
     // 例：「插入骨骼」能找到「在两个骨骼中间增加一个插入的骨骼」（插入 … 骨骼，中间隔了“的”）。
     const cjkOrderedMatch = (haystack, term) => {
@@ -2000,32 +2351,101 @@ export class Vault {
       return true;
     };
     const termHit = (haystack, term) => haystack.includes(term) || (loose && cjkOrderedMatch(haystack, term));
+    // 只保留最好的前 SEARCH_HIT_LIMIT 条：不再把几万条命中全部建对象 / 全量排序；摘要也只给最终入选的 100 条算
+    const rank = (a, b) => {
+      if (a.field !== b.field) return a.field === 'topic' ? -1 : 1;
+      if (a.topic.length !== b.topic.length) return a.topic.length - b.topic.length;
+      return a.mapTitle.localeCompare(b.mapTitle, 'zh-CN');
+    };
+    const better = (a, b) => {
+      const c = rank(a, b);
+      return c !== 0 ? c < 0 : a.seq < b.seq;
+    };
+    const heap = []; // 堆顶 = 当前最差的一条
+    const siftUp = (i) => {
+      while (i > 0) {
+        const p = (i - 1) >> 1;
+        if (!better(heap[p], heap[i])) break;
+        [heap[p], heap[i]] = [heap[i], heap[p]];
+        i = p;
+      }
+    };
+    const siftDown = (i) => {
+      const n = heap.length;
+      for (;;) {
+        let w = i;
+        const l = i * 2 + 1;
+        const r = l + 1;
+        if (l < n && better(heap[w], heap[l])) w = l;
+        if (r < n && better(heap[w], heap[r])) w = r;
+        if (w === i) break;
+        [heap[i], heap[w]] = [heap[w], heap[i]];
+        i = w;
+      }
+    };
+    let seq = 0;
+    const offer = (hit) => {
+      if (heap.length < SEARCH_HIT_LIMIT) {
+        heap.push(hit);
+        siftUp(heap.length - 1);
+      } else if (better(hit, heap[0])) {
+        heap[0] = hit;
+        siftDown(0);
+      }
+    };
+    this._ensureSearchIndex();
     for (const m of this.maps.values()) {
       // 地图标题 / 文件夹也作为检索上下文：搜「Maya 吸附」时能命中 Maya 专题里的相关节点
       const mapContext = `${m.title || ''}\n${m.folder || ''}`.toLowerCase();
-      walkNodes(m.data?.nodeData, (n) => {
-        const tags = Array.isArray(n.tags) ? n.tags.map((t) => (typeof t === 'string' ? t : t?.text || '')) : [];
-        const haystack = [n.topic || '', n.note || '', tags.join(' '), mapContext].join('\n').toLowerCase();
-        if (!terms.every((t) => termHit(haystack, t))) return;
-        const topicLower = String(n.topic || '').toLowerCase();
-        const topicHit = terms.some((t) => topicLower.includes(t));
-        const snippet = n.note ? noteSnippet(n.note, terms) : '';
-        results.push({
+      const ctxHit = terms.map((t) => termHit(mapContext, t));
+      const allByCtx = ctxHit.every(Boolean);
+      const rows = this._searchIdx.files[m.fileName]?.nodes;
+      if (!Array.isArray(rows) || !rows.length) continue;
+      for (const row of rows) {
+        if (!allByCtx) {
+          let ok = true;
+          for (let i = 0; i < terms.length; i++) {
+            if (ctxHit[i]) continue;
+            if (!termHit(row[2], terms[i])) { ok = false; break; }
+          }
+          if (!ok) continue;
+        }
+        const topic = row[1] || '（空主题）';
+        const topicHit = terms.some((t) => row[1].toLowerCase().includes(t));
+        offer({
           mapId: m.id,
           mapTitle: m.title,
-          nodeId: n.id,
-          topic: n.topic || '（空主题）',
+          nodeId: row[0],
+          topic,
           field: topicHit ? 'topic' : 'note',
-          snippet,
+          note: row[3],
+          seq: seq++,
         });
-      });
+      }
     }
-    return results;
+    heap.sort((a, b) => (better(a, b) ? -1 : better(b, a) ? 1 : 0));
+    return heap.map((h) => ({
+      mapId: h.mapId,
+      mapTitle: h.mapTitle,
+      nodeId: h.nodeId,
+      topic: h.topic,
+      field: h.field,
+      snippet: h.note ? noteSnippet(h.note, terms) : '',
+    }));
   }
 
   search(query) {
     const raw = String(query ?? '').trim().toLowerCase();
     if (!raw) return [];
+    // 返回浅拷贝的新对象（不把缓存内部数组 / 命中对象直接交给调用方，避免外部修改污染缓存）
+    const copyHits = (list) => list.map((h) => ({ ...h }));
+    const cached = this._searchCache.get(raw);
+    if (cached) {
+      // LRU：命中后移到队尾
+      this._searchCache.delete(raw);
+      this._searchCache.set(raw, cached);
+      return copyHits(cached);
+    }
     const terms = [...new Set(raw.split(/\s+/).filter(Boolean))];
     let results = this._searchByTerms(terms);
     // 自然语言式查询兜底：「Maya的全部吸附的方式」→ 去虚词后按「maya / 吸附」再搜一次
@@ -2041,12 +2461,12 @@ export class Vault {
       }
     }
     if (!results.length) results = this._searchByTerms(terms, { loose: true });
-    results.sort((a, b) => {
-      if (a.field !== b.field) return a.field === 'topic' ? -1 : 1;
-      if (a.topic.length !== b.topic.length) return a.topic.length - b.topic.length;
-      return a.mapTitle.localeCompare(b.mapTitle, 'zh-CN');
-    });
-    return results.slice(0, 100);
+    const out = results; // _searchByTerms 已按同一排序规则返回前 SEARCH_HIT_LIMIT 条
+    this._searchCache.set(raw, out);
+    if (this._searchCache.size > SEARCH_CACHE_MAX) {
+      this._searchCache.delete(this._searchCache.keys().next().value);
+    }
+    return copyHits(out);
   }
 
   importXmindBuffer(buffer, opts = {}) {
@@ -2173,9 +2593,9 @@ export class Vault {
         fileName: existing ? existing.fileName : this.uniqueFileName(title, raw.id),
         createdAt: raw.createdAt || now,
         updatedAt: raw.updatedAt || now,
-        data,
         links: raw.links && typeof raw.links === 'object' ? raw.links : {},
       };
+      this._attachData(rec, data);
       this.maps.set(rec.id, rec);
       restored.push(rec);
     }

@@ -3,6 +3,7 @@ import http from 'node:http';
 import fs from 'node:fs';
 import path from 'node:path';
 import { spawn } from 'node:child_process';
+import zlib from 'node:zlib';
 import { fileURLToPath } from 'node:url';
 import { Vault } from './vault.js';
 import { readXmindClipboard } from './xmind-clipboard.js';
@@ -104,10 +105,26 @@ function openWithDefaultApp(filePath, env = process.env) {
 
 function sendJson(res, status, data) {
   const body = JSON.stringify(data);
-  res.writeHead(status, {
-    'Content-Type': 'application/json; charset=utf-8',
-    'Cache-Control': 'no-store',
-  });
+  const headers = { 'Content-Type': 'application/json; charset=utf-8', 'Cache-Control': 'no-store' };
+  // 大 JSON（领域总览 400KB+、地图列表、搜索等）按需 gzip：本机回环省的不多，但局域网 / 远程访问与浏览器解析都更轻
+  let ae = '';
+  try { ae = String(res.req?.headers?.['accept-encoding'] || ''); } catch { ae = ''; }
+  const rawBytes = Buffer.byteLength(body, 'utf8');
+  if (rawBytes > 32768 && ae.includes('gzip')) {
+    try {
+      const gz = zlib.gzipSync(body, { level: 4 });
+      // 只有确实压小了才用压缩版本（中文 JSON：按 UTF-8 字节算阈值，不能按字符串长度）
+      if (gz.length < rawBytes) {
+        headers['Content-Encoding'] = 'gzip';
+        headers['Content-Length'] = gz.length;
+        headers.Vary = 'Accept-Encoding';
+        res.writeHead(status, headers);
+        return res.end(gz);
+      }
+    } catch { /* 回退为不压缩 */ }
+  }
+  headers['Content-Length'] = rawBytes;
+  res.writeHead(status, headers);
   res.end(body);
 }
 
@@ -195,6 +212,14 @@ function serveFile(res, filePath, options = {}) {
   if (!stat.isFile()) return sendText(res, 404, 'Not Found');
   const type = options.mime || MIME[path.extname(filePath).toLowerCase()] || 'application/octet-stream';
   const cacheControl = options.cacheControl || 'no-cache';
+  // 协商缓存：静态 JS / CSS / HTML 与图片带 ETag，刷新时未改动直接 304（省掉重复下载与解析）
+  const etag = `W/"${stat.size.toString(16)}-${Math.round(stat.mtimeMs).toString(16)}"`;
+  const reqHeaders = res.req?.headers || {};
+  if (!options.range && reqHeaders['if-none-match'] && reqHeaders['if-none-match'] === etag) {
+    res.writeHead(304, { ETag: etag, 'Cache-Control': cacheControl });
+    res.end();
+    return;
+  }
   // 视频拖进度需要 Range（206）；无 Range 时退化为整文件 200
   if (options.range) {
     const m = /^bytes=(\d*)-(\d*)$/.exec(String(options.range).trim());
@@ -208,6 +233,7 @@ function serveFile(res, filePath, options = {}) {
           'Content-Range': `bytes ${start}-${end}/${stat.size}`,
           'Accept-Ranges': 'bytes',
           'Cache-Control': cacheControl,
+          ETag: etag,
         });
         fs.createReadStream(filePath, { start, end }).pipe(res);
         return;
@@ -222,6 +248,7 @@ function serveFile(res, filePath, options = {}) {
     'Content-Length': stat.size,
     'Accept-Ranges': 'bytes',
     'Cache-Control': cacheControl,
+    ETag: etag,
   });
   fs.createReadStream(filePath).pipe(res);
 }
