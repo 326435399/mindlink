@@ -19,7 +19,6 @@ import {
   materialIcon,
   materialDocSpec,
   materialInteractionHint,
-  materialDragPayload,
   materialPanelKey,
   resolveMaterialAction,
   normalizeMaterialItem,
@@ -128,6 +127,9 @@ const els = {
   amExternal: $('amExternal'),
   amLocate: $('amLocate'),
   amCopyPath: $('amCopyPath'),
+  mapItemMenu: $('mapItemMenu'),
+  miOpen: $('miOpen'),
+  miExportOffline: $('miExportOffline'),
   btnDock: $('btnDock'),
   dockRoot: $('dockRoot'),
   dockLayout: $('dockLayout'),
@@ -175,6 +177,7 @@ const state = {
   imgMenuCtx: null,
   mediaRowMenuCtx: null,
   assetMenuCtx: null,
+  mapItemMenuCtx: null,
   lightboxSrc: '',
   mediaModalItem: null,
   floatItem: null, // 正在悬浮播放的媒体项
@@ -262,7 +265,8 @@ async function openExternally(url, title = '') {
 }
 
 // ---------------- 资料统一交互入口（规则全部来自 /static/materials.js 注册表） ----------------
-// 默认单击 = 本地打开（系统默认程序 / 浏览器）；Shift+单击 = 资料窗口；显式按钮 / 菜单 = 资料窗口；拖进资料窗口见 drop 处理
+// 单击 = 内嵌方式（视频节点内嵌播放；图片 / 文档 / 视频链接 → 资料窗口）；Shift+单击 = 资料窗口；
+// 「用系统默认程序打开 / 用浏览器打开」只在右键菜单里；「拖到资料窗口」已取消（drop = none）
 function openMaterialLocally(item) {
   const norm = normalizeMaterialItem(item);
   if (!norm?.url) return false;
@@ -278,12 +282,15 @@ function openMaterialInDoc(item) {
   return null;
 }
 
-/** 触发一次资料打开（e.shiftKey =「修饰单击」；默认按注册表策略决定本地打开或资料窗口） */
+/** 触发一次资料打开（e.shiftKey =「修饰单击」；单击视频返回 'inline' 交给节点内原生播放器） */
 function activateMaterial(item, e) {
   const norm = normalizeMaterialItem(item);
   if (!norm) return null;
   const trigger = e?.shiftKey ? 'modified' : 'click';
-  if (resolveMaterialAction(norm, trigger) === MATERIAL_ACTIONS.LOCAL) {
+  const action = resolveMaterialAction(norm, trigger);
+  if (action === MATERIAL_ACTIONS.INLINE) return MATERIAL_ACTIONS.INLINE;
+  if (action === MATERIAL_ACTIONS.NONE) return null;
+  if (action === MATERIAL_ACTIONS.LOCAL) {
     openMaterialLocally(norm);
     return null;
   }
@@ -293,20 +300,6 @@ function activateMaterial(item, e) {
 // 兼容旧调用名（内部都走注册表策略）
 function openMediaByClick(item, e) {
   return activateMaterial(item, e);
-}
-
-/** 给任意资料元素挂上「拖到资料窗口」能力（统一载荷由注册表生成） */
-function bindMaterialDrag(el, item, title) {
-  if (!el) return;
-  el.draggable = true;
-  el.addEventListener('dragstart', (e) => {
-    if (state.editMode && materialDef(item).docKind === 'video') { e.preventDefault(); return; }
-    const payload = materialDragPayload(item, title ? { title } : {});
-    if (!payload) { e.preventDefault(); return; }
-    setResourceDrag(e, payload);
-    el.classList.add('material-dragging');
-  });
-  el.addEventListener('dragend', () => el.classList.remove('material-dragging'));
 }
 
 // ---------------- 复制文本 / 资源文件路径 / 打开文件所在位置 ----------------
@@ -581,10 +574,14 @@ function buildMapItem(meta, depth = 0) {
   item.addEventListener('dragstart', (e) => {
     e.dataTransfer.setData('text/mindlink-map', meta.id);
     e.dataTransfer.effectAllowed = 'copyMove';
-    setResourceDrag(e, { r: 'map', mapId: meta.id, title: meta.title || '脑图' });
     item.classList.add('dragging');
   });
   item.addEventListener('dragend', () => item.classList.remove('dragging'));
+  item.addEventListener('contextmenu', (e) => {
+    e.preventDefault();
+    e.stopPropagation();
+    openMapItemMenu(meta, e.clientX, e.clientY);
+  });
   item.addEventListener('click', (e) => {
     // 统一约定：Shift+单击 = 新窗口打开（这里是参考窗）；单击 = 在当前窗口打开
     if (e.shiftKey) openRefWindow({ mapId: meta.id });
@@ -1132,6 +1129,32 @@ function decorateNodeContextMenu(nodeId) {
   };
   addMarkItem();
   addBookmarkMenuItems(list, nodeId);
+  {
+    const sep = document.createElement('li');
+    sep.className = 'ml-ctx-sep';
+    sep.dataset.mlCtx = '1';
+    list.appendChild(sep);
+    const li = document.createElement('li');
+    li.id = 'ml-ctx-offline';
+    li.dataset.mlCtx = '1';
+    li.title = '把这个节点及其子节点导出为一个自包含离线 HTML 文件（含备注 / 图片 / 文档 / 小视频），发到手机用浏览器直接离线查看';
+    const s1 = document.createElement('span');
+    s1.className = 'ml-ctx-label';
+    s1.textContent = '📦 导出离线知识点（HTML）';
+    const s2 = document.createElement('span');
+    s2.className = 'key';
+    s2.textContent = '⤓';
+    li.appendChild(s1);
+    li.appendChild(s2);
+    li.addEventListener('click', (e) => {
+      e.preventDefault();
+      e.stopPropagation();
+      closeMindMenu();
+      const node = findNodeElement(nodeId)?.nodeObj;
+      exportOfflineHtml({ mapId: state.currentMapId, nodeId, title: String(node?.topic || '知识点').slice(0, 60) });
+    });
+    list.appendChild(li);
+  }
   if (links.length) {
     const sep = document.createElement('li');
     sep.className = 'ml-ctx-sep';
@@ -1702,18 +1725,16 @@ function renderImageSection(node) {
     const preview = document.createElement('img');
     preview.src = img.url;
     preview.alt = '节点图片';
-    preview.draggable = true;
-    preview.addEventListener('dragstart', (e) => {
-      const payload = materialDragPayload({ kind: 'image', url: img.url, name: node.topic || '图片' }, { title: node.topic || '图片' });
-      if (payload) setResourceDrag(e, payload);
-    });
-    preview.title = materialInteractionHint({ kind: 'image' }) + ' · 右键：更多';
+    preview.draggable = false;
+    preview.title = materialInteractionHint({ kind: 'image' }) + ' · 右键：用系统默认程序打开 / 更多';
     preview.addEventListener('click', (e) => {
       if (state.editMode) {
         const el = findNodeElement(node.id);
         if (el) selectTpc(el);
         toast('编辑模式：请在画布上拖图片右下角的蓝色手柄调整大小', 2400);
-      } else activateMaterial({ kind: 'image', url: img.url, name: node.topic || '图片' }, e);
+        return;
+      }
+      clickNodeImageForZoom({ src: img.url, rect: preview.getBoundingClientRect(), caption: node.topic || '', shiftKey: e.shiftKey });
     });
     preview.addEventListener('contextmenu', (e) => {
       e.preventDefault();
@@ -1723,7 +1744,7 @@ function renderImageSection(node) {
     els.nodeImageBox.appendChild(preview);
     const isGif = /\.gif(\?|$)/i.test(img.url);
     els.nodeImageBox.appendChild(
-      make('div', 'img-meta', `已嵌入 ${img.width}×${img.height}${isGif ? ' · GIF 动图' : ''} · 单击本地打开 · Shift+单击资料窗口`)
+      make('div', 'img-meta', `已嵌入 ${img.width}×${img.height}${isGif ? ' · GIF 动图' : ''} · 单击 / Shift+单击：资料窗口查看 · 右键：本地程序打开`)
     );
     els.btnRemoveImage.classList.remove('hidden');
   } else {
@@ -1773,10 +1794,10 @@ function renderMediaSection(node) {
       removeMediaFromNode(node.id, item);
     });
     row.appendChild(remove);
-    // 统一约定（见 materials.js）：单击 = 本地打开；Shift+单击 = 资料窗口；拖到资料窗口同样打开
-    row.title = materialInteractionHint(item) + ' · 右键：更多';
-    bindMaterialDrag(row, item);
-    row.addEventListener('click', (e) => activateMaterial(item, e));
+    // 右侧附件行：单击 / Shift+单击都在资料窗口内置查看 / 播放；右键菜单才有「用系统默认程序打开」
+    row.title = '单击 / Shift+单击：在资料窗口查看 / 播放 · 右键：用系统默认程序打开 / 移除';
+    row.draggable = false;
+    row.addEventListener('click', (e) => { e.preventDefault(); openMediaItem(item); });
     row.addEventListener('contextmenu', (e) => {
       e.preventDefault();
       e.stopPropagation();
@@ -1795,13 +1816,13 @@ function openMediaRowMenu(ctx, x, y) {
   const isUrl = ctx.item.kind === 'url';
   if (els.mrExternal) {
     els.mrExternal.textContent = isUrl
-      ? '🌐 用浏览器打开视频网页（默认单击）'
-      : '↗ 用系统默认程序打开（默认单击）';
+      ? '🌐 用浏览器打开视频网页'
+      : '↗ 用系统默认程序打开';
   }
   if (els.mrOpen) {
     els.mrOpen.textContent = isUrl
-      ? '👁 在资料窗口播放（Shift+单击）'
-      : '👁 在资料窗口查看 / 播放（Shift+单击）';
+      ? '👁 在资料窗口播放'
+      : '👁 在资料窗口查看 / 播放';
   }
   els.mrLocate?.classList.toggle('hidden', isUrl);
   els.mrEdit?.classList.toggle('hidden', ctx.item.kind !== 'video');
@@ -1829,9 +1850,9 @@ function openAssetMenu(ctx, x, y) {
   if (els.amOpen) {
     els.amOpen.textContent = item.kind === 'video'
       ? '👁 在资料窗口播放视频（Shift+单击）'
-      : isUrl ? '▶ 在资料窗口播放（Shift+单击）' : '👁 在资料窗口阅读文档（Shift+单击）';
+      : isUrl ? '▶ 在资料窗口播放' : '👁 在资料窗口阅读文档';
   }
-  if (els.amExternal) els.amExternal.textContent = isUrl ? '🌐 用浏览器打开视频网页（默认单击）' : '↗ 用系统默认程序打开（默认单击）';
+  if (els.amExternal) els.amExternal.textContent = isUrl ? '🌐 用浏览器打开视频网页' : '↗ 用系统默认程序打开';
   els.amLocate?.classList.toggle('hidden', isUrl);
   if (els.amCopyPath) els.amCopyPath.textContent = isUrl ? '📋 复制链接' : '📋 复制文件路径';
   const canEditVideo = item.kind === 'video' && !ctx.fromModal && !ctx.fromFloat;
@@ -1921,7 +1942,7 @@ async function attachVideoToNode(nodeId, file) {
     const item = { kind: 'video', url: saved.url, name: saved.name || file.name || 'video.mp4', size: saved.size || file.size || 0 };
     if (saved.converted) await addMediaAndSave(nodeId, item, `已把 ${String(saved.convertedFrom || ext || '').toUpperCase()} 转成 MP4 并嵌入，可直接播放`);
     else if (saved.needsPlayer) await addMediaAndSave(nodeId, item, '浏览器不能直接播放这个格式，已保存为视频附件（可下载用本地播放器打开）');
-    else await addMediaAndSave(nodeId, item, '已添加视频：单击本地播放器打开 · Shift+单击 / 拖到资料窗口播放');
+    else await addMediaAndSave(nodeId, item, '已添加视频：单击节点内播放 · Shift+单击 / ⤢ 在资料窗口播放 · 右键可用默认程序打开');
   } catch (err) {
     toast('视频添加失败：' + err.message);
   }
@@ -1946,8 +1967,8 @@ async function attachDocToNode(nodeId, file) {
       size: saved.size || file.size || 0,
     };
     const hint = ext === 'doc'
-      ? '已添加（旧版 .doc 默认用本地程序打开；Shift+单击在资料窗口查看）'
-      : '已添加文档：单击用本地程序打开 · Shift+单击在资料窗口阅读';
+      ? '已添加（旧版 .doc 在资料窗口查看 / 右键用默认程序打开）'
+      : '已添加文档：单击在资料窗口阅读 · 右键可用默认程序打开';
     await addMediaAndSave(nodeId, item, hint);
   } catch (err) {
     toast('文档添加失败：' + err.message);
@@ -2017,23 +2038,15 @@ function confirmAddExternalVideo() {
   }
   const url = els.urlInput.value.trim();
   closeUrlModal();
-  addMediaAndSave(nodeId, { kind: 'url', provider: parsed.provider, url, title: parsed.title }, '已添加视频链接：单击用浏览器打开 · Shift+单击在资料窗口播放');
+  addMediaAndSave(nodeId, { kind: 'url', provider: parsed.provider, url, title: parsed.title }, '已添加视频链接：单击在资料窗口播放 · 右键用浏览器打开');
 }
 
 // ---------------- 资料窗口（图片 / 视频 / 文档 / 外链 / 脑图 统一的内置查看面板） ----------------
-// 所有内置查看都进入「资料窗口」：可自由拖动 / 缩放 / 停靠分屏 / 变独立窗口；左键按住拖拽任意资料到资料窗口即可打开它
-const RES_MIME = 'application/x-neuron-resource';
+// 所有内置查看都进入「资料窗口」：可自由拖动 / 缩放 / 停靠分屏 / 变独立窗口（已取消拖拽资料到资料窗口打开）
 
 function truncateText(text, max = 24) {
   const t = String(text ?? '').replace(/\s+/g, ' ').trim();
   return t.length > max ? t.slice(0, max - 1) + '…' : t;
-}
-
-function setResourceDrag(e, res) {
-  try {
-    e.dataTransfer.setData(RES_MIME, JSON.stringify(res));
-    e.dataTransfer.effectAllowed = 'copyMove';
-  } catch { /* ignore */ }
 }
 
 function docSpecForItem(item, extra = {}) {
@@ -2074,8 +2087,9 @@ function findDockedDocSlot() {
   return null;
 }
 
-/** 打开资料窗口：同一份资料不重复开；有停靠的「资料窗口」时新资料直接进入它；targetPanelId = 拖到某个已有资料窗口上直接替换内容 */
+/** 打开资料窗口：同一份资料不重复开；有停靠的「资料窗口」时新资料直接进入它；targetPanelId = 打开到某个已有资料窗口（替换内容） */
 function openDocPanel(spec, opts = {}) {
+  closeInlineImgZoom();
   if (!dock || !spec) return null;
   const key = docPanelKey(spec);
   const title = docTitleText(spec.title);
@@ -2100,7 +2114,7 @@ function openDocPanel(spec, opts = {}) {
     return existing;
   }
   // 布局里有停靠的「资料窗口」槽位（例如「左脑图 · 右上资料窗口 · 右下网络图」模板，或菜单「资料窗口（待放入资料）」）：
-  // 资料窗口（含停靠槽位）接住 Shift+单击 / 拖入的资料（之后点别的资料会替换窗口里的内容）；去掉槽位后才恢复浮动
+  // 资料窗口（含停靠槽位）接住打开的资料（之后打开别的资料会替换窗口里的内容）；去掉槽位后才恢复浮动
   const slot = opts.float === false ? null : findDockedDocSlot();
   if (slot) {
     slot.params = { ...spec, slot: true, key };
@@ -2165,7 +2179,7 @@ function renderDocPanel(panel, body) {
   const root = make('div', 'docp docp-' + (p.docKind || 'slot'));
   body.appendChild(root);
 
-  // 停靠的「资料窗口」槽位（还没放入内容）：显示引导，接受把资料拖进来 / 单击资料自动在这里打开
+  // 停靠的「资料窗口」槽位（还没放入内容）：显示引导，之后打开资料会自动在这里显示
   if (!p.docKind) {
     root.classList.add('docp-slot');
     const bar = make('div', 'docp-bar');
@@ -2176,8 +2190,8 @@ function renderDocPanel(panel, body) {
     root.appendChild(bar);
     const stage = make('div', 'docp-stage docp-slot-stage');
     stage.appendChild(make('div', 'docp-slot-ico', '📄'));
-    stage.appendChild(make('div', 'docp-slot-h', '把资料拖到这里，或按住 Shift 单击脑图里的资料'));
-    stage.appendChild(make('div', 'docp-slot-p', '默认单击资料会用本地程序打开；按住 Shift 单击（或按住左键拖进来）就在这个资料窗口里打开。也可以从左侧「Neuron 库」、搜索结果、右侧「附件」拖进来（拖到窗口上会替换当前内容）。'));
+    stage.appendChild(make('div', 'docp-slot-h', '按住 Shift 单击脑图里的视频（图片 / 文档直接单击即可）'));
+    stage.appendChild(make('div', 'docp-slot-p', '资料默认用内嵌方式打开：视频在节点内播放，图片 / 文档 / 视频链接在资料窗口查看；按住 Shift 单击视频就会在这个资料窗口里播放。再打开别的资料会替换当前内容。'));
     const chips = make('div', 'docp-slot-chips');
     for (const [ic, tx] of [['🖼', '图片'], ['🎬', '视频'], ['📝', '文档'], ['🌐', '外链'], ['🧠', '脑图']]) chips.appendChild(make('span', 'docp-slot-chip', ic + ' ' + tx));
     stage.appendChild(chips);
@@ -2187,7 +2201,7 @@ function renderDocPanel(panel, body) {
 
   if (p.docKind === 'image') {
     docToolbar(root, panel, [
-      { label: '↗ 用系统默认程序打开', title: '用系统默认程序打开这张图片（等同默认单击）', onClick: () => openExternally(p.src, title) },
+      { label: '↗ 用系统默认程序打开', title: '用系统默认程序打开这张图片', onClick: () => openExternally(p.src, title) },
     ]);
     const stage = make('div', 'docp-stage docp-img-stage');
     const img = document.createElement('img');
@@ -2228,7 +2242,7 @@ function renderDocPanel(panel, body) {
     docToolbar(root, panel, [
       pipBtn,
       { label: '↗ 独立窗口', title: '在新的独立浏览器窗口打开播放器（可并排 / 拖到副屏，主窗口关掉也能继续播）', onClick: () => openPlayerWindow(item, video.currentTime || 0) },
-      { label: '↗ 用系统默认程序打开', title: '用系统默认程序打开原视频（等同默认单击）', onClick: () => openExternally(item.url, title) },
+      { label: '↗ 用系统默认程序打开', title: '用系统默认程序打开原视频（右键菜单也可）', onClick: () => openExternally(item.url, title) },
     ]);
     const wrap = make('div', 'docp-stage docp-video-stage');
     wrap.appendChild(video);
@@ -2255,7 +2269,7 @@ function renderDocPanel(panel, body) {
     bodyVideo.autoplay = true;
     bodyVideo.playsInline = true;
     const tools = [
-      { label: '🌐 用浏览器打开', title: '在浏览器打开这个视频网页（等同默认单击）', onClick: () => window.open(item.url, '_blank', 'noopener') },
+      { label: '🌐 用浏览器打开', title: '用浏览器打开这个视频网页', onClick: () => window.open(item.url, '_blank', 'noopener') },
       { label: '↗ 独立窗口', title: '在新的独立浏览器窗口打开播放器', onClick: () => openPlayerWindow(item, embed?.type === 'video' ? (bodyVideo.currentTime || 0) : 0) },
     ];
     docToolbar(root, panel, tools);
@@ -2333,7 +2347,7 @@ function renderDocPanel(panel, body) {
   docToolbar(root, panel, [
     {
       label: item.kind === 'url' ? '🌐 用浏览器打开' : '↗ 用系统默认程序打开',
-      title: '用系统默认程序打开原文件（等同默认单击）',
+      title: '用系统默认程序打开原文件（右键菜单也可）',
       onClick: () => { if (item.kind === 'url') window.open(item.url, '_blank', 'noopener'); else openExternally(item.url, title); },
     },
   ]);
@@ -2416,52 +2430,12 @@ function registerDocPanelKind() {
     create(panel, body) {
       panel._closed = false;
       renderDocPanel(panel, body);
-      const resSpec = (res) => {
-        if (!res || typeof res !== 'object') return null;
-        if (res.r === 'map' || res.r === 'node') {
-          return { docKind: 'map', mapId: res.mapId, nodeId: res.nodeId || null, title: res.title || res.topic || '脑图' };
-        }
-        if (res.r === 'asset') {
-          const item = res.item || {};
-          if (item.kind === 'image') return { docKind: 'image', title: res.title || item.name || '图片', src: item.url };
-          return docSpecForItem(item, { title: res.title || item.name || item.title });
-        }
-        return null;
-      };
-      const onDragOver = (e) => {
-        if (![...(e.dataTransfer?.types || [])].includes(RES_MIME)) return;
-        e.preventDefault();
-        e.stopPropagation();
-        try { e.dataTransfer.dropEffect = 'copy'; } catch { /* ignore */ }
-        panel.element.classList.add('doc-drop-hover');
-      };
-      const onDragLeave = (e) => {
-        if (e.target === panel.element || !panel.element.contains(e.relatedTarget)) panel.element.classList.remove('doc-drop-hover');
-      };
-      const onDrop = (e) => {
-        panel.element.classList.remove('doc-drop-hover');
-        let res = null;
-        try { res = JSON.parse(e.dataTransfer?.getData(RES_MIME) || 'null'); } catch { res = null; }
-        if (!res) return;
-        e.preventDefault();
-        e.stopPropagation();
-        const spec = resSpec(res);
-        if (!spec) return;
-        openDocPanel(spec, { targetPanelId: panel.id });
-        toast(`已在资料窗口打开「${truncateText(spec.title || '资料', 16)}」`);
-      };
-      panel.element.addEventListener('dragover', onDragOver);
-      panel.element.addEventListener('dragleave', onDragLeave);
-      panel.element.addEventListener('drop', onDrop);
       return {
         update() { renderDocPanel(panel, body); },
         onShow() { /* 重新挂载后保持内容 */ },
         destroy() {
           panel._closed = true;
           stopDocMedia(panel);
-          panel.element.removeEventListener('dragover', onDragOver);
-          panel.element.removeEventListener('dragleave', onDragLeave);
-          panel.element.removeEventListener('drop', onDrop);
         },
       };
     },
@@ -2540,6 +2514,89 @@ function closeLightbox() {
   const p = id ? dock?.getPanel(id) : null;
   if (p && p.kind === 'doc' && p.params?.docKind === 'image') dock.close(id);
   state.lightboxSrc = '';
+}
+
+// ---------------- 图片 / GIF：单击在脑图原位放大（不离开画布、不打断阅读）；Shift+单击才进资料窗口 ----------------
+let inlineImgZoomEl = null;
+let inlineImgZoomSrc = '';
+
+function closeInlineImgZoom() {
+  if (!inlineImgZoomEl || !inlineImgZoomEl.classList.contains('open')) return false;
+  inlineImgZoomEl.classList.remove('open');
+  inlineImgZoomSrc = '';
+  return true;
+}
+
+/** 以图片当前位置为中心放大展开；点击任意处 / 滚轮 / Esc 关闭。再次点击同一图片也关闭 */
+function toggleInlineImgZoom({ src, rect, caption = '' }) {
+  if (!src) return;
+  if (inlineImgZoomEl && inlineImgZoomEl.classList.contains('open') && inlineImgZoomSrc === src) {
+    closeInlineImgZoom();
+    return;
+  }
+  if (!inlineImgZoomEl) {
+    const layer = document.createElement('div');
+    layer.id = 'inlineImgZoom';
+    layer.className = 'inline-img-zoom';
+    layer.setAttribute('role', 'dialog');
+    layer.setAttribute('aria-label', '图片原位放大预览');
+    layer.innerHTML = '<div class="iiz-box"><img class="iiz-img" alt=""><div class="iiz-cap"></div></div>';
+    layer.addEventListener('click', (e) => { e.preventDefault(); e.stopPropagation(); closeInlineImgZoom(); });
+    layer.addEventListener('wheel', (e) => { e.preventDefault(); closeInlineImgZoom(); }, { passive: false });
+    layer.addEventListener('contextmenu', (e) => { e.preventDefault(); e.stopPropagation(); });
+    document.body.appendChild(layer);
+    inlineImgZoomEl = layer;
+  }
+  const layer = inlineImgZoomEl;
+  const img = layer.querySelector('.iiz-img');
+  const cap = layer.querySelector('.iiz-cap');
+  const box = layer.querySelector('.iiz-box');
+  inlineImgZoomSrc = src;
+  img.src = src;
+  img.alt = caption || '图片';
+  cap.textContent = (caption ? caption + ' · ' : '') + '单击任意处关闭';
+  const vw = window.innerWidth, vh = window.innerHeight, pad = 14;
+  const r = rect && rect.width > 8 && rect.height > 8 ? rect : { left: vw / 2 - 80, top: vh / 2 - 60, width: 160, height: 120 };
+  const place = () => {
+    const nw = img.naturalWidth || r.width || 320;
+    const nh = img.naturalHeight || r.height || 240;
+    const maxW = Math.max(120, vw - pad * 2);
+    const maxH = Math.max(100, vh - pad * 2 - 26);
+    const ratio = nw && nh ? nw / nh : (r.width / r.height || 1);
+    let w = Math.max(r.width * 1.12, Math.min(nw, maxW, 760));
+    if (w < 180) w = Math.min(maxW, 180);
+    let h = w / ratio;
+    if (h > maxH) { h = maxH; w = h * ratio; }
+    const cx = Math.min(vw - pad, Math.max(pad, r.left + r.width / 2));
+    const cy = Math.min(vh - pad, Math.max(pad, r.top + r.height / 2));
+    const left = Math.min(Math.max(pad, cx - w / 2), Math.max(pad, vw - pad - w));
+    const top = Math.min(Math.max(pad, cy - h / 2), Math.max(pad, vh - pad - h - 26));
+    box.style.left = Math.round(left) + 'px';
+    box.style.top = Math.round(top) + 'px';
+    box.style.width = Math.round(w) + 'px';
+    box.style.height = Math.round(h) + 'px';
+  };
+  // 从图片原本位置 / 尺寸平滑放大展开，保持「就在原处」的观感
+  box.style.transition = 'none';
+  box.style.left = Math.round(r.left) + 'px';
+  box.style.top = Math.round(r.top) + 'px';
+  box.style.width = Math.round(r.width) + 'px';
+  box.style.height = Math.round(r.height) + 'px';
+  box.style.opacity = '0.35';
+  layer.classList.add('open');
+  void box.offsetWidth;
+  box.style.transition = '';
+  box.style.opacity = '1';
+  img.onload = place;
+  place();
+}
+
+/** 统一处理图片点击：Shift+单击 → 资料窗口；普通单击 → 原位放大查看；编辑模式只选中等手柄缩放 */
+function clickNodeImageForZoom({ src, rect, caption, shiftKey, editMode }) {
+  if (editMode) return 'edit';
+  if (shiftKey) { openMaterialInDoc({ kind: 'image', url: src, name: caption || '图片' }); return 'doc'; }
+  toggleInlineImgZoom({ src, rect, caption });
+  return 'inline';
 }
 
 /** Esc：先关最上层的浮动资料窗口（返回 true 表示已处理） */
@@ -2942,7 +2999,7 @@ function renderNodeMedia(el, node) {
     if (def.docKind === 'video') {
       const wrap = make('div', 'ml-video-wrap');
       wrap.__mlItem = item;
-      wrap.title = materialInteractionHint(item) + ' · 右键：资料窗口播放 / 本地打开 / 编辑模式';
+      wrap.title = materialInteractionHint(item) + ' · 右键：资料窗口播放 / 默认程序打开 / 编辑模式';
       const customW = Number(item.width);
       const customH = Number(item.height);
       if (customW > 0) {
@@ -2952,16 +3009,12 @@ function renderNodeMedia(el, node) {
       if (customH > 0) {
         wrap.style.height = Math.round(customH) + 'px';
       }
-      // 画布只显示静帧预览卡（不启用原生控制条），这样单击不会被播放控件吞掉：
-      // 单击 = 本地播放器打开；Shift+单击 / ⤢ / 拖到资料窗口 = 资料窗口播放；编辑模式仍可拖手柄缩放
+      // 单击 = 节点内嵌播放（原生控制条）；Shift+单击 = 资料窗口播放（Shift 按住时 CSS 让 video 让出点击，落到 wrap 上）
       const video = document.createElement('video');
       video.src = item.url;
+      video.controls = true;
       video.preload = 'metadata';
       video.playsInline = true;
-      video.muted = true;
-      video.draggable = false;
-      video.tabIndex = -1;
-      video.setAttribute('aria-hidden', 'true');
       video.title = item.name || '视频';
       if (customH > 0) {
         video.style.height = '100%';
@@ -2972,42 +3025,31 @@ function renderNodeMedia(el, node) {
         wrap.classList.add('video-failed');
         if (!wrap.querySelector('.ml-video-fallback')) wrap.appendChild(makeVideoFallback(item));
       });
-      video.addEventListener('loadedmetadata', () => {
-        try {
-          if (Number.isFinite(video.duration) && video.duration > 0) video.currentTime = Math.min(0.15, video.duration / 2);
-        } catch { /* ignore */ }
-      });
+      wrap.addEventListener('click', (e) => {
+        if (!e.shiftKey || e.target.closest?.('.ml-expand')) return;
+        e.preventDefault();
+        e.stopPropagation();
+        try { video.pause(); } catch { /* ignore */ }
+        openMaterialInDoc(item);
+      }, true);
       wrap.appendChild(video);
-      const cap = make('div', 'ml-video-cap');
-      cap.appendChild(make('span', 'ml-video-play', '▶'));
-      cap.appendChild(make('span', 'ml-video-name', truncateText(item.name || '视频', 26)));
-      wrap.appendChild(cap);
       const expand = make('button', 'ml-expand', '⤢');
       expand.type = 'button';
-      expand.title = '在资料窗口里播放（显式按钮；Shift+单击视频同效）';
+      expand.title = '在资料窗口里播放（Shift+单击视频同效）';
       expand.addEventListener('click', (e) => {
         e.preventDefault();
         e.stopPropagation();
-        if (state.editMode) return;
+        try { video.pause(); } catch { /* ignore */ }
         openMaterialInDoc(item);
       });
       wrap.appendChild(expand);
-      bindMaterialDrag(wrap, item);
-      wrap.addEventListener('click', (e) => {
-        if (e.target.closest?.('.ml-expand')) return;
-        if (state.editMode) return;
-        e.preventDefault();
-        e.stopPropagation();
-        activateMaterial(item, e);
-      });
       box.appendChild(wrap);
     } else if (def.docKind === 'url') {
       const card = make('div', 'ml-link-card');
       card.__mlItem = item;
-      card.title = materialInteractionHint(item) + ' · 右键：更多：' + (item.title || item.url);
+      card.title = materialInteractionHint(item) + ' · 右键：用浏览器打开 / 更多：' + (item.title || item.url);
       card.appendChild(make('span', 'ml-ico', '▶'));
       card.appendChild(make('span', 'ml-name', item.title || mediaLabel(item)));
-      bindMaterialDrag(card, item);
       card.addEventListener('click', (e) => {
         e.preventDefault();
         e.stopPropagation();
@@ -3015,13 +3057,12 @@ function renderNodeMedia(el, node) {
       });
       box.appendChild(card);
     } else {
-      // 文档与其它（含以后扩展的）资料类型：统一附件卡片；拖拽 / 单击策略自动生效
+      // 文档与其它（含以后扩展的）资料类型：统一附件卡片；单击 / Shift+单击 → 资料窗口；右键才有默认程序打开
       const chip = make('div', 'ml-doc-chip');
       chip.__mlItem = item;
-      chip.title = materialInteractionHint(item) + ' · 右键：更多：' + (item.name || '');
+      chip.title = materialInteractionHint(item) + ' · 右键：默认程序打开 / 更多：' + (item.name || '');
       chip.appendChild(make('span', 'ml-ico', mediaIcon(item)));
       chip.appendChild(make('span', 'ml-name', item.name || mediaLabel(item)));
-      bindMaterialDrag(chip, item);
       chip.addEventListener('click', (e) => {
         e.preventDefault();
         e.stopPropagation();
@@ -3154,17 +3195,8 @@ function applyNodeEnhancements() {
       if (imgEl) {
         imgEl.title = state.editMode
           ? '编辑模式：拖右下角的蓝色手柄调整图片大小 · 右键：退出编辑模式 / 删除图片'
-          : materialInteractionHint({ kind: 'image' }) + ' · 右键：更多（进入编辑模式可拖动调整大小 / 删除图片）';
-        imgEl.draggable = true;
-        if (!imgEl.__mlDragBound) {
-          imgEl.__mlDragBound = true;
-          imgEl.addEventListener('dragstart', (e) => {
-            const tpcEl = imgEl.closest('.me-tpc');
-            const topic = tpcEl?.nodeObj?.topic || '图片';
-            const payload = materialDragPayload({ kind: 'image', url: imgEl.currentSrc || imgEl.src, name: topic }, { title: topic });
-            if (payload) setResourceDrag(e, payload);
-          });
-        }
+          : materialInteractionHint({ kind: 'image' }) + ' · 右键：用系统默认程序打开 / 更多（进入编辑模式可拖动调整大小 / 删除图片）';
+        imgEl.draggable = false;
       }
       // 图片 / 视频被放大后，允许节点本身跟着变宽（否则会被 320px 的节点最大宽度裁住）
       const baseMax = el.classList.contains('me-root') ? 360 : 320;
@@ -3920,11 +3952,8 @@ async function runGlobalSearch() {
           appendHighlighted(snippet, r.snippet, terms);
           item.appendChild(snippet);
         }
-        item.title = '点击在当前窗口打开 · Shift+点击在新窗口打开 · 也可按住拖到「资料窗口」里直接打开';
-        item.draggable = true;
-        item.addEventListener('dragstart', (e) => {
-          setResourceDrag(e, { r: 'node', mapId: r.mapId, nodeId: r.nodeId, topic: r.topic, title: r.mapTitle || '脑图节点' });
-        });
+        item.title = '点击在当前窗口打开 · Shift+点击在新窗口打开';
+        item.draggable = false;
         item.addEventListener('click', (e) => pickHit(r, e.shiftKey));
         els.searchResults.appendChild(item);
         searchEntries.push({ el: item, pick: (shiftKey) => pickHit(r, shiftKey) });
@@ -3988,6 +4017,112 @@ async function importXmindFile(file) {
   } catch (err) {
     toast('导入失败：' + err.message);
   }
+}
+
+// ---------------- 离线知识点导出（单个自包含 HTML，发到手机用浏览器直接离线查看） ----------------
+async function exportOfflineHtml({ mapId = state.currentMapId, nodeId = null, title = '' } = {}) {
+  if (!mapId) { toast('先打开一张脑图，再导出离线知识点'); return null; }
+  const nameBase = fileSafeBase(title || '知识点') + '-离线知识点.html';
+  const query = new URLSearchParams({ mapId });
+  if (nodeId) query.set('nodeId', nodeId);
+  try {
+    try { await flushSave(); } catch { /* flushSave 已提示 */ }
+    // 桌面版：原生「另存为」对话框（可直接选手机同步目录）
+    if (window.neuronDesktop?.pickSaveHtmlPath) {
+      const target = await window.neuronDesktop.pickSaveHtmlPath(nameBase);
+      if (!target) return null;
+      const res = await fetch('/api/export/offline/to', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ mapId, nodeId, path: target }),
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) throw new Error(data.error || ('导出失败 (HTTP ' + res.status + ')'));
+      toast(`已导出离线知识点「${data.name || target}」：${data.nodeCount || 0} 个节点${data.skippedAssets ? `（${data.skippedAssets} 个较大附件未内嵌）` : ''}，发到手机用浏览器打开即可离线查看`, 4600);
+      return data;
+    }
+    const res = await fetch('/api/export/offline?' + query.toString());
+    if (!res.ok) {
+      let msg = '';
+      try { msg = (await res.json())?.error || ''; } catch { /* ignore */ }
+      throw new Error(msg || ('导出失败 (HTTP ' + res.status + ')'));
+    }
+    const html = await res.text();
+    const skipped = Number(res.headers.get('X-Neuron-Export-Skipped') || 0);
+    const nodeCount = Number(res.headers.get('X-Neuron-Export-Nodes') || 0);
+    const blob = new Blob([html], { type: 'text/html;charset=utf-8' });
+    if (typeof window.showSaveFilePicker === 'function') {
+      let handle = null;
+      try {
+        handle = await window.showSaveFilePicker({
+          suggestedName: nameBase,
+          types: [{ description: '离线知识点网页 (HTML)', accept: { 'text/html': ['.html'] } }],
+        });
+      } catch (err) {
+        if (err?.name === 'AbortError') return null;
+        handle = null;
+      }
+      if (handle) {
+        try {
+          const writable = await handle.createWritable();
+          await writable.write(blob);
+          await writable.close();
+          toast(`已导出离线知识点「${handle.name}」：${nodeCount} 个节点${skipped ? `（${skipped} 个较大附件未内嵌）` : ''}，发到手机用浏览器打开即可离线查看`, 4600);
+          return { ok: true, name: handle.name, nodeCount, skippedAssets: skipped };
+        } catch (err) {
+          toast('保存离线文件失败：' + (err?.message || err));
+          return null;
+        }
+      }
+    }
+    const blobUrl = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = blobUrl;
+    a.download = nameBase;
+    a.style.display = 'none';
+    document.body.appendChild(a);
+    a.click();
+    setTimeout(() => { try { URL.revokeObjectURL(blobUrl); } catch { /* ignore */ } a.remove(); }, 2500);
+    toast(`已导出离线知识点「${nameBase}」：${nodeCount} 个节点${skipped ? `（${skipped} 个较大附件未内嵌）` : ''}，发到手机用浏览器打开即可离线查看`, 4600);
+    return { ok: true, name: nameBase, nodeCount, skippedAssets: skipped };
+  } catch (err) {
+    toast('离线导出失败：' + (err?.message || err));
+    return null;
+  }
+}
+
+function openMapItemMenu(meta, x, y) {
+  if (!els.mapItemMenu || !meta) return;
+  closeImgMenu();
+  closeMediaRowMenu();
+  closeAssetMenu();
+  state.mapItemMenuCtx = meta;
+  els.mapItemMenu.classList.remove('hidden');
+  const rect = els.mapItemMenu.getBoundingClientRect();
+  els.mapItemMenu.style.left = Math.max(8, Math.min(x, window.innerWidth - rect.width - 8)) + 'px';
+  els.mapItemMenu.style.top = Math.max(8, Math.min(y, window.innerHeight - rect.height - 8)) + 'px';
+}
+
+function closeMapItemMenu() {
+  els.mapItemMenu?.classList.add('hidden');
+  state.mapItemMenuCtx = null;
+}
+
+function setupMapItemMenuUI() {
+  els.mapItemMenu?.addEventListener('mousedown', (e) => { e.preventDefault(); e.stopPropagation(); });
+  els.miOpen?.addEventListener('click', () => {
+    const meta = state.mapItemMenuCtx;
+    closeMapItemMenu();
+    if (!meta) return;
+    if (meta.id === state.currentMapId) return;
+    openMap(meta.id, { pushHistory: true });
+  });
+  els.miExportOffline?.addEventListener('click', () => {
+    const meta = state.mapItemMenuCtx;
+    closeMapItemMenu();
+    if (!meta) return;
+    exportOfflineHtml({ mapId: meta.id, title: meta.title || '知识点' });
+  });
 }
 
 // ---------------- 备份导出 / 恢复（换电脑可搬走全部数据） ----------------
@@ -4582,9 +4717,9 @@ async function openGuideDemoMap() {
     children: [
       { id: 'g1', topic: '1️⃣ 基本编辑（最先学会）', expanded: true, children: [
         { id: 'g1a', topic: '双击或 F2 改文字 · Tab 加子节点 · Enter 加同级' },
-        { id: 'g1b', topic: '图片：单击用本地看图程序打开 · Shift+单击在资料窗口看大图', image: { url: pic.url, width: 260, height: 160 } },
-        { id: 'g1c', topic: '文档：单击用本地程序打开 · Shift+单击在资料窗口阅读 Markdown', media: [{ kind: 'markdown', url: doc.url, name: 'guide-note.md' }] },
-        { id: 'g1d', topic: '视频：单击用本地播放器打开 · Shift+单击 / 拖到资料窗口播放', media: [{ kind: 'video', url: video.url, name: 'guide-video.mp4' }] },
+        { id: 'g1b', topic: '图片：单击在资料窗口看大图（右键可用本地看图程序打开）', image: { url: pic.url, width: 260, height: 160 } },
+        { id: 'g1c', topic: '文档：单击在资料窗口阅读 Markdown（右键可用本地程序打开）', media: [{ kind: 'markdown', url: doc.url, name: 'guide-note.md' }] },
+        { id: 'g1d', topic: '视频：单击节点内播放 · Shift+单击 / 右上角 ⤢ 在资料窗口播放', media: [{ kind: 'video', url: video.url, name: 'guide-video.mp4' }] },
         { id: 'g1e', topic: '备注：写一条备注，Ctrl+K 搜「示例备注」就能找到它', note: '这是一条示例备注：按 Ctrl+K 输入「示例备注」就能搜到这个节点。' },
       ] },
       { id: 'g2', topic: '2️⃣ 双向链接（🔗）', expanded: true, children: [
@@ -4599,7 +4734,7 @@ async function openGuideDemoMap() {
       { id: 'g4', topic: '4️⃣ 窗口 / 布局 / 资料窗口', expanded: true, children: [
         { id: 'g4a', topic: '顶栏「窗口 ▾」：参考窗 / 网络图 / 资料窗口；行内「⧉ 拼入」直接拼到旁边' },
         { id: 'g4b', topic: '顶栏「布局 ▾ → 一键布局模板」：试试 ◨ 左脑图 · 右上资料窗口 · 右下网络图' },
-        { id: 'g4c', topic: '停靠的资料窗口空着时：按住 Shift 单击图片 / 文档 / 视频（或拖进来）会在右上角打开' },
+        { id: 'g4c', topic: '停靠的资料窗口空着时：单击图片 / 文档，或按住 Shift 单击视频，会直接在右上角打开' },
         { id: 'g4d', topic: '拖标签可分屏 / 合并；拖出变浮动窗；拖出窗口变独立窗口' },
       ] },
       { id: 'g5', topic: '5️⃣ 文件与保存', expanded: true, children: [
@@ -4644,7 +4779,7 @@ function windowKinds() {
     },
     {
       id: 'doc', icon: '📄', label: '资料窗口',
-      desc: '资料视口：图片 / 视频 / 文档 / 脑图，可把资料拖进来或直接单击资料在这里打开',
+      desc: '资料视口：图片 / 视频 / 文档 / 脑图，内嵌查看窗口（Shift+单击视频 / 单击文档图片在这里打开）',
       standalone: () => openDocSlot({ float: true }),
       dock: () => openDocSlot({ float: false }),
       dockTitle: '拼入主窗口作为停靠的「资料窗口」面板',
@@ -5192,7 +5327,7 @@ function layoutPanelDef(kind) {
 function tplMap() { return layoutGroupNode('tpl-map', ['map']); }
 function tplGroup(kind) { return layoutGroupNode('tpl-g-' + kind, ['tpl-' + kind]); }
 function tplRightColumn(bottomKind) {
-  // 右侧上下分屏：上 = 资料窗口（可拖资料 / 单击资料自动在这里打开），下 = 网络图或参考视图
+  // 右侧上下分屏：上 = 资料窗口（内嵌查看窗口，打开资料自动在这里显示），下 = 网络图或参考视图
   return layoutSplitNode('tpl-right', 'col', [tplGroup('doc'), tplGroup(bottomKind)], [0.52, 0.48]);
 }
 const LAYOUT_TEMPLATES = [
@@ -5226,7 +5361,7 @@ const LAYOUT_TEMPLATES = [
   {
     id: 'doc-graph',
     label: '◨ 左脑图 · 右上资料窗口 · 右下网络图',
-    hint: '脑图在左铺满；右上资料窗口（图片 / 视频 / 文档单击或拖入即在这里打开）；右下星系图（网络图，跟随当前文件）',
+    hint: '脑图在左铺满；右上资料窗口（Shift+单击视频、单击图片 / 文档即在这里打开）；右下星系图（网络图，跟随当前文件）',
     star: true,
     build: () => ({
       layout: layoutSplitNode('tpl-root', 'row', [tplMap(), tplRightColumn('graph')], [0.58, 0.42]),
@@ -5263,7 +5398,7 @@ const LAYOUT_TEMPLATES = [
   },
 ];
 
-/** 打开 / 聚焦「资料窗口」槽位（还没放入内容时显示引导，可拖资料进入；之后点资料都在这里开） */
+/** 打开 / 聚焦「资料窗口」槽位（还没放入内容时显示引导；之后打开资料都在这里显示） */
 function openDocSlot(opts = {}) {
   if (!dock) return null;
   const wantFloat = opts.float === true;
@@ -5281,8 +5416,8 @@ function openDocSlot(opts = {}) {
   if (p) {
     dock.saveNow();
     toast(wantFloat
-      ? '已打开浮动资料窗口：把资料拖进来就打开（可拖标题栏移动 / 拖边缘缩放 / ⧉ 停靠）'
-      : '已打开资料窗口：把图片 / 视频 / 文档拖进来，或之后直接单击资料就会在这里打开');
+      ? '已打开浮动资料窗口：Shift+单击视频（或单击图片 / 文档）就会在这里打开'
+      : '已打开资料窗口：之后 Shift+单击视频、单击图片 / 文档就会在这里打开');
   }
   return p;
 }
@@ -5358,7 +5493,7 @@ function openDockMenu() {
   addItem('🕸 网络图（跟随当前文件）', () => openDockPanel('graph', { follow: true }), '只画跳转双链的关联视图，和脑图互补；随当前文件切换自动刷新');
   addItem('📚 参考视图（可搜索全部资料）', () => openDockPanel('ref'), '内嵌一个完整工作窗口：可搜索、可编辑，修改实时同步到主窗口与其它窗口');
   addItem('📖 使用说明', () => openDockPanel('help'), '把使用说明作为面板拼进主窗口');
-  addItem('📄 资料窗口（拖资料 / 点资料在这里打开）', () => openDocSlot(), '停靠的资料窗口：把图片 / 视频 / 文档拖进来就打开；之后单击脑图里的资料也会直接在这里打开');
+  addItem('📄 资料窗口（内嵌查看窗口）', () => openDocSlot(), '停靠的资料窗口：之后 Shift+单击视频、单击图片 / 文档就会直接在这里打开');
   addSep();
   addLabel('一键布局模板（点一下摆好分屏 · 之后可继续拖标签 / 分隔条微调，也可另存为方案）');
   for (const tpl of LAYOUT_TEMPLATES) {
@@ -6641,6 +6776,7 @@ function bindEvents() {
     if (!e.target.closest('#imgMenu')) closeImgMenu();
     if (!e.target.closest('#mediaRowMenu')) closeMediaRowMenu();
     if (!e.target.closest('#assetMenu')) closeAssetMenu();
+    if (!e.target.closest('#mapItemMenu')) closeMapItemMenu();
     if (!e.target.closest('.ml-ctx-flyout') && !e.target.closest('.ml-ctx-sub')) hideCtxFlyoutNow();
   });
   window.addEventListener('wheel', () => hideCtxFlyoutNow(), { passive: true, capture: true });
@@ -6819,7 +6955,7 @@ function bindEvents() {
     setTimeout(tryDecorate, 215);
   }, true);
 
-  // 点击节点内图片：统一约定（materials.js）—— 单击 = 本地程序打开；Shift+单击 = 资料窗口（灯箱）；右键 = 图片菜单
+  // 点击节点内图片：统一约定（materials.js）—— 单击 / Shift+单击 = 资料窗口（灯箱内置查看）；右键菜单才有「用系统默认程序打开」
   document.addEventListener('click', (e) => {
     const img = e.target.closest?.('.me-tpc > img');
     if (img) {
@@ -6833,7 +6969,9 @@ function bindEvents() {
         if (state.editMode) {
           // 编辑模式：左键只选中节点，不打开查看器；拖右下角手柄缩放
           els.editBadge?.classList.remove('hidden');
-        } else activateMaterial({ kind: 'image', url: src, name: tpc.nodeObj.topic || '图片' }, e);
+        } else {
+          clickNodeImageForZoom({ src, rect: img.getBoundingClientRect(), caption: tpc.nodeObj.topic || '', shiftKey: e.shiftKey });
+        }
       }
       return;
     }
@@ -6906,13 +7044,15 @@ function bindEvents() {
       }
     }
     if (e.key === 'Escape') {
-      if (closeBookmarkMenu()) { /* 已关闭书签菜单 */ }
+      if (closeInlineImgZoom()) { /* 已关闭原位放大图片 */ }
+      else if (closeBookmarkMenu()) { /* 已关闭书签菜单 */ }
       else if (closeTopDocLayer()) { /* 已关闭最上层浮动资料窗口 */ }
       else if (!els.urlModal.classList.contains('hidden')) closeUrlModal();
       else if (!els.richMenu.classList.contains('hidden')) closeRichMenu();
       else if (!els.imgMenu.classList.contains('hidden')) closeImgMenu();
       else if (els.mediaRowMenu && !els.mediaRowMenu.classList.contains('hidden')) closeMediaRowMenu();
       else if (els.assetMenu && !els.assetMenu.classList.contains('hidden')) closeAssetMenu();
+      else if (els.mapItemMenu && !els.mapItemMenu.classList.contains('hidden')) closeMapItemMenu();
       else if (isMindMenuOpen()) closeMindMenu();
       else if (!els.linkPicker.classList.contains('hidden')) closeLinkPicker();
       else if (state.editMode) {
@@ -7135,6 +7275,7 @@ async function boot() {
   setupRefWindowEvents();
   setupFileMenuUI();
   setupHelpMenuUI();
+  setupMapItemMenuUI();
   setupSidebarUI();
   loadVaultInfo();
   try {
@@ -7174,6 +7315,8 @@ async function boot() {
     get mind() { return mind; },
     openExternally,
     activateMaterial,
+    toggleInlineImgZoom,
+    exportOfflineHtml,
     openDocPanel,
     openLightbox,
     openMediaItem,

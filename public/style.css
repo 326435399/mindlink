@@ -348,27 +348,14 @@ body.side-collapsed .sidebar-resizer { display: none; }
 .map-container .me-tpc > .ml-media,
 .map-container .me-tpc > .ml-media * { pointer-events: auto; }
 .map-container .me-tpc > .ml-media { display: flex; flex-direction: column; gap: 6px; width: 100%; max-width: 100%; margin-top: 8px; }
-.ml-video-wrap { position: relative; width: 100%; border-radius: 7px; overflow: hidden; background: #0f141c; border: 1px solid #d3e1d7; cursor: pointer; user-select: none; }
-.ml-video-wrap video { display: block; width: 100%; max-width: 100%; max-height: 200px; background: #000; cursor: pointer; pointer-events: none; object-fit: contain; }
-/* 画布内视频只做静帧预览：底部渐变条（▶ 本地播放 + 文件名），单击 = 本地播放器，Shift+单击 / ⤢ / 拖入资料窗口 = 资料窗口 */
-.ml-video-cap {
-  position: absolute; left: 0; right: 0; bottom: 0; z-index: 2; display: flex; align-items: center; gap: 6px;
-  padding: 14px 8px 5px; background: linear-gradient(to top, rgba(8, 12, 18, .78), rgba(8, 12, 18, 0));
-  color: #fff; font-size: 11.5px; line-height: 1.2; pointer-events: none;
-}
-.ml-video-play {
-  flex: none; width: 20px; height: 20px; border-radius: 50%; background: rgba(255, 255, 255, .92); color: #1d2a22;
-  display: inline-flex; align-items: center; justify-content: center; font-size: 10px; padding-left: 1px; box-sizing: border-box;
-}
-.ml-video-name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; text-shadow: 0 1px 2px rgba(0, 0, 0, .5); }
+.ml-video-wrap { position: relative; width: 100%; border-radius: 7px; overflow: hidden; background: #0f141c; border: 1px solid #d3e1d7; }
+.ml-video-wrap video { display: block; width: 100%; max-width: 100%; max-height: 200px; background: #000; cursor: default; object-fit: contain; }
 .ml-video-wrap:hover { border-color: var(--accent); }
-.ml-video-wrap:hover .ml-video-play { background: #fff; color: var(--accent-strong); }
 .ml-expand {
   position: absolute; top: 6px; right: 6px; z-index: 9; width: 24px; height: 24px; border-radius: 6px; border: 0;
   background: rgba(15, 20, 28, .66); color: #fff; cursor: pointer; font-size: 13px; line-height: 1;
   display: inline-flex; align-items: center; justify-content: center;
 }
-.material-dragging { opacity: .55; }
 .ml-expand:hover { background: rgba(15, 20, 28, .88); }
 .ml-doc-chip, .ml-link-card {
   display: flex; align-items: center; gap: 6px; width: 100%; max-width: 100%; box-sizing: border-box; padding: 5px 9px; border-radius: 7px;
@@ -393,7 +380,8 @@ body.side-collapsed .sidebar-resizer { display: none; }
 .map-container .me-tpc.has-media > .text { display: block; overflow-wrap: anywhere; }
 .map-container .me-tpc.has-text > .ml-media { margin-top: 8px; padding-top: 8px; border-top: 1px dashed #d7e5db; }
 
-/* Shift 按住时：视频卡片显示提示（Shift+单击 = 在资料窗口打开） */
+/* Shift 按住时：视频让出点击并显示提示（Shift+单击 = 在资料窗口打开；普通单击仍是节点内嵌播放） */
+body.shift-held .map-container .ml-video-wrap video { pointer-events: none; }
 body.shift-held .map-container .ml-video-wrap::after {
   content: '⧉ Shift+单击：在资料窗口打开'; position: absolute; inset: 0; z-index: 3;
   display: flex; align-items: center; justify-content: center; padding: 0 8px; text-align: center;
@@ -809,3 +797,18 @@ body.fp-dragging { user-select: none; cursor: move; }
 .edge-toggle.is-collapsed { width: 18px; opacity: 1; background: var(--accent); color: #fff; border-color: var(--accent); box-shadow: 0 3px 10px rgba(47, 122, 82, .28); }
 .edge-toggle.is-collapsed:hover { width: 24px; background: var(--accent-strong); color: #fff; border-color: var(--accent-strong); }
 .edge-toggle:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+
+/* ---------- 图片 / GIF：单击在脑图原位放大（不离开画布） ---------- */
+.inline-img-zoom { position: fixed; inset: 0; z-index: 66; display: none; }
+.inline-img-zoom.open { display: block; }
+.inline-img-zoom::before { content: ''; position: absolute; inset: 0; background: rgba(15, 25, 20, .08); }
+.inline-img-zoom .iiz-box {
+  position: fixed; z-index: 1; display: flex; flex-direction: column; background: #fff; border-radius: 10px; overflow: hidden;
+  border: 1px solid #cfe0d5; box-shadow: 0 14px 42px rgba(15, 35, 24, .28);
+  transition: left .16s ease, top .16s ease, width .16s ease, height .16s ease, opacity .14s ease;
+}
+.inline-img-zoom .iiz-img { flex: 1 1 auto; min-height: 0; width: 100%; height: 100%; object-fit: contain; display: block; background: #fff; }
+.inline-img-zoom .iiz-cap {
+  flex: none; padding: 4px 10px; font-size: 12px; line-height: 1.5; color: #4c6555; background: #f4f9f5;
+  border-top: 1px solid #e2ede6; white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+}

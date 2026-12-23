@@ -282,6 +282,23 @@ if (!gotLock) {
     writeConfig({ ...cfg, lastSaveDir: path.dirname(target) });
     return target;
   });
+  ipcMain.handle('neuron:pick-save-html-path', async (_e, defaultName) => {
+    const raw = String(defaultName || '离线知识点.html').replace(/[\\/:*?"<>|]+/g, ' ').trim() || '离线知识点.html';
+    const name = /\.html?$/i.test(raw) ? raw : raw + '.html';
+    const lastDir = readConfig().lastOfflineDir || readConfig().lastSaveDir || app.getPath('documents');
+    const res = await dialog.showSaveDialog(mainWindow, {
+      title: '导出离线知识点（HTML）',
+      defaultPath: path.join(lastDir, name),
+      filters: [{ name: '离线知识点网页 (*.html)', extensions: ['html'] }],
+      properties: ['createDirectory', 'showOverwriteConfirmation'],
+    });
+    if (res.canceled || !res.filePath) return null;
+    let target = res.filePath;
+    if (!/\.html?$/i.test(target)) target += '.html';
+    const cfg = readConfig();
+    writeConfig({ ...cfg, lastOfflineDir: path.dirname(target) });
+    return target;
+  });
   ipcMain.handle('neuron:pick-open-path', async () => {
     const lastDir = readConfig().lastOpenDir || app.getPath('documents');
     const res = await dialog.showOpenDialog(mainWindow, {

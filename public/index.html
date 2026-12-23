@@ -175,13 +175,13 @@
       <div class="im-sep"></div>
       <button id="imEdit" class="im-item" type="button">✏️ 进入编辑模式（拖动调整图片大小）</button>
       <button id="imRemove" class="im-item im-danger" type="button">🗑 删除图片（节点保留）</button>
-      <div class="im-tip">单击图片 = 本地程序打开；Shift+单击 = 资料窗口看大图；打不开默认程序时用「打开文件所在位置」或「复制文件路径」手动打开</div>
+      <div class="im-tip">单击图片 = 在脑图原位放大查看；Shift+单击 = 资料窗口；右键「用系统默认程序打开」= 本地看图程序；打不开时用「打开文件所在位置」或「复制文件路径」手动打开</div>
     </div>
 
     <!-- 右侧附件行右键菜单（内置查看 / 外部打开 / 移除） -->
     <div id="mediaRowMenu" class="img-menu hidden" role="menu">
-      <button id="mrOpen" class="im-item" type="button">👁 在资料窗口查看 / 播放（Shift+单击）</button>
-      <button id="mrExternal" class="im-item" type="button">↗ 用系统默认程序打开（默认单击）</button>
+      <button id="mrOpen" class="im-item" type="button">👁 在资料窗口查看 / 播放</button>
+      <button id="mrExternal" class="im-item" type="button">↗ 用系统默认程序打开</button>
       <button id="mrLocate" class="im-item" type="button">📂 打开文件所在位置</button>
       <button id="mrCopyPath" class="im-item" type="button">📋 复制文件路径</button>
       <div class="im-sep"></div>
@@ -191,13 +191,20 @@
 
     <!-- 画布附件（视频 / 文档 / 视频链接）右键菜单 -->
     <div id="assetMenu" class="img-menu hidden" role="menu">
-      <button id="amOpen" class="im-item" type="button">👁 在资料窗口查看 / 播放（Shift+单击）</button>
-      <button id="amExternal" class="im-item" type="button">↗ 用系统默认程序打开（默认单击）</button>
+      <button id="amOpen" class="im-item" type="button">👁 在资料窗口查看 / 播放（Shift+单击视频）</button>
+      <button id="amExternal" class="im-item" type="button">↗ 用系统默认程序打开</button>
       <button id="amLocate" class="im-item" type="button">📂 打开文件所在位置</button>
       <button id="amCopyPath" class="im-item" type="button">📋 复制文件路径</button>
       <div class="im-sep" id="amEditSep"></div>
       <button id="amEdit" class="im-item hidden" type="button">✏️ 进入编辑模式（拖动调整视频大小）</button>
       <div class="im-tip">打不开默认程序？用「打开文件所在位置」或「复制文件路径」手动找到文件再打开</div>
+    </div>
+
+    <!-- 左侧库文件条目右键菜单 -->
+    <div id="mapItemMenu" class="img-menu hidden" role="menu">
+      <button id="miOpen" class="im-item" type="button">📂 打开这张脑图</button>
+      <button id="miExportOffline" class="im-item" type="button">📦 导出离线知识点（HTML）…</button>
+      <div class="im-tip">把整张脑图导出成一个自包含 HTML 文件：发到手机用浏览器即可离线查看（备注 / 图片 / 文档 / 小视频内嵌，不依赖 Neuron）</div>
     </div>
 
     <!-- 外部视频链接 -->
@@ -208,7 +215,7 @@
           <button id="urlModalClose" class="icon-btn" title="关闭">×</button>
         </div>
         <input id="urlInput" type="url" placeholder="粘贴视频链接：B站 / YouTube / mp4、webm 直链…" autocomplete="off">
-        <div class="hint-inline">支持 B 站视频页、YouTube 链接和 mp4 / webm 直链；会在节点里生成一张链接卡片（单击 = 浏览器打开视频网页，Shift+单击 = 在资料窗口用内置播放器播放，拖到资料窗口同样打开）。B 站短链 b23.tv 请先打开取完整链接。</div>
+        <div class="hint-inline">支持 B 站视频页、YouTube 链接和 mp4 / webm 直链；会在节点里生成一张链接卡片（单击 = 在资料窗口用内置播放器播放；右键菜单 = 用浏览器打开视频网页）。B 站短链 b23.tv 请先打开取完整链接。</div>
         <div class="url-actions">
           <button id="urlCancel" class="btn" type="button">取消</button>
           <button id="urlConfirm" class="btn primary" type="button">添加</button>

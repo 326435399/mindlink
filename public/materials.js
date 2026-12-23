@@ -1,31 +1,35 @@
-// 资料（Material）类型注册表 —— 所有「资料」的识别、标签、图标、交互策略、拖拽载荷、资料窗口规格
+// 资料（Material）类型注册表 —— 所有「资料」的识别、标签、图标、交互策略、资料窗口规格
 // 都只在这里定义一次。
 //
-// 统一交互约定（唯一来源，界面 / 菜单 / 拖拽 / 测试全部走这里，不要在 UI 里散落判断）：
-//   · 单击（默认）= 本地打开：本地附件交给系统默认程序（/api/open），外部链接用浏览器打开；
-//   · Shift+单击 = 在「资料窗口」里打开（内置查看 / 播放 / 阅读）；
-//   · 拖进「资料窗口」= 在资料窗口里打开（同窗替换 / 停靠槽位）；
-//   · 显式按钮 / 右键「内置查看」= 资料窗口（不受默认策略影响）。
+// 统一交互约定（唯一来源，界面 / 菜单 / 测试全部走这里，不要在 UI 里散落判断）：
+//   · 单击 = 用我们内嵌的方式打开：视频在节点内嵌播放；图片 / 文档 / 视频链接进入「资料窗口」；
+//   · Shift+单击 = 在「资料窗口」里打开（视频 / 音频等内嵌播放类资料会从节点内播放升级为资料窗口）；
+//   · 右键菜单 = 「用系统默认程序打开」（本地附件）或「用浏览器打开」（外链）；
+//   · 「拖到资料窗口打开」已直接取消（drop = none），资料卡不再可拖动；
+//   · 显式按钮（如视频卡右上角 ⤢）/ 右键「在资料窗口查看」= 资料窗口。
 //
 // 以后扩展新的资料类型（音频、压缩包、思维导图附件、3D 模型…）：
 //   1. 在 MATERIAL_DEFS（或调用 registerMaterial）加一项：kind / label / icon / docKind / file 匹配规则；
 //   2. 如果要自定义资料窗口查看器：在 app.js 的 renderDocPanel 里按 docKind 加分支，否则自动走通用文档分支；
-//   3. 画布预览默认渲染成通用附件卡片（icon + label），拖拽、单击、Shift+单击、右键菜单自动生效；
-//   4. 在 test/materials.test.js 增加一条用例即可。
+//   3. 画布预览默认渲染成通用附件卡片（icon + label），单击 / Shift+单击 / 右键菜单自动生效；
+//   4. 需要「节点内嵌播放」的新类型，在 activation 里设 click: 'inline' 并在 renderNodeMedia 里提供内嵌渲染；
+//   5. 在 test/materials.test.js 增加一条用例即可。
 
 export const MATERIAL_ACTIONS = Object.freeze({
-  LOCAL: 'local', // 本地打开（系统默认程序 / 浏览器）
-  DOC: 'doc', // 在资料窗口打开
+  LOCAL: 'local', // 本地打开（系统默认程序 / 浏览器；只用于右键菜单显式动作）
+  DOC: 'doc', // 在资料窗口打开（内嵌查看器）
+  INLINE: 'inline', // 节点内嵌播放（当前仅本地视频）
+  NONE: 'none', // 已取消（拖拽到资料窗口）
 });
 
 export const MATERIAL_TRIGGERS = Object.freeze(['click', 'modified', 'explicit', 'drop']);
 
-/** 全局默认策略：单击本地打开；Shift+单击 / 显式按钮 / 拖入资料窗口 → 资料窗口 */
+/** 全局默认策略：单击 = 内嵌方式（资料窗口）；Shift+单击 / 显式按钮 = 资料窗口；拖拽进资料窗口已取消 */
 export const MATERIAL_POLICY = Object.freeze({
-  click: MATERIAL_ACTIONS.LOCAL,
+  click: MATERIAL_ACTIONS.DOC,
   modified: MATERIAL_ACTIONS.DOC,
   explicit: MATERIAL_ACTIONS.DOC,
-  drop: MATERIAL_ACTIONS.DOC,
+  drop: MATERIAL_ACTIONS.NONE,
 });
 
 const DOC_EXTS = [
@@ -51,6 +55,8 @@ const MATERIAL_DEFS = [
     icon: '🖼',
     docKind: 'image',
     group: 'image',
+    // 图片 / GIF：单击在脑图原位放大查看（不离开画布）；Shift+单击才打开资料窗口
+    activation: { click: MATERIAL_ACTIONS.INLINE },
     file: { mimePrefix: 'image/', exts: ['png', 'jpg', 'jpeg', 'gif', 'webp', 'bmp', 'svg', 'avif', 'ico'] },
   },
   {
@@ -59,6 +65,8 @@ const MATERIAL_DEFS = [
     icon: '🎬',
     docKind: 'video',
     group: 'media',
+    // 视频单击走节点内嵌播放（原生 <video controls>）；Shift+单击 / ⤢ / 右键「在资料窗口播放」才进资料窗口
+    activation: { click: MATERIAL_ACTIONS.INLINE },
     file: {
       mimePrefix: 'video/',
       exts: ['mp4', 'webm', 'm4v', 'mov', 'mkv', 'ts', 'm2ts', 'mts', 'avi', 'wmv', 'flv', 'ogv', 'ogg', '3gp', 'mpg', 'mpeg'],
@@ -260,10 +268,10 @@ export function resolveMaterialAction(kindOrItem, trigger = 'click') {
   const def = materialDef(kindOrItem);
   const policy = { ...MATERIAL_POLICY, ...(def.activation || {}) };
   const action = policy[trigger] || MATERIAL_POLICY[trigger] || MATERIAL_ACTIONS.DOC;
-  return action === MATERIAL_ACTIONS.LOCAL ? MATERIAL_ACTIONS.LOCAL : MATERIAL_ACTIONS.DOC;
+  return Object.values(MATERIAL_ACTIONS).includes(action) ? action : MATERIAL_ACTIONS.DOC;
 }
 
-/** 该操作是否用本地程序打开（false = 资料窗口） */
+/** 该操作是否用本地程序打开（当前策略下默认不会；只保留给显式菜单判断或未来覆盖） */
 export function shouldOpenMaterialLocally(kindOrItem, trigger = 'click') {
   return resolveMaterialAction(kindOrItem, trigger) === MATERIAL_ACTIONS.LOCAL;
 }
@@ -273,23 +281,12 @@ export function materialInteractionHint(kindOrItem) {
   const def = materialDef(kindOrItem);
   const clickAction = resolveMaterialAction(kindOrItem, 'click');
   const isUrl = def.docKind === 'url' || def.group === 'link';
-  const localText = clickAction === MATERIAL_ACTIONS.LOCAL
-    ? (isUrl ? '用浏览器打开' : '用本地程序打开')
-    : '在资料窗口打开';
-  const shiftText = clickAction === MATERIAL_ACTIONS.LOCAL ? '在资料窗口打开' : (isUrl ? '用浏览器打开' : '用本地程序打开');
-  return `单击：${localText} · Shift+单击：${shiftText} · 拖到资料窗口：在资料窗口打开`;
-}
-
-/** 拖拽到资料窗口的载荷（统一结构 { r:'asset', item, title }） */
-export function materialDragPayload(item, extra = {}) {
-  const norm = normalizeMaterialItem(item);
-  if (!norm) return null;
-  return {
-    r: 'asset',
-    item: norm,
-    title: materialTitle(norm) || materialLabel(norm) || '资料',
-    ...extra,
-  };
+  const menuText = isUrl ? '用浏览器打开' : '用系统默认程序打开';
+  if (clickAction === MATERIAL_ACTIONS.INLINE) {
+    if (def.kind === 'image') return `单击：在脑图原位放大查看 · Shift+单击：在资料窗口打开 · 右键：${menuText}`;
+    return `单击：节点内嵌播放 · Shift+单击：在资料窗口打开 · 右键：${menuText}`;
+  }
+  return `单击：在资料窗口打开 · Shift+单击：在资料窗口打开 · 右键：${menuText}`;
 }
 
 /** 把资料对象转成「资料窗口」面板参数（openDocPanel 用）；未知类型走通用文档分支（可下载 / 本地打开） */
