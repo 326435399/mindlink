@@ -415,6 +415,15 @@ export function randomHex(bytes) {
   return crypto.randomBytes(bytes).toString('hex');
 }
 
+// Windows 上目标文件被杀毒 / 同步盘 / 搜索索引短暂占用时 rename 会抛 EPERM / EBUSY / EACCES：退避重试几次（最多多等 450ms）
+const RENAME_RETRY_CODES = new Set(['EPERM', 'EBUSY', 'EACCES']);
+const RENAME_RETRY_DELAYS_MS = [30, 60, 120, 240];
+
+function sleepSync(ms) {
+  if (!(ms > 0)) return;
+  try { Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms); } catch { /* ignore */ }
+}
+
 /**
  * 原子写盘：先写同目录临时文件，再改名替换目标；失败时清理临时文件并抛出原错误（目标文件保持不变）。
  * 临时文件与目标同目录（同一分区）保证 rename 是原子的，不会出现读到半截 JSON 的中间态。
@@ -423,7 +432,15 @@ export function atomicWriteFileSync(file, data, { encoding } = {}) {
   const tmp = `${file}.tmp-${process.pid}-${Date.now()}-${randomHex(2)}`;
   try {
     fs.writeFileSync(tmp, data, encoding === undefined ? undefined : encoding);
-    fs.renameSync(tmp, file);
+    for (let attempt = 0; ; attempt++) {
+      try {
+        fs.renameSync(tmp, file);
+        return;
+      } catch (err) {
+        if (!RENAME_RETRY_CODES.has(err?.code) || attempt >= RENAME_RETRY_DELAYS_MS.length) throw err;
+        sleepSync(RENAME_RETRY_DELAYS_MS[attempt]);
+      }
+    }
   } catch (err) {
     try { fs.unlinkSync(tmp); } catch { /* ignore */ }
     throw err;
@@ -1516,19 +1533,31 @@ export class Vault {
   save(id, patch = {}) {
     const rec = this.maps.get(id);
     if (!rec) return null;
-    if (typeof patch.title === 'string' && patch.title.trim()) rec.title = patch.title.trim();
-    if (patch.data) rec.data = this.pruneRichLinks(id, sanitizeData(patch.data));
-    rec.links = this.pruneLinks(id, rec.data, patch.links ?? rec.links);
-    if (Array.isArray(patch.bookmarks)) {
-      // 书签指向的节点必须仍存在（删除节点后失效的书签自动清理）
-      const valid = new Set();
-      const walk = (n) => { if (!n) return; valid.add(String(n.id)); for (const c of n.children || []) walk(c); };
-      walk(rec.data?.nodeData);
-      rec.bookmarks = cleanBookmarks(patch.bookmarks).filter((b) => valid.has(b.nodeId));
+    // 写盘失败（磁盘被占用 / 无权限 / 空间不足）时回滚内存字段，保证内存与磁盘上的旧版本一致
+    const prev = { title: rec.title, data: rec.data, links: rec.links, bookmarks: rec.bookmarks, updatedAt: rec.updatedAt, nodeCountValid: rec._nodeCountValid };
+    try {
+      if (typeof patch.title === 'string' && patch.title.trim()) rec.title = patch.title.trim();
+      if (patch.data) rec.data = this.pruneRichLinks(id, sanitizeData(patch.data));
+      rec.links = this.pruneLinks(id, rec.data, patch.links ?? rec.links);
+      if (Array.isArray(patch.bookmarks)) {
+        // 书签指向的节点必须仍存在（删除节点后失效的书签自动清理）
+        const valid = new Set();
+        const walk = (n) => { if (!n) return; valid.add(String(n.id)); for (const c of n.children || []) walk(c); };
+        walk(rec.data?.nodeData);
+        rec.bookmarks = cleanBookmarks(patch.bookmarks).filter((b) => valid.has(b.nodeId));
+      }
+      if (!Array.isArray(rec.bookmarks)) this._ensureBookmarks(rec);
+      rec.updatedAt = new Date().toISOString();
+      this.write(rec);
+    } catch (err) {
+      rec.title = prev.title;
+      rec.data = prev.data;
+      rec.links = prev.links;
+      rec.bookmarks = prev.bookmarks;
+      rec.updatedAt = prev.updatedAt;
+      rec._nodeCountValid = prev.nodeCountValid;
+      throw err;
     }
-    if (!Array.isArray(rec.bookmarks)) this._ensureBookmarks(rec);
-    rec.updatedAt = new Date().toISOString();
-    this.write(rec);
     this.pruneIncoming(rec);
     return this.get(id);
   }

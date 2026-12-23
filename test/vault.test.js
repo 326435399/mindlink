@@ -4,7 +4,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { Vault, parseXmindBuffer, imageDimensions } from '../server/vault.js';
+import { Vault, parseXmindBuffer, imageDimensions, atomicWriteFileSync } from '../server/vault.js';
 import { zipSync, strToU8, unzipSync } from 'fflate';
 
 function fakePng(w, h) {
@@ -920,4 +920,64 @@ test('损坏的 .mind.json：loadAll 收集到 vault.corruptFiles（原文件不
   vault.loadAll();
   assert.ok(vault.maps.has('m_ok0001'));
   assert.deepEqual(vault.corruptFiles.map((c) => c.file), ['缺字段-cccc.mind.json']);
+});
+
+test('原子写盘：rename 被短暂占用（EPERM/EBUSY/EACCES）自动退避重试成功；重试耗尽抛错、清理临时文件且原文件不变', () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'mindlink-atomic-'));
+  const file = path.join(dir, 'demo.mind.json');
+  const tmpFiles = () => fs.readdirSync(dir).filter((n) => n.includes('.tmp-'));
+  const origRename = fs.renameSync;
+  try {
+    // 1) 前两次 rename 分别抛 EPERM / EBUSY，第三次成功 → 写入成功、重试生效、无临时文件残留
+    let calls = 0;
+    fs.renameSync = (from, to) => {
+      if (String(to) === file) {
+        calls++;
+        if (calls <= 2) {
+          const err = new Error(`${calls === 1 ? 'EPERM' : 'EBUSY'}: resource busy, rename`);
+          err.code = calls === 1 ? 'EPERM' : 'EBUSY';
+          throw err;
+        }
+      }
+      return origRename(from, to);
+    };
+    atomicWriteFileSync(file, 'v1', { encoding: 'utf8' });
+    assert.equal(calls, 3, '前两次 rename 失败后应重试到第 3 次成功');
+    assert.equal(fs.readFileSync(file, 'utf8'), 'v1');
+    assert.deepEqual(tmpFiles(), [], '成功后不应残留临时文件');
+
+    // 2) 一直 EBUSY：1 次原始尝试 + 4 次重试后抛错；原文件内容不变、临时文件被清理
+    let failCalls = 0;
+    fs.renameSync = (from, to) => {
+      if (String(to) === file) {
+        failCalls++;
+        const err = new Error('EBUSY: resource busy, rename');
+        err.code = 'EBUSY';
+        throw err;
+      }
+      return origRename(from, to);
+    };
+    assert.throws(() => atomicWriteFileSync(file, 'v2', { encoding: 'utf8' }), /EBUSY/);
+    assert.equal(failCalls, 5, '应尝试 1 + 4 次后放弃');
+    assert.equal(fs.readFileSync(file, 'utf8'), 'v1', '重试耗尽后原文件必须保持旧内容');
+    assert.deepEqual(tmpFiles(), [], '失败后必须清理临时文件');
+
+    // 3) 非临时错误（如 EXDEV）不重试，直接失败并清理临时文件
+    let otherCalls = 0;
+    fs.renameSync = (from, to) => {
+      if (String(to) === file) {
+        otherCalls++;
+        const err = new Error('EXDEV: cross-device link not permitted');
+        err.code = 'EXDEV';
+        throw err;
+      }
+      return origRename(from, to);
+    };
+    assert.throws(() => atomicWriteFileSync(file, 'v3', { encoding: 'utf8' }), /EXDEV/);
+    assert.equal(otherCalls, 1, '非临时错误码不应重试');
+    assert.equal(fs.readFileSync(file, 'utf8'), 'v1');
+    assert.deepEqual(tmpFiles(), []);
+  } finally {
+    fs.renameSync = origRename;
+  }
 });
