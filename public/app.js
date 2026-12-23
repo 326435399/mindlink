@@ -1668,6 +1668,9 @@ function focusSelectedPart() {
 }
 
 // ---------------- 保存 ----------------
+let saveQueue = Promise.resolve(); // 串行化保存请求：同一时间只允许一个 PUT 在飞
+let saveInFlight = 0;
+
 function scheduleSave() {
   state.dirty = true;
   setSaveStatus('未保存…');
@@ -1681,20 +1684,35 @@ async function flushSave() {
   clearTimeout(state.saveTimer);
   if (state.dirty) {
     try { await saveNow(); } catch (err) { toast('保存失败：' + err.message); }
+    return;
   }
+  // 没有本地脏数据，但可能还有一个保存请求在飞：等它落盘再继续（切图 / 刷新链接前必须读到最新内容）
+  await saveQueue;
 }
 
-async function saveNow() {
-  if (!state.currentMapId || !mind) return null;
+function saveNow() {
+  if (!state.currentMapId || !mind) return Promise.resolve(null);
   clearTimeout(state.saveTimer);
+  const mapId = state.currentMapId;
+  // 后到的保存等前一个结束再按最新内容写，避免「防抖 / Ctrl+S / 切图」同时触发时旧响应后到覆盖新状态
+  const run = saveQueue.then(() => doSaveNow(mapId), () => doSaveNow(mapId));
+  saveQueue = run.then(() => {}, () => {});
+  return run;
+}
+
+async function doSaveNow(mapId) {
+  if (!mind || state.currentMapId !== mapId) return null;
   state.dirty = false;
+  saveInFlight += 1;
   setSaveStatus('保存中…');
   try {
     const payload = { title: state.title, data: serializeCurrentData(), links: state.links, bookmarks: state.bookmarks || [] };
-    const saved = await api(`/api/maps/${state.currentMapId}`, jsonOptions('PUT', payload));
-    state.links = saved.links || {};
-    state.resolvedLinks = saved.resolvedLinks || {};
-    state.incomingLinks = saved.incomingLinks || {};
+    const saved = await api(`/api/maps/${mapId}`, jsonOptions('PUT', payload));
+    if (state.currentMapId === mapId) {
+      state.links = saved.links || {};
+      state.resolvedLinks = saved.resolvedLinks || {};
+      state.incomingLinks = saved.incomingLinks || {};
+    }
     const summary = {
       id: saved.id, title: saved.title, folder: saved.folder || '', fileName: saved.fileName,
       createdAt: saved.createdAt, updatedAt: saved.updatedAt, nodeCount: saved.nodeCount,
@@ -1713,9 +1731,13 @@ async function saveNow() {
     } catch { /* ignore */ }
     return saved;
   } catch (err) {
-    state.dirty = true;
-    setSaveStatus('保存失败');
+    if (state.currentMapId === mapId) {
+      state.dirty = true;
+      setSaveStatus('保存失败');
+    }
     throw err;
+  } finally {
+    saveInFlight = Math.max(0, saveInFlight - 1);
   }
 }
 
