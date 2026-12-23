@@ -743,14 +743,16 @@ async function main() {
     await sleep(400);
     const mix = await nodeBoxOf(p2, '图文视频节点');
     const img = await mix.$('img'); let ib = await img.boundingBox();
-    // 左键 → 「资料窗口」（图片浮窗，可拖动 / 缩放 / 停靠 / 独立）
+    // Shift+左键 → 「资料窗口」（图片浮窗，可拖动 / 缩放 / 停靠 / 独立）；默认左键本地打开见 C28
+    await p2.keyboard.down('Shift');
     await p2.mouse.click(ib.x + ib.width / 2, ib.y + ib.height / 2);
+    await p2.keyboard.up('Shift');
     await sleep(450);
     const docImage = await p2.evaluate(() => {
       const f = document.querySelector('.dock-float .docp-img');
       return { open: Boolean(f && f.getAttribute('src')), title: document.querySelector('.dock-float .df-title')?.textContent || '' };
     });
-    assert(docImage.open && /资料窗口/.test(docImage.title), '普通模式单击图片未打开图片资料窗口：' + JSON.stringify(docImage));
+    assert(docImage.open && /资料窗口/.test(docImage.title), '普通模式 Shift+单击图片未打开图片资料窗口：' + JSON.stringify(docImage));
     await p2.keyboard.press('Escape'); await sleep(200);
     // 右键 → 菜单含删除 + 编辑模式
     await p2.mouse.click(ib.x + ib.width / 2, ib.y + ib.height / 2, { button: 'right' });
@@ -794,7 +796,7 @@ async function main() {
     await p2.keyboard.press('Escape'); await sleep(200);
     assert(await p2.evaluate(() => document.getElementById('editBadge').classList.contains('hidden')), 'Esc 退出编辑模式失败');
     // 文档卡片 → 「资料窗口」（文档）；视频 → 「资料窗口」（视频播放 + 独立窗口 / 画中画）
-    await p2.evaluate(() => document.querySelector('#map .ml-doc-chip')?.click());
+    await p2.evaluate(() => document.querySelector('#map .ml-doc-chip')?.dispatchEvent(new MouseEvent('click', { bubbles: true, cancelable: true, shiftKey: true })));
     await p2.waitForFunction(() => !!document.querySelector('.dock-float .docp-doc-stage'), { timeout: 6000 });
     await sleep(450);
     const docWin = await p2.evaluate(() => ({
@@ -1839,7 +1841,9 @@ async function main() {
       await sleep(500);
       const clickNodeImg = async () => {
         const n = await nodeBoxOf(p, '资料节点'); const img = await n.$('img'); const ib = await img.boundingBox();
+        await p.keyboard.down('Shift');
         await p.mouse.click(ib.x + ib.width / 2, ib.y + ib.height / 2);
+        await p.keyboard.up('Shift');
       };
       // 图片 → 资料窗口（浮窗）
       await clickNodeImg(); await sleep(600);
@@ -1849,7 +1853,7 @@ async function main() {
         const r = f?.getBoundingClientRect();
         return { title: f?.querySelector('.df-title')?.textContent || '', src: img?.getAttribute('src') || '', hasBar: !!f?.querySelector('.dock-float-head .df-dock'), tools: [...(f?.querySelectorAll('.docp-btn') || [])].map((b) => b.textContent), rect: r ? { x: Math.round(r.x), y: Math.round(r.y), w: Math.round(r.width), h: Math.round(r.height) } : null };
       });
-      assert(/资料窗口/.test(doc.title) && doc.src.endsWith(assets.pic.url) && doc.hasBar && doc.rect, '点击图片未打开图片资料窗口：' + JSON.stringify(doc));
+      assert(/资料窗口/.test(doc.title) && doc.src.endsWith(assets.pic.url) && doc.hasBar && doc.rect, 'Shift+单击图片未打开图片资料窗口：' + JSON.stringify(doc));
       // 拖动资料窗口标题栏移动 + 拖右下角缩放
       const head = await p.evaluate(() => { const h = document.querySelector('.dock-float .dock-float-head').getBoundingClientRect(); return { x: h.x + 70, y: h.y + h.height / 2 }; });
       await p.mouse.move(head.x, head.y); await p.mouse.down(); await p.mouse.move(head.x - 90, head.y - 60, { steps: 6 }); await p.mouse.up(); await sleep(350);
@@ -1866,7 +1870,7 @@ async function main() {
       await p.keyboard.press('Escape'); await sleep(300);
       assert(await p.evaluate(() => !document.querySelector('.dock-float')), 'Esc 未关闭浮动资料窗口');
       // 文档卡片 → 资料窗口（文档）
-      await p.evaluate(() => document.querySelector('#map .ml-doc-chip')?.click());
+      await p.evaluate(() => document.querySelector('#map .ml-doc-chip')?.dispatchEvent(new MouseEvent('click', { bubbles: true, cancelable: true, shiftKey: true })));
       await p.waitForFunction(() => !!document.querySelector('.dock-float .docp-doc-stage .docp-iframe, .dock-float .docp-doc-stage .docp-doc-text'), { timeout: 8000 });
       await sleep(450);
       const docText = await p.evaluate(() => ({
@@ -1999,7 +2003,7 @@ async function main() {
       assert(gMap.r.h > 500 && gDoc.r.x > gMap.r.x + gMap.r.w - 4, '布局应左脑图（整高）· 右列：' + JSON.stringify({ gMap: gMap.r, gDoc: gDoc.r }));
       assert(Math.abs(gDoc.r.x - gGraph.r.x) <= 4 && Math.abs(gDoc.r.w - gGraph.r.w) <= 4 && gDoc.r.y + gDoc.r.h <= gGraph.r.y + 3 && gDoc.r.h > 120 && gGraph.r.h > 120, '右上应为资料窗口、右下为网络图：' + JSON.stringify({ gDoc: gDoc.r, gGraph: gGraph.r }));
       // 单击脑图里的图片 → 直接在右上「资料窗口」打开（不弹浮窗）
-      const clickImg = async () => { const n = await nodeBoxOf(p, '资料节点'); const img = await n.$('img'); const ib = await img.boundingBox(); await p.mouse.click(ib.x + ib.width / 2, ib.y + ib.height / 2); };
+      const clickImg = async () => { const n = await nodeBoxOf(p, '资料节点'); const img = await n.$('img'); const ib = await img.boundingBox(); await p.keyboard.down('Shift'); await p.mouse.click(ib.x + ib.width / 2, ib.y + ib.height / 2); await p.keyboard.up('Shift'); };
       await clickImg(); await sleep(900);
       const inSlot = await p.evaluate(() => {
         const img = document.querySelector('.dock-panel .docp-img');
@@ -2008,7 +2012,7 @@ async function main() {
       });
       assert(inSlot.floats === 0 && inSlot.imgSrc.endsWith(assets.pic.url) && inSlot.tabs.some((t) => /^资料窗口 · /.test(t)), '模板的右上资料窗口未接住单击的图片（或仍弹了浮窗）：' + JSON.stringify(inSlot));
       // 点文档 → 同一资料窗口替换成文档
-      await p.evaluate(() => document.querySelector('#map .ml-doc-chip')?.click()); await sleep(900);
+      await p.evaluate(() => document.querySelector('#map .ml-doc-chip')?.dispatchEvent(new MouseEvent('click', { bubbles: true, cancelable: true, shiftKey: true }))); await sleep(900);
       const inSlot2 = await p.evaluate(() => ({ hasDoc: !!document.querySelector('.dock-panel .docp-doc-stage'), hasImg: !!document.querySelector('.dock-panel .docp-img'), floats: document.querySelectorAll('.dock-float').length, panelKinds: window.__dock.summary().panels.map((x) => x.kind) }));
       assert(inSlot2.hasDoc && !inSlot2.hasImg && inSlot2.floats === 0 && inSlot2.panelKinds.filter((k) => k === 'doc').length === 1, '单击文档未替换到同一个资料窗口：' + JSON.stringify(inSlot2));
       // 切到「右上资料窗口 · 右下参考视图」：资料窗口里已打开的资料保留，右下换成参考视图
@@ -2328,6 +2332,203 @@ async function main() {
         const list = (await mutApi('/api/maps')).maps.filter((m) => m.title === '新手指引 · 范例脑图');
         for (const m of list) await mutApi('/api/maps/' + m.id, { method: 'DELETE' }).catch(() => {});
       } catch { /* ignore */ }
+    }
+  });
+
+  await step('C28', '资料统一交互（materials.js 注册表）：默认单击=本地打开；Shift+单击 / 拖入资料窗口=资料窗口；视频静帧预览可拖；未知新类型回退且可注册扩展', async () => {
+    const created = await mutApi('/api/maps', jsonOpt('POST', { title: '资料交互测试', folder: '' }));
+    await mutApi('/api/maps/' + created.id, jsonOpt('PUT', {
+      title: '资料交互测试',
+      data: { nodeData: { id: 'ur', topic: '资料交互根', children: [
+        { id: 'un1', topic: '资料交互节点', image: { url: assets.pic.url, width: 200, height: 125 }, media: [
+          { kind: 'video', url: assets.video.url, name: 'tiny.mp4' },
+          { kind: 'markdown', url: assets.md.url, name: 'note.md' },
+          { kind: 'hologram', url: assets.md.url, name: '未来资料.dat' },
+        ] },
+        { id: 'un2', topic: '普通节点' },
+      ] }, direction: 1 },
+      links: {},
+    }));
+    try {
+      const p = await newPage(`${mutBase}/?mapId=${created.id}`);
+      await p.waitForFunction(() => window.__mindlink && window.__dock && document.querySelectorAll('#map .me-tpc').length >= 3 && document.querySelectorAll('#map .ml-video-wrap').length === 1 && document.querySelectorAll('#map .ml-doc-chip').length === 2, { timeout: 15000 });
+      await p.evaluate(() => window.__dock.reset());
+      await sleep(600);
+      // 拦截 /api/open：断言「本地打开」调用了系统打开接口，同时避免测试时真的启动系统播放器
+      await p.evaluate(() => {
+        window.__openCalls = [];
+        const orig = window.fetch.bind(window);
+        window.fetch = (input, init) => {
+          const url = typeof input === 'string' ? input : input?.url || '';
+          if (url.startsWith('/api/open')) {
+            let body = null;
+            try { body = JSON.parse(init?.body || 'null'); } catch { /* ignore */ }
+            window.__openCalls.push(body || {});
+            return Promise.resolve(new Response(JSON.stringify({ ok: true, opened: false, file: body?.url || '' }), { status: 200, headers: { 'Content-Type': 'application/json' } }));
+          }
+          return orig(input, init);
+        };
+      });
+      const openCalls = () => p.evaluate(() => window.__openCalls.slice());
+      const dockInfo = () => p.evaluate(() => ({
+        floats: document.querySelectorAll('.dock-float').length,
+        docPanels: window.__dock.summary().panels.filter((x) => x.kind === 'doc').length,
+        floatVideo: !!document.querySelector('.dock-float .docp-video'),
+        floatImg: !!document.querySelector('.dock-float .docp-img'),
+        floatDoc: !!document.querySelector('.dock-float .docp-doc-stage'),
+        title: document.querySelector('.dock-float .df-title')?.textContent || '',
+      }));
+      const chipClick = (name, shift) => p.evaluate((n, sh) => {
+        const el = [...document.querySelectorAll('#map .ml-doc-chip')].find((c) => (c.textContent || '').includes(n));
+        if (!el) return false;
+        el.dispatchEvent(new MouseEvent('click', { bubbles: true, cancelable: true, shiftKey: sh }));
+        return true;
+      }, name, shift);
+      const closeFloat = async () => { await p.keyboard.press('Escape'); await sleep(300); };
+
+      // 0) 画布视频 = 静帧预览卡（不启用原生控件），底部栏 + ⤢ 显式资料窗口按钮，可拖
+      const vinfo = await p.evaluate(() => {
+        const wrap = document.querySelector('#map .ml-video-wrap');
+        const v = wrap?.querySelector('video');
+        return { controls: v?.controls, cap: !!wrap?.querySelector('.ml-video-cap'), name: wrap?.querySelector('.ml-video-name')?.textContent || '', expand: wrap?.querySelector('.ml-expand')?.title || '', draggable: wrap?.draggable, hint: wrap?.title || '' };
+      });
+      assert(vinfo.controls === false && vinfo.cap && /tiny\.mp4/.test(vinfo.name) && vinfo.draggable === true && /资料窗口/.test(vinfo.expand) && /单击：用本地程序打开/.test(vinfo.hint), '画布视频预览卡 / 拖拽 / 提示异常：' + JSON.stringify(vinfo));
+
+      // 1) 默认单击视频：本地打开（POST /api/open），不弹资料窗口
+      let wb = await (await p.$('#map .ml-video-wrap')).boundingBox();
+      await p.mouse.click(wb.x + wb.width / 2, wb.y + Math.min(22, Math.floor(wb.height / 3)));
+      await sleep(450);
+      let calls = await openCalls();
+      let d = await dockInfo();
+      assert(calls.length === 1 && calls[0].url === assets.video.url && d.floats === 0 && d.docPanels === 0, '单击视频应本地打开且不开资料窗口：' + JSON.stringify({ calls, d }));
+
+      // 2) 默认单击文档卡片 / 未知新类型卡片：本地打开，不弹资料窗口
+      assert(await chipClick('note.md', false), '找不到文档卡片');
+      await sleep(400);
+      calls = await openCalls();
+      assert(calls.length === 2 && calls[1].url === assets.md.url, '单击文档卡片应本地打开：' + JSON.stringify(calls));
+      assert(await chipClick('未来资料.dat', false), '找不到未知类型卡片');
+      await sleep(400);
+      calls = await openCalls();
+      assert(calls.length === 3 && calls[2].url === assets.md.url, '单击未知新类型卡片应本地打开：' + JSON.stringify(calls));
+      d = await dockInfo();
+      assert(d.floats === 0 && d.docPanels === 0, '默认单击资料不应打开资料窗口：' + JSON.stringify(d));
+
+      // 3) 默认单击节点图片：本地打开，不弹资料窗口（合成点击走 document 委托，避免节点坐标受视口滚动影响）
+      const n1 = await nodeBoxOf(p, '资料交互节点');
+      let img1 = await n1.$('img');
+      await p.evaluate((el) => el.dispatchEvent(new MouseEvent('click', { bubbles: true, cancelable: true })), img1);
+      await sleep(450);
+      calls = await openCalls();
+      d = await dockInfo();
+      assert(calls.length === 4 && calls[3].url === assets.pic.url && d.floats === 0 && d.docPanels === 0, '单击图片应本地打开且不开资料窗口：' + JSON.stringify({ calls, d }));
+
+      // 4) Shift+单击视频 / 文档 / 未知新类型 / 图片：在资料窗口打开（不触发本地打开）
+      wb = await (await p.$('#map .ml-video-wrap')).boundingBox();
+      await p.keyboard.down('Shift');
+      await p.mouse.click(wb.x + wb.width / 2, wb.y + Math.min(22, Math.floor(wb.height / 3)));
+      await p.keyboard.up('Shift');
+      await p.waitForFunction(() => !!document.querySelector('.dock-float .docp-video'), { timeout: 6000 });
+      await sleep(400);
+      d = await dockInfo();
+      assert(d.floatVideo && /tiny\.mp4/.test(d.title) && (await openCalls()).length === 4, 'Shift+单击视频未在资料窗口打开：' + JSON.stringify(d));
+      await closeFloat();
+      assert((await dockInfo()).floats === 0, 'Esc 未关闭视频资料窗口');
+
+      assert(await chipClick('note.md', true), '找不到文档卡片（Shift）');
+      await p.waitForFunction(() => !!document.querySelector('.dock-float .docp-doc-stage .docp-iframe, .dock-float .docp-doc-stage .docp-doc-text'), { timeout: 8000 });
+      await sleep(300);
+      d = await dockInfo();
+      assert(d.floatDoc && /note\.md/.test(d.title) && (await openCalls()).length === 4, 'Shift+单击文档未在资料窗口打开：' + JSON.stringify(d));
+      await closeFloat();
+
+      assert(await chipClick('未来资料.dat', true), '找不到未知类型卡片（Shift）');
+      await p.waitForFunction(() => !!document.querySelector('.dock-float .docp-doc-stage'), { timeout: 8000 });
+      await sleep(400);
+      d = await dockInfo();
+      assert(d.floatDoc && /未来资料\.dat/.test(d.title) && (await openCalls()).length === 4, 'Shift+单击未知新类型未回退到资料窗口：' + JSON.stringify(d));
+      // 把视频拖到当前（未知资料）资料窗口 → 同窗替换为视频播放
+      const dragVideoToDoc = await p.evaluate(() => {
+        const src = document.querySelector('#map .ml-video-wrap');
+        const target = document.querySelector('.dock-float .docp');
+        if (!src || !target) return null;
+        const dt = new DataTransfer();
+        src.dispatchEvent(new DragEvent('dragstart', { bubbles: true, cancelable: true, dataTransfer: dt }));
+        const payload = dt.getData('application/x-neuron-resource');
+        target.dispatchEvent(new DragEvent('dragover', { bubbles: true, cancelable: true, dataTransfer: dt }));
+        target.dispatchEvent(new DragEvent('drop', { bubbles: true, cancelable: true, dataTransfer: dt }));
+        return payload;
+      });
+      assert(typeof dragVideoToDoc === 'string' && dragVideoToDoc.includes('"kind":"video"'), '视频预览卡未提供可拖拽资料数据：' + String(dragVideoToDoc));
+      await p.waitForFunction(() => !!document.querySelector('.dock-float .docp-video'), { timeout: 6000 });
+      await sleep(400);
+      d = await dockInfo();
+      assert(d.floatVideo && /tiny\.mp4/.test(d.title) && (await openCalls()).length === 4, '拖视频到资料窗口未替换为视频播放：' + JSON.stringify(d));
+      // 再把未知资料卡片拖进来 → 同窗替换回未知资料（通用文档分支不崩溃）
+      const dragChipToDoc = await p.evaluate(() => {
+        const src = [...document.querySelectorAll('#map .ml-doc-chip')].find((c) => (c.textContent || '').includes('未来资料.dat'));
+        const target = document.querySelector('.dock-float .docp');
+        if (!src || !target) return null;
+        const dt = new DataTransfer();
+        src.dispatchEvent(new DragEvent('dragstart', { bubbles: true, cancelable: true, dataTransfer: dt }));
+        const payload = dt.getData('application/x-neuron-resource');
+        target.dispatchEvent(new DragEvent('dragover', { bubbles: true, cancelable: true, dataTransfer: dt }));
+        target.dispatchEvent(new DragEvent('drop', { bubbles: true, cancelable: true, dataTransfer: dt }));
+        return payload;
+      });
+      assert(typeof dragChipToDoc === 'string' && dragChipToDoc.includes('"kind":"hologram"'), '未知新类型卡片拖拽载荷应保留原 kind：' + String(dragChipToDoc));
+      await p.waitForFunction(() => !!document.querySelector('.dock-float .docp-doc-stage'), { timeout: 8000 });
+      await sleep(400);
+      d = await dockInfo();
+      assert(d.floatDoc && /未来资料\.dat/.test(d.title) && !d.floatVideo, '拖未知新资料到资料窗口未替换内容：' + JSON.stringify(d));
+      await closeFloat();
+
+      // Shift+单击图片 → 资料窗口（灯箱）
+      img1 = await (await nodeBoxOf(p, '资料交互节点')).$('img');
+      await p.evaluate((el) => el.dispatchEvent(new MouseEvent('click', { bubbles: true, cancelable: true, shiftKey: true })), img1);
+      await p.waitForFunction(() => !!document.querySelector('.dock-float .docp-img'), { timeout: 6000 });
+      await sleep(350);
+      d = await dockInfo();
+      assert(d.floatImg && (await openCalls()).length === 4, 'Shift+单击图片未在资料窗口打开：' + JSON.stringify(d));
+      await closeFloat();
+
+      // 5) 右侧「附件」行同样遵循统一策略：单击本地打开；Shift+单击资料窗口
+      const textEl = await (await nodeBoxOf(p, '资料交互节点')).$('.text');
+      const tbox = await textEl.boundingBox();
+      await p.mouse.click(tbox.x + tbox.width / 2, tbox.y + tbox.height / 2); await sleep(450);
+      await p.waitForFunction(() => document.querySelectorAll('#mediaList .media-row').length >= 3, { timeout: 5000 });
+      await p.evaluate(() => document.querySelector('#mediaList .media-row')?.click());
+      await sleep(400);
+      calls = await openCalls();
+      d = await dockInfo();
+      assert(calls.length === 5 && calls[4].url === assets.video.url && d.floats === 0, '右侧附件行单击应本地打开：' + JSON.stringify({ calls, d }));
+      await p.evaluate(() => document.querySelector('#mediaList .media-row')?.dispatchEvent(new MouseEvent('click', { bubbles: true, cancelable: true, shiftKey: true })));
+      await p.waitForFunction(() => !!document.querySelector('.dock-float .docp-video'), { timeout: 6000 });
+      await sleep(300);
+      d = await dockInfo();
+      assert(d.floatVideo && (await openCalls()).length === 5, '右侧附件行 Shift+单击未进资料窗口：' + JSON.stringify(d));
+      await closeFloat();
+
+      // 6) 扩展性：页面内动态注册新资料类型 → 立即获得识别 / 策略 / 拖拽 / 资料窗口规格
+      const reg = await p.evaluate(async () => {
+        const m = await import('/static/materials.js');
+        m.registerMaterial({ kind: 'audio', label: '音频', icon: '🎵', docKind: 'doc', group: 'media', file: { mimePrefix: 'audio/', exts: ['mp3', 'm4a', 'wav', 'flac'] } });
+        const spec = m.materialDocSpec({ kind: 'audio', url: '/assets/录音.m4a', name: '录音.m4a' });
+        const payload = m.materialDragPayload({ kind: 'audio', url: '/assets/录音.m4a', name: '录音.m4a' });
+        return {
+          classified: m.classifyMaterialFile({ name: '录音.m4a' })?.kind,
+          label: m.materialLabel('audio'), icon: m.materialIcon('audio'),
+          click: m.resolveMaterialAction('audio', 'click'), modified: m.resolveMaterialAction('audio', 'modified'), drop: m.resolveMaterialAction('audio', 'drop'),
+          specKind: spec?.docKind, specItemKind: spec?.item?.kind, payloadKind: payload?.item?.kind,
+        };
+      });
+      assert(reg.classified === 'audio' && reg.label === '音频' && reg.icon === '🎵' && reg.click === 'local' && reg.modified === 'doc' && reg.drop === 'doc' && reg.specKind === 'doc' && reg.specItemKind === 'audio' && reg.payloadKind === 'audio', '新资料类型扩展注册未自动生效：' + JSON.stringify(reg));
+
+      await p.close();
+      return '单击=本地打开（视频/文档/图片/附件行/未知类型）· Shift+单击 / 拖入=资料窗口 · 视频静帧预览卡可拖 · 未知类型回退 · registerMaterial 扩展生效 OK';
+    } finally {
+      for (const q of await browser.pages()) if (q !== page && q.url().includes('127.0.0.1:5241')) await q.close().catch(() => {});
+      await mutApi('/api/maps/' + created.id, { method: 'DELETE' }).catch(() => {});
     }
   });
 

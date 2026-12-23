@@ -798,3 +798,23 @@ test('底部书签：随脑图保存 / 重新加载 / 清洗脏数据 / 删除�
   assert.equal(reloaded.bookmarks[0].name, '改了名');
   assert.equal(reloaded.bookmarks[0].nodeId, 'n21');
 });
+
+test('附件类型向前兼容：未知但合法的 kind 原样保留，非法 kind 归一为 file', () => {
+  const { vault } = tempVault();
+  const meta = vault.create('未来资料类型');
+  const map = vault.get(meta.id);
+  const rootId = map.data.nodeData.id;
+  map.data.nodeData.children = [{
+    id: 'm1', topic: '附件节点', media: [
+      { kind: 'audio', url: '/assets/录音.m4a', name: '录音.m4a' },
+      { kind: 'hologram-3d', url: '/assets/模型.holo', name: '模型.holo' },
+      { kind: '<script>', url: '/assets/x.bin', name: 'x.bin' },
+      { kind: 'video', url: '/assets/v.mp4', name: 'v.mp4' },
+    ],
+  }];
+  const saved = vault.save(meta.id, { data: map.data, links: {} });
+  const kinds = saved.data.nodeData.children[0].media.map((m) => m.kind);
+  assert.deepEqual(kinds, ['audio', 'hologram-3d', 'file', 'video']);
+  const reloaded = new Vault(vault.dir).get(meta.id);
+  assert.deepEqual(reloaded.data.nodeData.children[0].media.map((m) => m.kind), ['audio', 'hologram-3d', 'file', 'video']);
+});

@@ -112,15 +112,17 @@ try {
     assert(list.maps.length === before + 1 && list.maps.some((m) => m.title === '桌面新建测试'), '新建未落库');
     return '弹窗 → 创建 → 打开成功';
   });
-  await step('DT3', '桌面内打开真实数据媒体地图：图片灯箱 / 视频 / 编辑模式缩放与删除', async () => {
+  await step('DT3', '桌面内打开真实数据媒体地图：Shift+单击图片灯箱 / 视频预览卡 / 编辑模式缩放与删除', async () => {
     await page.goto(`${BASE}/?mapId=${meta.id}`, { waitUntil: 'domcontentloaded' });
     await page.waitForFunction(() => window.neuronDesktop && document.querySelectorAll('#map .me-tpc').length >= 3, { timeout: 20000 });
     await sleep(600);
     const mix = await page.evaluateHandle(() => [...document.querySelectorAll('#map .me-tpc')].find((e) => (e.nodeObj?.topic || '').includes('桌面图文视频')));
     let el = mix.asElement();
     let ib = await (await el.$('img')).boundingBox();
-    // 普通左键 → 灯箱
+    // Shift+左键 → 灯箱（资料窗口）；默认左键 = 本地程序打开
+    await page.keyboard.down('Shift');
     await page.mouse.click(ib.x + ib.width / 2, ib.y + ib.height / 2);
+    await page.keyboard.up('Shift');
     await sleep(500);
     const docImg = await page.evaluate(() => ({
       open: Boolean(document.querySelector('.dock-float .docp-img')?.getAttribute('src')),
