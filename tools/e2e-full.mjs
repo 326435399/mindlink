@@ -501,6 +501,62 @@ async function main() {
     assert(ctx.mapTitle && ctx.nodeId, '搜索结果未跳转聚焦');
     return `命中 ${hits.length} 条，例如「${hits[0].slice(0, 40)}」→ ${ctx.mapTitle}`;
   });
+  await step('C3b', '全局搜索易用性：关键词高亮 / 方向键选择 / Enter 打开 / 最近搜索', async () => {
+    // C3 刚用「骨骼创建」打开过节点并记入最近搜索；空输入框聚焦时应展示最近搜索
+    await page.click('#searchInput');
+    await page.waitForFunction(
+      () => [...document.querySelectorAll('#searchResults .search-recent .si-topic-text')].some((e) => e.textContent.includes('骨骼创建')),
+      { timeout: 4000 }
+    );
+    await page.type('#searchInput', '吸附');
+    await page.waitForFunction(
+      () => document.querySelector('#searchResults .search-head .search-count') && document.querySelectorAll('#searchResults .search-item .search-hl').length > 0,
+      { timeout: 8000 }
+    );
+    const info1 = await page.evaluate(() => ({
+      count: document.querySelector('#searchResults .search-head .search-count')?.textContent || '',
+      hl: document.querySelectorAll('#searchResults .search-item .search-hl').length,
+      activeIdx: [...document.querySelectorAll('#searchResults .search-item')].findIndex((e) => e.classList.contains('active')),
+    }));
+    assert(/找到\s*\d+/.test(info1.count), '未显示结果数量：' + info1.count);
+    assert(info1.hl > 0, '未高亮关键词');
+    assert(info1.activeIdx === 0, '首条结果默认应处于选中态');
+    await page.keyboard.press('ArrowDown');
+    const activeText = await page.evaluate(() => document.querySelector('#searchResults .search-item.active .si-topic-text')?.textContent || '');
+    assert(activeText, '方向键切换后无高亮项');
+    await page.keyboard.press('Enter');
+    await page.waitForFunction(() => !document.getElementById('searchInput').value && window.MindLinkHost?.getContext?.()?.nodeId, { timeout: 10000 });
+    const ctx2 = await page.evaluate(() => window.MindLinkHost.getContext());
+    // 最近搜索：重新聚焦空输入框能看到「吸附」「骨骼创建」，支持点击重搜
+    await page.click('#searchInput');
+    await page.waitForFunction(
+      () => {
+        const texts = [...document.querySelectorAll('#searchResults .search-recent .si-topic-text')].map((e) => e.textContent);
+        return texts.includes('吸附') && texts.includes('骨骼创建');
+      },
+      { timeout: 4000 }
+    );
+    await page.click('#searchResults .search-recent');
+    await page.waitForFunction(
+      () => document.querySelectorAll('#searchResults .search-item:not(.search-recent) .si-topic').length > 0,
+      { timeout: 8000 }
+    );
+    await page.keyboard.press('Escape');
+    const hidden = await page.evaluate(() => document.getElementById('searchResults').classList.contains('hidden'));
+    assert(hidden, 'Esc 未关闭搜索下拉');
+    // 清空最近搜索，保持测试环境干净
+    await page.evaluate(() => {
+      const input = document.getElementById('searchInput');
+      input.value = '';
+      input.dispatchEvent(new Event('input', { bubbles: true }));
+    });
+    await page.waitForFunction(() => !!document.querySelector('#searchResults .search-recent-clear'), { timeout: 4000 });
+    await page.click('#searchResults .search-recent-clear');
+    const recentsAfter = await page.evaluate(() => JSON.parse(localStorage.getItem('neuron.recentSearches.v1') || '[]').length);
+    assert(recentsAfter === 0, '清空最近搜索失败');
+    await page.keyboard.press('Escape');
+    return `数量「${info1.count}」· 高亮 ${info1.hl} 处 · 方向键选中「${activeText.slice(0, 18)}」→ ${ctx2.mapTitle}`;
+  });
   await step('C4', '新建脑图（应用内对话框；Electron 无 prompt 兼容）', async () => {
     const before = (await mutApi('/api/maps')).maps.length;
     await page.click('#btnNew');

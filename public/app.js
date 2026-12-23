@@ -3446,47 +3446,180 @@ async function searchPicker() {
 // ---------------- 全局搜索下拉 ----------------
 let searchTimer = null;
 let searchSeq = 0;
+let searchEntries = []; // 当前可键盘选择的项 [{ el, pick(shiftKey) }]
+let searchActiveIndex = -1;
+let searchListKind = ''; // 'results' | 'recent'
+const RECENT_SEARCH_KEY = 'neuron.recentSearches.v1';
+const MAX_RECENT_SEARCHES = 8;
+
 function hideSearchResults() {
   els.searchResults.classList.add('hidden');
+}
+
+function searchTermsOf(q) {
+  return [...new Set(String(q || '').toLowerCase().split(/\s+/).filter(Boolean))];
+}
+
+/** 把命中关键词的部分包成 <mark>（DOM 节点拼装，不拼 HTML，标题里的特殊字符安全） */
+function appendHighlighted(el, text, terms) {
+  const str = String(text ?? '');
+  const lower = str.toLowerCase();
+  if (!terms.length) { el.appendChild(document.createTextNode(str)); return; }
+  const ranges = [];
+  for (const t of terms) {
+    let from = 0;
+    while (t) {
+      const i = lower.indexOf(t, from);
+      if (i < 0) break;
+      ranges.push([i, i + t.length]);
+      from = i + t.length;
+    }
+  }
+  if (!ranges.length) { el.appendChild(document.createTextNode(str)); return; }
+  ranges.sort((a, b) => a[0] - b[0]);
+  let pos = 0;
+  for (const [s, e] of ranges) {
+    if (s < pos) continue;
+    if (s > pos) el.appendChild(document.createTextNode(str.slice(pos, s)));
+    el.appendChild(make('mark', 'search-hl', str.slice(s, e)));
+    pos = e;
+  }
+  if (pos < str.length) el.appendChild(document.createTextNode(str.slice(pos)));
+}
+
+function getRecentSearches() {
+  try {
+    const arr = JSON.parse(localStorage.getItem(RECENT_SEARCH_KEY) || '[]');
+    return Array.isArray(arr) ? arr.filter((x) => typeof x === 'string' && x.trim()).slice(0, MAX_RECENT_SEARCHES) : [];
+  } catch { return []; }
+}
+
+function rememberSearch(q) {
+  const clean = String(q || '').trim();
+  if (!clean) return;
+  const next = [clean, ...getRecentSearches().filter((x) => x !== clean)].slice(0, MAX_RECENT_SEARCHES);
+  try { localStorage.setItem(RECENT_SEARCH_KEY, JSON.stringify(next)); } catch { /* ignore */ }
+}
+
+function resetSearchEntries(kind = '') {
+  searchEntries = [];
+  searchActiveIndex = -1;
+  searchListKind = kind;
+}
+
+function setSearchActive(idx) {
+  if (!searchEntries.length) { searchActiveIndex = -1; return; }
+  const n = searchEntries.length;
+  const next = ((idx % n) + n) % n;
+  searchEntries.forEach((entry, i) => entry.el.classList.toggle('active', i === next));
+  searchActiveIndex = next;
+  try { searchEntries[next].el.scrollIntoView({ block: 'nearest' }); } catch { /* ignore */ }
+}
+
+function activateSearchEntry(idx, shiftKey = false) {
+  const entry = searchEntries[idx];
+  if (!entry) return false;
+  entry.pick(shiftKey);
+  return true;
+}
+
+/** 输入框为空时显示最近搜索（最多 8 条，可一键重搜 / 清空） */
+function showRecentSearches() {
+  clearTimeout(searchTimer);
+  searchSeq++; // 作废还在路上的搜索结果
+  const recent = getRecentSearches();
+  els.searchResults.innerHTML = '';
+  resetSearchEntries(recent.length ? 'recent' : '');
+  if (!recent.length) { hideSearchResults(); return; }
+  const head = make('div', 'search-head');
+  head.appendChild(make('span', 'search-count', '最近搜索'));
+  const clearBtn = make('button', 'search-recent-clear', '清空');
+  clearBtn.type = 'button';
+  clearBtn.title = '清空最近搜索记录';
+  clearBtn.addEventListener('click', (e) => {
+    e.preventDefault();
+    e.stopPropagation();
+    try { localStorage.removeItem(RECENT_SEARCH_KEY); } catch { /* ignore */ }
+    showRecentSearches();
+    els.searchInput.focus();
+  });
+  head.appendChild(clearBtn);
+  els.searchResults.appendChild(head);
+  recent.forEach((q) => {
+    const item = make('div', 'search-item search-recent');
+    item.setAttribute('role', 'option');
+    const title = make('div', 'si-topic');
+    title.appendChild(make('span', 'search-recent-ico', '🕘'));
+    title.appendChild(make('span', 'si-topic-text', q));
+    item.appendChild(title);
+    item.title = '点击重新搜索「' + q + '」';
+    const run = () => {
+      els.searchInput.value = q;
+      els.searchInput.focus();
+      runGlobalSearch();
+    };
+    item.addEventListener('click', run);
+    els.searchResults.appendChild(item);
+    searchEntries.push({ el: item, pick: run });
+  });
+  els.searchResults.classList.remove('hidden');
 }
 
 async function runGlobalSearch() {
   const q = els.searchInput.value.trim();
   const seq = ++searchSeq;
-  if (!q) { hideSearchResults(); els.searchResults.innerHTML = ''; return; }
+  if (!q) { showRecentSearches(); return; }
+  const terms = searchTermsOf(q);
   try {
     const { results } = await api('/api/search?q=' + encodeURIComponent(q));
     if (seq !== searchSeq) return;
     els.searchResults.innerHTML = '';
+    resetSearchEntries('results');
     if (!results.length) {
-      const item = make('div', 'search-item');
-      item.appendChild(make('div', 'si-meta', '没有找到匹配的节点'));
+      const item = make('div', 'search-item search-empty');
+      item.appendChild(make('div', 'si-meta', '没有找到匹配的节点（试试更短的关键词，或用空格分开多个词）'));
       els.searchResults.appendChild(item);
     } else {
-      for (const r of results) {
+      const head = make('div', 'search-head');
+      head.appendChild(make('span', 'search-count', `找到 ${results.length}${results.length >= 100 ? '+' : ''} 个节点`));
+      head.appendChild(make('span', 'search-keys', '↑↓ 选择 · Enter 打开 · Shift+Enter 新窗口'));
+      els.searchResults.appendChild(head);
+      const pickHit = (r, shiftKey = false) => {
+        rememberSearch(q);
+        hideSearchResults();
+        els.searchInput.value = '';
+        if (shiftKey) openRefWindow({ mapId: r.mapId, nodeId: r.nodeId });
+        else jumpTo(r.mapId, r.nodeId);
+      };
+      results.forEach((r) => {
         const item = make('div', 'search-item');
+        item.setAttribute('role', 'option');
         const title = make('div', 'si-topic');
-        title.appendChild(make('span', '', r.topic));
+        const topicSpan = make('span', 'si-topic-text');
+        appendHighlighted(topicSpan, r.topic, terms);
+        title.appendChild(topicSpan);
         if (r.field === 'note') title.appendChild(make('span', 'badge note', '备注命中'));
         else title.appendChild(make('span', 'badge', '标题命中'));
         item.appendChild(title);
         item.appendChild(make('div', 'si-meta', r.mapTitle));
-        if (r.snippet) item.appendChild(make('div', 'si-snippet', r.snippet));
+        if (r.snippet) {
+          const snippet = make('div', 'si-snippet');
+          appendHighlighted(snippet, r.snippet, terms);
+          item.appendChild(snippet);
+        }
         item.title = '点击在当前窗口打开 · Shift+点击在新窗口打开';
-        item.addEventListener('click', (e) => {
-          hideSearchResults();
-          els.searchInput.value = '';
-          if (e.shiftKey) openRefWindow({ mapId: r.mapId, nodeId: r.nodeId });
-          else jumpTo(r.mapId, r.nodeId);
-        });
+        item.addEventListener('click', (e) => pickHit(r, e.shiftKey));
         els.searchResults.appendChild(item);
-      }
+        searchEntries.push({ el: item, pick: (shiftKey) => pickHit(r, shiftKey) });
+      });
+      setSearchActive(0); // 默认高亮第一条，直接按 Enter 即可打开
     }
     els.searchResults.classList.remove('hidden');
   } catch (err) {
     if (seq !== searchSeq) return;
     els.searchResults.innerHTML = '';
-    els.searchResults.appendChild(make('div', 'search-item', '搜索失败：' + err.message));
+    resetSearchEntries('');
+    els.searchResults.appendChild(make('div', 'search-item search-empty', '搜索失败：' + err.message));
     els.searchResults.classList.remove('hidden');
   }
 }
@@ -4672,14 +4805,39 @@ function bindEvents() {
 
   els.searchInput.addEventListener('input', () => {
     clearTimeout(searchTimer);
+    resetSearchEntries('');
+    const q = els.searchInput.value.trim();
+    if (!q) { showRecentSearches(); return; }
     searchTimer = setTimeout(runGlobalSearch, 160);
   });
   els.searchInput.addEventListener('focus', () => {
+    if (!els.searchInput.value.trim()) { showRecentSearches(); return; }
     if (els.searchResults.children.length) els.searchResults.classList.remove('hidden');
   });
+  // 用 Enter 打开结果后输入框仍保持焦点（值已清空），再点一次输入框不会再触发 focus，这里补上
+  els.searchInput.addEventListener('click', () => {
+    if (!els.searchInput.value.trim()) showRecentSearches();
+  });
   els.searchInput.addEventListener('keydown', (e) => {
-    if (e.key === 'Escape') { hideSearchResults(); els.searchInput.blur(); }
-    if (e.key === 'Enter') { clearTimeout(searchTimer); runGlobalSearch(); }
+    if (e.key === 'Escape') { hideSearchResults(); els.searchInput.blur(); return; }
+    if (e.key === 'ArrowDown' || e.key === 'ArrowUp') {
+      if (!searchEntries.length) return;
+      e.preventDefault();
+      clearTimeout(searchTimer);
+      if (els.searchResults.classList.contains('hidden')) els.searchResults.classList.remove('hidden');
+      if (searchActiveIndex < 0) setSearchActive(e.key === 'ArrowDown' ? 0 : searchEntries.length - 1);
+      else setSearchActive(searchActiveIndex + (e.key === 'ArrowDown' ? 1 : -1));
+      return;
+    }
+    if (e.key === 'Enter') {
+      e.preventDefault();
+      clearTimeout(searchTimer);
+      if (searchActiveIndex >= 0 && activateSearchEntry(searchActiveIndex, e.shiftKey)) return;
+      if (searchListKind === 'results' && activateSearchEntry(0, e.shiftKey)) return;
+      runGlobalSearch();
+      return;
+    }
+    if (e.key === 'Tab') hideSearchResults();
   });
   document.addEventListener('mousedown', (e) => {
     if (!e.target.closest('.search-wrap')) hideSearchResults();
