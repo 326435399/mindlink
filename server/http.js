@@ -5,7 +5,7 @@ import path from 'node:path';
 import { spawn } from 'node:child_process';
 import zlib from 'node:zlib';
 import { fileURLToPath } from 'node:url';
-import { Vault } from './vault.js';
+import { Vault, atomicWriteFileSync } from './vault.js';
 import { readXmindClipboard } from './xmind-clipboard.js';
 import { buildOfflineHtml, offlineExportFileName } from './offline-export.js';
 
@@ -768,7 +768,7 @@ export function createHttpServer(vault) {
           if (!/\.html?$/i.test(target)) target += '.html';
           const out = await buildOfflineHtml(vault, { mapId, nodeId });
           fs.mkdirSync(path.dirname(target), { recursive: true });
-          fs.writeFileSync(target, out.html, 'utf8');
+          atomicWriteFileSync(target, out.html, { encoding: 'utf8' });
           return sendJson(res, 200, {
             ok: true,
             path: target,
@@ -784,16 +784,21 @@ export function createHttpServer(vault) {
 
       if (method === 'POST' && pathname === '/api/export/to') {
         // 桌面版：直接写到用户通过原生「另存为」对话框选定的路径（不经过浏览器下载目录）
-        const body = await readJson(req);
-        const mapId = String(body?.mapId || '');
-        let target = String(body?.path || '');
-        if (!mapId || !target) return sendJson(res, 400, { error: '缺少 mapId 或保存路径' });
-        if (!vault.maps.has(mapId)) return sendJson(res, 404, { error: '脑图不存在' });
-        if (!/\.lcyx$/i.test(target)) target += '.lcyx';
-        const buf = vault.exportBuffer(mapId);
-        fs.mkdirSync(path.dirname(target), { recursive: true });
-        fs.writeFileSync(target, buf);
-        return sendJson(res, 200, { ok: true, path: target, name: path.basename(target), bytes: buf.length });
+        try {
+          const body = await readJson(req);
+          const mapId = String(body?.mapId || '');
+          let target = String(body?.path || '');
+          if (!mapId || !target) return sendJson(res, 400, { error: '缺少 mapId 或保存路径' });
+          if (!vault.maps.has(mapId)) return sendJson(res, 404, { error: '脑图不存在' });
+          if (!/\.lcyx$/i.test(target)) target += '.lcyx';
+          const buf = vault.exportBuffer(mapId);
+          fs.mkdirSync(path.dirname(target), { recursive: true });
+          // 原子写：先写同目录临时文件再改名（Windows 被短暂占用时退避重试），失败不会把用户已有的旧 .lcyx 写成半截
+          atomicWriteFileSync(target, buf);
+          return sendJson(res, 200, { ok: true, path: target, name: path.basename(target), bytes: buf.length });
+        } catch (err) {
+          return sendJson(res, err.status || 500, { error: '导出失败：' + (err.message || '写入文件出错') });
+        }
       }
 
       if (method === 'POST' && pathname === '/api/import/backup/path') {
