@@ -547,6 +547,29 @@ export function createHttpServer(vault) {
         return sendJson(res, 405, { error: 'Method Not Allowed' });
       }
 
+      // 历史版本：列出当前图在 vault/.history/ 里的旧版本快照，可一键恢复（恢复前自动把当前版本也存一份）
+      const historyMatch = pathname.match(/^\/api\/maps\/([\w-]+)\/history$/);
+      if (historyMatch) {
+        if (method !== 'GET') return sendJson(res, 405, { error: 'Method Not Allowed' });
+        try {
+          return sendJson(res, 200, { items: vault.listHistory(historyMatch[1]) });
+        } catch (err) {
+          return sendJson(res, err.status || 500, { error: err.message || '读取历史版本失败' });
+        }
+      }
+      const historyRestoreMatch = pathname.match(/^\/api\/maps\/([\w-]+)\/history\/restore$/);
+      if (historyRestoreMatch) {
+        if (method !== 'POST') return sendJson(res, 405, { error: 'Method Not Allowed' });
+        try {
+          const body = await readJson(req).catch(() => ({}));
+          const saved = vault.restoreHistory(historyRestoreMatch[1], body?.snapshot);
+          broadcast({ type: 'map-saved', id: saved.id, updatedAt: saved.updatedAt, nodeCount: saved.nodeCount }, clientOf(req));
+          return sendJson(res, 200, saved);
+        } catch (err) {
+          return sendJson(res, err.status || 500, { error: err.message || '恢复历史版本失败' });
+        }
+      }
+
       if (method === 'GET' && pathname === '/api/graph/pairs') {
         const a = url.searchParams.get('a') || '';
         const b = url.searchParams.get('b') || '';
