@@ -4699,6 +4699,7 @@ function fileMenuItems() {
     { id: 'save', icon: '💾', label: '保存', desc: '把当前 Neuron 保存到本地 vault（平时也会自动保存）', key: 'Ctrl+S', run: () => manualSave() },
     { id: 'saveas', icon: '📄', label: '另存为 .lcyx 单文件…', desc: '导出自包含单文件（含图片 / 视频 / 文档附件）', key: 'Ctrl+Shift+S', run: () => saveMapAsFile() },
     { sep: true },
+    { id: 'history', icon: '🕘', label: '历史版本…', desc: '查看当前 Neuron 保存前自动保留的旧版本，可一键恢复（恢复前会先保留当前版本）', run: () => openHistoryDialog() },
     { id: 'trash', icon: '🗑', label: '回收站…', desc: '查看最近删除的 Neuron，可一键恢复回库', run: () => openTrashDialog() },
   ];
 }
@@ -4729,6 +4730,7 @@ function trashSizeLabel(bytes) {
 /** 打开回收站弹窗：列出已删除的 Neuron，可逐条恢复回库 */
 async function openTrashDialog() {
   closeTrashDialog();
+  closeHistoryDialog();
   let items = [];
   let loadError = '';
   try {
@@ -4797,6 +4799,98 @@ async function openTrashDialog() {
   document.addEventListener('keydown', trashKeyHandler, true);
   document.body.appendChild(modal);
   trashDialogEl = modal;
+}
+
+// ---------------- 历史版本（当前 Neuron 保存前自动保留的旧版，可一键恢复） ----------------
+let historyDialogEl = null;
+let historyKeyHandler = null;
+
+function closeHistoryDialog() {
+  if (historyDialogEl) { historyDialogEl.remove(); historyDialogEl = null; }
+  if (historyKeyHandler) { document.removeEventListener('keydown', historyKeyHandler, true); historyKeyHandler = null; }
+}
+
+async function openHistoryDialog() {
+  closeHistoryDialog();
+  closeTrashDialog();
+  const mapId = state.currentMapId;
+  if (!mapId) { toast('还没有打开 Neuron，没有历史版本可看', 2200); return; }
+  const mapTitle = state.title;
+  let items = [];
+  let loadError = '';
+  try {
+    const data = await api(`/api/maps/${mapId}/history`);
+    items = Array.isArray(data?.items) ? data.items : [];
+  } catch (err) {
+    loadError = err?.message || String(err);
+  }
+  if (state.currentMapId !== mapId) return; // 读列表期间已切到别的文件
+  const modal = make('div', 'modal trash-modal');
+  modal.id = 'historyModal';
+  modal.setAttribute('role', 'dialog');
+  modal.setAttribute('aria-label', '历史版本');
+  const box = make('div', 'modal-box trash-box');
+  const head = make('div', 'modal-head');
+  head.appendChild(make('span', '', `历史版本 · ${mapTitle}（${items.length}）`));
+  const closeBtn = make('button', 'icon-btn', '×');
+  closeBtn.type = 'button';
+  closeBtn.title = '关闭';
+  closeBtn.addEventListener('click', closeHistoryDialog);
+  head.appendChild(closeBtn);
+  box.appendChild(head);
+  box.appendChild(make('div', 'trash-hint', '每次保存前会把上一版自动留在库目录的 .history 文件夹（每分钟最多 1 份、每张图最多 10 份）。点「恢复」回到那个时间点的内容；恢复前会先把当前版本也存一份，所以恢复错了还能再恢复回来。'));
+  const list = make('div', 'trash-list');
+  if (loadError) {
+    list.appendChild(make('div', 'trash-empty', '读取历史版本失败：' + loadError));
+  } else if (!items.length) {
+    list.appendChild(make('div', 'trash-empty', '还没有历史版本：这张 Neuron 修改保存一次后，旧版会自动留在这里'));
+  } else {
+    for (const it of items) {
+      const row = make('div', 'trash-row');
+      const info = make('div', 'trash-info');
+      info.appendChild(make('div', 'trash-title', it.title + (it.title !== mapTitle ? `（当前标题：${mapTitle}）` : '')));
+      info.appendChild(make('div', 'trash-meta', `${trashDeletedLabel(it.savedAt)} · ${it.nodeCount} 个节点 · ${trashSizeLabel(it.size)}`));
+      row.appendChild(info);
+      const btn = make('button', 'btn trash-restore', '恢复');
+      btn.type = 'button';
+      btn.dataset.snapshot = it.snapshot;
+      btn.addEventListener('click', async () => {
+        btn.disabled = true;
+        try {
+          // 先把当前窗口里还没落盘的修改保存（保存本身会先给当前版本拍快照），再让服务端恢复，避免本地改动被覆盖丢掉
+          if (state.dirty) await saveNow();
+          await api(`/api/maps/${mapId}/history/restore`, jsonOptions('POST', { snapshot: it.snapshot }));
+          if (state.currentMapId === mapId) {
+            await reloadCurrentMapFromServer(mapId, { preserveView: true, reason: 'history-restore' });
+            setSaveStatus('已保存');
+          }
+          toast(`已恢复到 ${trashDeletedLabel(it.savedAt)} 的版本；恢复前的内容已存入历史版本，可再次恢复回来`, 4200);
+          closeHistoryDialog();
+          await loadMaps().catch(() => {});
+        } catch (err) {
+          btn.disabled = false;
+          toast('恢复失败：' + (err?.message || err));
+        }
+      });
+      row.appendChild(btn);
+      list.appendChild(row);
+    }
+  }
+  box.appendChild(list);
+  const actions = make('div', 'url-actions');
+  const closeBottom = make('button', 'btn primary', '关闭');
+  closeBottom.type = 'button';
+  closeBottom.addEventListener('click', closeHistoryDialog);
+  actions.appendChild(closeBottom);
+  box.appendChild(actions);
+  modal.appendChild(box);
+  modal.addEventListener('pointerdown', (e) => { if (e.target === modal) closeHistoryDialog(); });
+  historyKeyHandler = (e) => {
+    if (e.key === 'Escape') { e.preventDefault(); e.stopPropagation(); closeHistoryDialog(); }
+  };
+  document.addEventListener('keydown', historyKeyHandler, true);
+  document.body.appendChild(modal);
+  historyDialogEl = modal;
 }
 function pickXmindFile() {
   if (!els.fileImport) return;
