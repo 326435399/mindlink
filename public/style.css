@@ -344,17 +344,31 @@ body.side-collapsed .sidebar-resizer { display: none; }
   cursor: pointer; pointer-events: auto;
 }
 .map-container .me-tpc > .text .ml-ilink:hover { text-decoration-style: solid; background: var(--accent-soft); border-radius: 3px; }
-.map-container .me-tpc > img { pointer-events: auto; cursor: zoom-in; }
+.map-container .me-tpc > img { pointer-events: auto; cursor: pointer; }
 .map-container .me-tpc > .ml-media,
 .map-container .me-tpc > .ml-media * { pointer-events: auto; }
 .map-container .me-tpc > .ml-media { display: flex; flex-direction: column; gap: 6px; width: 100%; max-width: 100%; margin-top: 8px; }
-.ml-video-wrap { position: relative; width: 100%; border-radius: 7px; overflow: hidden; background: #0f141c; border: 1px solid #d3e1d7; }
-.ml-video-wrap video { display: block; width: 100%; max-width: 100%; max-height: 200px; background: #000; cursor: default; }
+.ml-video-wrap { position: relative; width: 100%; border-radius: 7px; overflow: hidden; background: #0f141c; border: 1px solid #d3e1d7; cursor: pointer; user-select: none; }
+.ml-video-wrap video { display: block; width: 100%; max-width: 100%; max-height: 200px; background: #000; cursor: pointer; pointer-events: none; object-fit: contain; }
+/* 画布内视频只做静帧预览：底部渐变条（▶ 本地播放 + 文件名），单击 = 本地播放器，Shift+单击 / ⤢ / 拖入资料窗口 = 资料窗口 */
+.ml-video-cap {
+  position: absolute; left: 0; right: 0; bottom: 0; z-index: 2; display: flex; align-items: center; gap: 6px;
+  padding: 14px 8px 5px; background: linear-gradient(to top, rgba(8, 12, 18, .78), rgba(8, 12, 18, 0));
+  color: #fff; font-size: 11.5px; line-height: 1.2; pointer-events: none;
+}
+.ml-video-play {
+  flex: none; width: 20px; height: 20px; border-radius: 50%; background: rgba(255, 255, 255, .92); color: #1d2a22;
+  display: inline-flex; align-items: center; justify-content: center; font-size: 10px; padding-left: 1px; box-sizing: border-box;
+}
+.ml-video-name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; text-shadow: 0 1px 2px rgba(0, 0, 0, .5); }
+.ml-video-wrap:hover { border-color: var(--accent); }
+.ml-video-wrap:hover .ml-video-play { background: #fff; color: var(--accent-strong); }
 .ml-expand {
-  position: absolute; top: 6px; right: 6px; width: 24px; height: 24px; border-radius: 6px; border: 0;
+  position: absolute; top: 6px; right: 6px; z-index: 9; width: 24px; height: 24px; border-radius: 6px; border: 0;
   background: rgba(15, 20, 28, .66); color: #fff; cursor: pointer; font-size: 13px; line-height: 1;
   display: inline-flex; align-items: center; justify-content: center;
 }
+.material-dragging { opacity: .55; }
 .ml-expand:hover { background: rgba(15, 20, 28, .88); }
 .ml-doc-chip, .ml-link-card {
   display: flex; align-items: center; gap: 6px; width: 100%; max-width: 100%; box-sizing: border-box; padding: 5px 9px; border-radius: 7px;
@@ -379,10 +393,9 @@ body.side-collapsed .sidebar-resizer { display: none; }
 .map-container .me-tpc.has-media > .text { display: block; overflow-wrap: anywhere; }
 .map-container .me-tpc.has-text > .ml-media { margin-top: 8px; padding-top: 8px; border-top: 1px dashed #d7e5db; }
 
-/* Shift 按住时：本地视频的原生播放控件让出点击，点击落到包装层上（Shift+单击 = 用系统默认播放器打开） */
-body.shift-held .map-container .ml-video-wrap video { pointer-events: none; }
+/* Shift 按住时：视频卡片显示提示（Shift+单击 = 在资料窗口打开） */
 body.shift-held .map-container .ml-video-wrap::after {
-  content: '↗ Shift+单击：用系统默认播放器打开'; position: absolute; inset: 0; z-index: 3;
+  content: '⧉ Shift+单击：在资料窗口打开'; position: absolute; inset: 0; z-index: 3;
   display: flex; align-items: center; justify-content: center; padding: 0 8px; text-align: center;
   background: rgba(15, 20, 28, .68); color: #fff; font-size: 12px; line-height: 1.5; pointer-events: none;
 }

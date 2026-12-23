@@ -12,6 +12,20 @@ import {
 } from '/static/rich-runs.js';
 import { assetPathOf, openWithSystemApp } from '/static/open-utils.js';
 import { createDock } from '/static/dock.js';
+import {
+  MATERIAL_ACTIONS,
+  materialDef,
+  materialLabel,
+  materialIcon,
+  materialDocSpec,
+  materialInteractionHint,
+  materialDragPayload,
+  materialPanelKey,
+  resolveMaterialAction,
+  normalizeMaterialItem,
+  classifyMaterialFile,
+  materialTitle,
+} from '/static/materials.js';
 
 const PAGE_PARAMS = new URLSearchParams(location.search);
 // 所有窗口（主窗口 / 参考窗）都是完整功能的工作窗口（可编辑、可连主窗）；ref 只标记「从链接 / 参考窗打开」
@@ -247,15 +261,52 @@ async function openExternally(url, title = '') {
   }
 }
 
-// 媒体项（视频 / 视频链接 / 文档）：单击走内置查看器，Shift+单击走外部（系统默认程序 / 浏览器）
-function openMediaByClick(item, e) {
-  if (!item) return;
-  if (e?.shiftKey) {
-    if (item.kind === 'url') window.open(item.url, '_blank', 'noopener');
-    else openExternally(item.url, item.name || item.title || mediaLabel(item));
-    return;
+// ---------------- 资料统一交互入口（规则全部来自 /static/materials.js 注册表） ----------------
+// 默认单击 = 本地打开（系统默认程序 / 浏览器）；Shift+单击 = 资料窗口；显式按钮 / 菜单 = 资料窗口；拖进资料窗口见 drop 处理
+function openMaterialLocally(item) {
+  const norm = normalizeMaterialItem(item);
+  if (!norm?.url) return false;
+  // 统一交给 openExternally：同源 /assets/（含 img.src 的绝对地址）→ POST /api/open 用系统默认程序；
+  // 外部 http(s) 链接（视频网站等）→ 浏览器新标签页
+  openExternally(norm.url, materialTitle(norm) || materialLabel(norm));
+  return true;
+}
+
+function openMaterialInDoc(item) {
+  const spec = materialDocSpec(item);
+  if (spec) return openDocPanel(spec);
+  return null;
+}
+
+/** 触发一次资料打开（e.shiftKey =「修饰单击」；默认按注册表策略决定本地打开或资料窗口） */
+function activateMaterial(item, e) {
+  const norm = normalizeMaterialItem(item);
+  if (!norm) return null;
+  const trigger = e?.shiftKey ? 'modified' : 'click';
+  if (resolveMaterialAction(norm, trigger) === MATERIAL_ACTIONS.LOCAL) {
+    openMaterialLocally(norm);
+    return null;
   }
-  openMediaItem(item);
+  return openMaterialInDoc(norm);
+}
+
+// 兼容旧调用名（内部都走注册表策略）
+function openMediaByClick(item, e) {
+  return activateMaterial(item, e);
+}
+
+/** 给任意资料元素挂上「拖到资料窗口」能力（统一载荷由注册表生成） */
+function bindMaterialDrag(el, item, title) {
+  if (!el) return;
+  el.draggable = true;
+  el.addEventListener('dragstart', (e) => {
+    if (state.editMode && materialDef(item).docKind === 'video') { e.preventDefault(); return; }
+    const payload = materialDragPayload(item, title ? { title } : {});
+    if (!payload) { e.preventDefault(); return; }
+    setResourceDrag(e, payload);
+    el.classList.add('material-dragging');
+  });
+  el.addEventListener('dragend', () => el.classList.remove('material-dragging'));
 }
 
 // ---------------- 复制文本 / 资源文件路径 / 打开文件所在位置 ----------------
@@ -1653,16 +1704,16 @@ function renderImageSection(node) {
     preview.alt = '节点图片';
     preview.draggable = true;
     preview.addEventListener('dragstart', (e) => {
-      setResourceDrag(e, { r: 'asset', item: { kind: 'image', url: img.url, name: node.topic || '图片' }, title: node.topic || '图片' });
+      const payload = materialDragPayload({ kind: 'image', url: img.url, name: node.topic || '图片' }, { title: node.topic || '图片' });
+      if (payload) setResourceDrag(e, payload);
     });
-    preview.title = '单击：内置放大查看 · Shift+单击：用系统默认程序打开 · 右键：更多';
+    preview.title = materialInteractionHint({ kind: 'image' }) + ' · 右键：更多';
     preview.addEventListener('click', (e) => {
-      if (e.shiftKey) openExternally(img.url, '图片');
-      else if (state.editMode) {
+      if (state.editMode) {
         const el = findNodeElement(node.id);
         if (el) selectTpc(el);
         toast('编辑模式：请在画布上拖图片右下角的蓝色手柄调整大小', 2400);
-      } else openLightbox(img.url, { caption: node.topic || '' });
+      } else activateMaterial({ kind: 'image', url: img.url, name: node.topic || '图片' }, e);
     });
     preview.addEventListener('contextmenu', (e) => {
       e.preventDefault();
@@ -1672,7 +1723,7 @@ function renderImageSection(node) {
     els.nodeImageBox.appendChild(preview);
     const isGif = /\.gif(\?|$)/i.test(img.url);
     els.nodeImageBox.appendChild(
-      make('div', 'img-meta', `已嵌入 ${img.width}×${img.height}${isGif ? ' · GIF 动图' : ''} · 单击放大 · Shift+单击外部打开`)
+      make('div', 'img-meta', `已嵌入 ${img.width}×${img.height}${isGif ? ' · GIF 动图' : ''} · 单击本地打开 · Shift+单击资料窗口`)
     );
     els.btnRemoveImage.classList.remove('hidden');
   } else {
@@ -1682,25 +1733,13 @@ function renderImageSection(node) {
 }
 
 // ---------------- 视频 / 文档附件（右侧列表 + 节点内渲染） ----------------
-const DOC_ICON = { markdown: '📝', txt: '📄', text: '📄', pdf: '📕', docx: '📘', doc: '📘', file: '📎' };
-const DOC_LABEL = { markdown: 'Markdown', txt: '纯文本', text: '纯文本', pdf: 'PDF', docx: 'Word 文档', doc: '旧版 Word', file: '文档' };
-
+// 资料标签 / 图标统一来自注册表（扩展新类型无需改这里）
 function mediaLabel(item) {
-  if (!item) return '';
-  if (item.kind === 'video') return '视频';
-  if (item.kind === 'url') {
-    if (item.provider === 'bilibili') return 'B站视频链接';
-    if (item.provider === 'youtube') return 'YouTube 视频链接';
-    return '外部视频直链';
-  }
-  return DOC_LABEL[item.kind] || '文档';
+  return item ? materialLabel(item) : '';
 }
 
 function mediaIcon(item) {
-  if (!item) return '📎';
-  if (item.kind === 'video') return '🎬';
-  if (item.kind === 'url') return '▶';
-  return DOC_ICON[item.kind] || '📎';
+  return item ? materialIcon(item) : '📎';
 }
 
 function formatBytes(n) {
@@ -1734,15 +1773,10 @@ function renderMediaSection(node) {
       removeMediaFromNode(node.id, item);
     });
     row.appendChild(remove);
-    // 统一约定：单击内置查看 / 播放；Shift+单击用系统默认程序打开（视频链接用浏览器打开网页）；右键更多
-    row.title = item.kind === 'url'
-      ? '单击：内置播放器播放 · Shift+单击：用浏览器打开视频网页 · 右键：更多'
-      : `单击：内置查看（${mediaLabel(item)}）· Shift+单击：用系统默认程序打开 · 右键：更多`;
-    row.draggable = true;
-    row.addEventListener('dragstart', (e) => {
-      setResourceDrag(e, { r: 'asset', item, title: item.name || item.title || (item.kind === 'url' ? '视频链接' : '文档') });
-    });
-    row.addEventListener('click', (e) => openMediaByClick(item, e));
+    // 统一约定（见 materials.js）：单击 = 本地打开；Shift+单击 = 资料窗口；拖到资料窗口同样打开
+    row.title = materialInteractionHint(item) + ' · 右键：更多';
+    bindMaterialDrag(row, item);
+    row.addEventListener('click', (e) => activateMaterial(item, e));
     row.addEventListener('contextmenu', (e) => {
       e.preventDefault();
       e.stopPropagation();
@@ -1761,8 +1795,13 @@ function openMediaRowMenu(ctx, x, y) {
   const isUrl = ctx.item.kind === 'url';
   if (els.mrExternal) {
     els.mrExternal.textContent = isUrl
-      ? '🌐 用浏览器打开网页（Shift+单击）'
-      : '↗ 用系统默认程序打开（Shift+单击）';
+      ? '🌐 用浏览器打开视频网页（默认单击）'
+      : '↗ 用系统默认程序打开（默认单击）';
+  }
+  if (els.mrOpen) {
+    els.mrOpen.textContent = isUrl
+      ? '👁 在资料窗口播放（Shift+单击）'
+      : '👁 在资料窗口查看 / 播放（Shift+单击）';
   }
   els.mrLocate?.classList.toggle('hidden', isUrl);
   els.mrEdit?.classList.toggle('hidden', ctx.item.kind !== 'video');
@@ -1788,9 +1827,11 @@ function openAssetMenu(ctx, x, y) {
   const item = ctx.item;
   const isUrl = item.kind === 'url';
   if (els.amOpen) {
-    els.amOpen.textContent = item.kind === 'video' ? '👁 内置播放视频' : isUrl ? '▶ 用内置播放器播放' : '👁 内置阅读文档';
+    els.amOpen.textContent = item.kind === 'video'
+      ? '👁 在资料窗口播放视频（Shift+单击）'
+      : isUrl ? '▶ 在资料窗口播放（Shift+单击）' : '👁 在资料窗口阅读文档（Shift+单击）';
   }
-  if (els.amExternal) els.amExternal.textContent = isUrl ? '🌐 用浏览器打开网页' : '↗ 用系统默认程序打开';
+  if (els.amExternal) els.amExternal.textContent = isUrl ? '🌐 用浏览器打开视频网页（默认单击）' : '↗ 用系统默认程序打开（默认单击）';
   els.amLocate?.classList.toggle('hidden', isUrl);
   if (els.amCopyPath) els.amCopyPath.textContent = isUrl ? '📋 复制链接' : '📋 复制文件路径';
   const canEditVideo = item.kind === 'video' && !ctx.fromModal && !ctx.fromFloat;
@@ -1844,8 +1885,7 @@ async function removeMediaFromNode(nodeId, item) {
 }
 
 function isVideoFile(file) {
-  return /^video\//i.test(file?.type || '')
-    || /\.(mp4|webm|m4v|mov|mkv|ts|m2ts|mts|avi|wmv|flv|ogv|ogg|3gp|mpg|mpeg)$/i.test(file?.name || '');
+  return classifyMaterialFile(file)?.kind === 'video';
 }
 
 function makeVideoFallback(item) {
@@ -1856,12 +1896,14 @@ function makeVideoFallback(item) {
   a.target = '_blank';
   a.rel = 'noopener';
   a.textContent = '下载 / 用本地播放器打开';
+  a.addEventListener('click', (e) => e.stopPropagation());
   fb.appendChild(a);
   return fb;
 }
 
 function isDocFile(file) {
-  return /\.(md|markdown|txt|pdf|docx|doc)$/i.test(file?.name || '');
+  const kind = classifyMaterialFile(file)?.kind;
+  return Boolean(kind && ['markdown', 'txt', 'pdf', 'docx', 'doc'].includes(kind));
 }
 
 async function attachVideoToNode(nodeId, file) {
@@ -1879,7 +1921,7 @@ async function attachVideoToNode(nodeId, file) {
     const item = { kind: 'video', url: saved.url, name: saved.name || file.name || 'video.mp4', size: saved.size || file.size || 0 };
     if (saved.converted) await addMediaAndSave(nodeId, item, `已把 ${String(saved.convertedFrom || ext || '').toUpperCase()} 转成 MP4 并嵌入，可直接播放`);
     else if (saved.needsPlayer) await addMediaAndSave(nodeId, item, '浏览器不能直接播放这个格式，已保存为视频附件（可下载用本地播放器打开）');
-    else await addMediaAndSave(nodeId, item, '已嵌入视频，节点内可直接播放');
+    else await addMediaAndSave(nodeId, item, '已添加视频：单击本地播放器打开 · Shift+单击 / 拖到资料窗口播放');
   } catch (err) {
     toast('视频添加失败：' + err.message);
   }
@@ -1904,8 +1946,8 @@ async function attachDocToNode(nodeId, file) {
       size: saved.size || file.size || 0,
     };
     const hint = ext === 'doc'
-      ? '已添加（旧版 .doc 内置无法预览；Shift+单击卡片可用系统默认程序打开）'
-      : '已添加文档：单击卡片内置阅读 · Shift+单击用系统默认程序打开';
+      ? '已添加（旧版 .doc 默认用本地程序打开；Shift+单击在资料窗口查看）'
+      : '已添加文档：单击用本地程序打开 · Shift+单击在资料窗口阅读';
     await addMediaAndSave(nodeId, item, hint);
   } catch (err) {
     toast('文档添加失败：' + err.message);
@@ -1975,7 +2017,7 @@ function confirmAddExternalVideo() {
   }
   const url = els.urlInput.value.trim();
   closeUrlModal();
-  addMediaAndSave(nodeId, { kind: 'url', provider: parsed.provider, url, title: parsed.title }, '已添加视频链接：单击用内置播放器播放 · Shift+单击用浏览器打开视频网页');
+  addMediaAndSave(nodeId, { kind: 'url', provider: parsed.provider, url, title: parsed.title }, '已添加视频链接：单击用浏览器打开 · Shift+单击在资料窗口播放');
 }
 
 // ---------------- 资料窗口（图片 / 视频 / 文档 / 外链 / 脑图 统一的内置查看面板） ----------------
@@ -1995,26 +2037,12 @@ function setResourceDrag(e, res) {
 }
 
 function docSpecForItem(item, extra = {}) {
-  if (!item) return null;
-  if (item.kind === 'video') {
-    return { docKind: 'video', title: item.name || '视频', item: { kind: 'video', url: item.url, name: item.name || '', size: item.size || 0 }, ...extra };
-  }
-  if (item.kind === 'url') {
-    return { docKind: 'url', title: item.title || '视频链接', item: { ...item }, ...extra };
-  }
-  if (item.kind === 'image') {
-    return { docKind: 'image', title: extra.title || item.name || item.title || '图片', src: item.url || item.src || '', caption: extra.title || item.name || '', ...extra };
-  }
-  return { docKind: 'doc', title: item.name || item.title || '文档', item: { ...item }, ...extra };
+  const spec = materialDocSpec(item, extra);
+  return spec;
 }
 
 function docPanelKey(spec) {
-  const s = spec || {};
-  if (s.docKind === 'image') return 'image:' + String(s.src || '');
-  if (s.docKind === 'map') return 'map:' + String(s.mapId || '') + (s.nodeId ? '#' + s.nodeId : '');
-  if (s.docKind === 'player') return 'player:' + String(s.src || s.embedSrc || '');
-  if (s.item) return `${s.docKind}:${String(s.item.url || s.item.name || '')}`;
-  return `${s.docKind || 'doc'}:${String(s.title || '')}`;
+  return materialPanelKey(spec);
 }
 
 function docTitleText(title) {
@@ -2072,7 +2100,7 @@ function openDocPanel(spec, opts = {}) {
     return existing;
   }
   // 布局里有停靠的「资料窗口」槽位（例如「左脑图 · 右上资料窗口 · 右下网络图」模板，或菜单「资料窗口（待放入资料）」）：
-  // 单击图片 / 视频 / 文档就在这个窗口里打开（之后点别的资料会替换窗口里的内容），不再弹浮动窗；去掉槽位（关掉 / 拖成浮窗）后才恢复浮动
+  // 资料窗口（含停靠槽位）接住 Shift+单击 / 拖入的资料（之后点别的资料会替换窗口里的内容）；去掉槽位后才恢复浮动
   const slot = opts.float === false ? null : findDockedDocSlot();
   if (slot) {
     slot.params = { ...spec, slot: true, key };
@@ -2148,8 +2176,8 @@ function renderDocPanel(panel, body) {
     root.appendChild(bar);
     const stage = make('div', 'docp-stage docp-slot-stage');
     stage.appendChild(make('div', 'docp-slot-ico', '📄'));
-    stage.appendChild(make('div', 'docp-slot-h', '把资料拖到这里，或直接单击脑图里的资料'));
-    stage.appendChild(make('div', 'docp-slot-p', '单击图片 / 视频 / 文档 / 视频链接，会直接在这个资料窗口里打开；也可以从左侧「Neuron 库」、搜索结果、右侧「附件」按住左键拖进来（拖到窗口上会替换当前内容）。'));
+    stage.appendChild(make('div', 'docp-slot-h', '把资料拖到这里，或按住 Shift 单击脑图里的资料'));
+    stage.appendChild(make('div', 'docp-slot-p', '默认单击资料会用本地程序打开；按住 Shift 单击（或按住左键拖进来）就在这个资料窗口里打开。也可以从左侧「Neuron 库」、搜索结果、右侧「附件」拖进来（拖到窗口上会替换当前内容）。'));
     const chips = make('div', 'docp-slot-chips');
     for (const [ic, tx] of [['🖼', '图片'], ['🎬', '视频'], ['📝', '文档'], ['🌐', '外链'], ['🧠', '脑图']]) chips.appendChild(make('span', 'docp-slot-chip', ic + ' ' + tx));
     stage.appendChild(chips);
@@ -2159,7 +2187,7 @@ function renderDocPanel(panel, body) {
 
   if (p.docKind === 'image') {
     docToolbar(root, panel, [
-      { label: '↗ 用系统默认程序打开', title: '用系统默认程序打开这张图片（等同 Shift+单击）', onClick: () => openExternally(p.src, title) },
+      { label: '↗ 用系统默认程序打开', title: '用系统默认程序打开这张图片（等同默认单击）', onClick: () => openExternally(p.src, title) },
     ]);
     const stage = make('div', 'docp-stage docp-img-stage');
     const img = document.createElement('img');
@@ -2167,10 +2195,10 @@ function renderDocPanel(panel, body) {
     img.src = p.src;
     img.alt = title;
     img.draggable = false;
-    img.title = '单击切换「适应窗口 / 原始大小」 · Shift+单击用系统默认程序打开 · 右键：更多';
+    img.title = '单击切换「适应窗口 / 原始大小」 · 右键：更多';
     stage.appendChild(img);
     root.appendChild(stage);
-    root.appendChild(make('div', 'docp-hint', '单击图片切换「适应窗口 / 原始大小」 · Shift+单击用系统默认程序打开 · 右键：查看 / 复制 / 打开位置'));
+    root.appendChild(make('div', 'docp-hint', '单击图片切换「适应窗口 / 原始大小」 · 右键：查看 / 复制 / 打开位置'));
     stage.addEventListener('click', (e) => {
       if (e.shiftKey) { openExternally(p.src, title); return; }
       stage.classList.toggle('actual');
@@ -2200,7 +2228,7 @@ function renderDocPanel(panel, body) {
     docToolbar(root, panel, [
       pipBtn,
       { label: '↗ 独立窗口', title: '在新的独立浏览器窗口打开播放器（可并排 / 拖到副屏，主窗口关掉也能继续播）', onClick: () => openPlayerWindow(item, video.currentTime || 0) },
-      { label: '↗ 用系统默认程序打开', title: '用系统默认程序打开原视频（等同 Shift+单击）', onClick: () => openExternally(item.url, title) },
+      { label: '↗ 用系统默认程序打开', title: '用系统默认程序打开原视频（等同默认单击）', onClick: () => openExternally(item.url, title) },
     ]);
     const wrap = make('div', 'docp-stage docp-video-stage');
     wrap.appendChild(video);
@@ -2209,7 +2237,7 @@ function renderDocPanel(panel, body) {
     wrap.appendChild(fb);
     video.addEventListener('error', () => { wrap.classList.add('video-failed'); fb.classList.remove('hidden'); });
     root.appendChild(wrap);
-    root.appendChild(make('div', 'docp-hint', '可拖标题栏移动 / 拖边框缩放 / 拖到主窗口边缘分屏 · 右键：更多 · 按住 Shift+单击用系统默认程序打开'));
+    root.appendChild(make('div', 'docp-hint', '可拖标题栏移动 / 拖边框缩放 / 拖到主窗口边缘分屏 · 右键：更多'));
     wrap.addEventListener('contextmenu', (e) => {
       e.preventDefault();
       e.stopPropagation();
@@ -2227,7 +2255,7 @@ function renderDocPanel(panel, body) {
     bodyVideo.autoplay = true;
     bodyVideo.playsInline = true;
     const tools = [
-      { label: '🌐 用浏览器打开', title: '在浏览器打开这个视频网页（等同 Shift+单击）', onClick: () => window.open(item.url, '_blank', 'noopener') },
+      { label: '🌐 用浏览器打开', title: '在浏览器打开这个视频网页（等同默认单击）', onClick: () => window.open(item.url, '_blank', 'noopener') },
       { label: '↗ 独立窗口', title: '在新的独立浏览器窗口打开播放器', onClick: () => openPlayerWindow(item, embed?.type === 'video' ? (bodyVideo.currentTime || 0) : 0) },
     ];
     docToolbar(root, panel, tools);
@@ -2305,7 +2333,7 @@ function renderDocPanel(panel, body) {
   docToolbar(root, panel, [
     {
       label: item.kind === 'url' ? '🌐 用浏览器打开' : '↗ 用系统默认程序打开',
-      title: '用系统默认程序打开原文件（等同 Shift+单击）',
+      title: '用系统默认程序打开原文件（等同默认单击）',
       onClick: () => { if (item.kind === 'url') window.open(item.url, '_blank', 'noopener'); else openExternally(item.url, title); },
     },
   ]);
@@ -2451,16 +2479,13 @@ function registerDocPanelKind() {
   });
 }
 
+// 显式「在资料窗口打开」（菜单 / 按钮用；默认单击的本地打开走 activateMaterial）
 function openMediaItem(item) {
-  const spec = docSpecForItem(item);
-  if (spec) return openDocPanel(spec);
-  return null;
+  return openMaterialInDoc(item);
 }
 
 function openDocumentItem(item) {
-  const spec = docSpecForItem(item);
-  if (spec) return openDocPanel(spec);
-  return null;
+  return openMaterialInDoc(item);
 }
 
 function playerUrlForItem(item, startAt = 0) {
@@ -2913,10 +2938,11 @@ function renderNodeMedia(el, node) {
   }
   const box = make('div', 'ml-media');
   for (const item of media) {
-    if (item.kind === 'video') {
+    const def = materialDef(item);
+    if (def.docKind === 'video') {
       const wrap = make('div', 'ml-video-wrap');
       wrap.__mlItem = item;
-      wrap.title = '单击视频播放 / 暂停 · Shift+单击：用系统默认播放器打开 · 右键：外部程序 / 所在位置 / 复制路径';
+      wrap.title = materialInteractionHint(item) + ' · 右键：资料窗口播放 / 本地打开 / 编辑模式';
       const customW = Number(item.width);
       const customH = Number(item.height);
       if (customW > 0) {
@@ -2926,11 +2952,16 @@ function renderNodeMedia(el, node) {
       if (customH > 0) {
         wrap.style.height = Math.round(customH) + 'px';
       }
+      // 画布只显示静帧预览卡（不启用原生控制条），这样单击不会被播放控件吞掉：
+      // 单击 = 本地播放器打开；Shift+单击 / ⤢ / 拖到资料窗口 = 资料窗口播放；编辑模式仍可拖手柄缩放
       const video = document.createElement('video');
       video.src = item.url;
-      video.controls = true;
       video.preload = 'metadata';
       video.playsInline = true;
+      video.muted = true;
+      video.draggable = false;
+      video.tabIndex = -1;
+      video.setAttribute('aria-hidden', 'true');
       video.title = item.name || '视频';
       if (customH > 0) {
         video.style.height = '100%';
@@ -2941,50 +2972,60 @@ function renderNodeMedia(el, node) {
         wrap.classList.add('video-failed');
         if (!wrap.querySelector('.ml-video-fallback')) wrap.appendChild(makeVideoFallback(item));
       });
-      // Shift+单击视频（不含右下角放大按钮）：用系统默认播放器打开
-      wrap.addEventListener('click', (e) => {
-        if (!e.shiftKey || e.target.closest?.('.ml-expand')) return;
-        e.preventDefault();
-        e.stopPropagation();
-        try { video.pause(); } catch { /* ignore */ }
-        openExternally(item.url, item.name || '视频');
-      }, true);
+      video.addEventListener('loadedmetadata', () => {
+        try {
+          if (Number.isFinite(video.duration) && video.duration > 0) video.currentTime = Math.min(0.15, video.duration / 2);
+        } catch { /* ignore */ }
+      });
       wrap.appendChild(video);
+      const cap = make('div', 'ml-video-cap');
+      cap.appendChild(make('span', 'ml-video-play', '▶'));
+      cap.appendChild(make('span', 'ml-video-name', truncateText(item.name || '视频', 26)));
+      wrap.appendChild(cap);
       const expand = make('button', 'ml-expand', '⤢');
       expand.type = 'button';
-      expand.title = '内置放大播放（Shift+单击：用系统默认播放器打开）';
+      expand.title = '在资料窗口里播放（显式按钮；Shift+单击视频同效）';
       expand.addEventListener('click', (e) => {
         e.preventDefault();
         e.stopPropagation();
-        try { video.pause(); } catch { /* ignore */ }
-        if (e.shiftKey) openExternally(item.url, item.name || '视频');
-        else openMediaItem(item);
+        if (state.editMode) return;
+        openMaterialInDoc(item);
       });
       wrap.appendChild(expand);
+      bindMaterialDrag(wrap, item);
+      wrap.addEventListener('click', (e) => {
+        if (e.target.closest?.('.ml-expand')) return;
+        if (state.editMode) return;
+        e.preventDefault();
+        e.stopPropagation();
+        activateMaterial(item, e);
+      });
       box.appendChild(wrap);
-    } else if (item.kind === 'url') {
+    } else if (def.docKind === 'url') {
       const card = make('div', 'ml-link-card');
       card.__mlItem = item;
-      card.title = '单击：用内置播放器播放 · Shift+单击：用浏览器打开视频网页 · 右键：更多：' + (item.title || item.url);
+      card.title = materialInteractionHint(item) + ' · 右键：更多：' + (item.title || item.url);
       card.appendChild(make('span', 'ml-ico', '▶'));
       card.appendChild(make('span', 'ml-name', item.title || mediaLabel(item)));
+      bindMaterialDrag(card, item);
       card.addEventListener('click', (e) => {
         e.preventDefault();
         e.stopPropagation();
-        // 统一约定：单击内置播放器（弹窗 iframe）播放；Shift+单击用浏览器打开视频网页
-        openMediaByClick(item, e);
+        activateMaterial(item, e);
       });
       box.appendChild(card);
     } else {
+      // 文档与其它（含以后扩展的）资料类型：统一附件卡片；拖拽 / 单击策略自动生效
       const chip = make('div', 'ml-doc-chip');
       chip.__mlItem = item;
-      chip.title = '单击：内置阅读 · Shift+单击：用系统默认程序打开 · 右键：所在位置 / 复制路径：' + (item.name || '');
+      chip.title = materialInteractionHint(item) + ' · 右键：更多：' + (item.name || '');
       chip.appendChild(make('span', 'ml-ico', mediaIcon(item)));
       chip.appendChild(make('span', 'ml-name', item.name || mediaLabel(item)));
+      bindMaterialDrag(chip, item);
       chip.addEventListener('click', (e) => {
         e.preventDefault();
         e.stopPropagation();
-        openMediaByClick(item, e);
+        activateMaterial(item, e);
       });
       box.appendChild(chip);
     }
@@ -3110,9 +3151,21 @@ function applyNodeEnhancements() {
       el.classList.toggle('has-media', hasMedia);
       el.classList.toggle('has-text', hasText);
       const imgEl = el.querySelector(':scope > img');
-      if (imgEl) imgEl.title = state.editMode
-        ? '编辑模式：拖右下角的蓝色手柄调整图片大小 · Shift+单击：用系统默认程序打开 · 右键：退出编辑模式 / 删除图片'
-        : '单击：内置放大查看 · Shift+单击：用系统默认程序打开 · 右键：更多（进入编辑模式可拖动调整大小 / 删除图片）';
+      if (imgEl) {
+        imgEl.title = state.editMode
+          ? '编辑模式：拖右下角的蓝色手柄调整图片大小 · 右键：退出编辑模式 / 删除图片'
+          : materialInteractionHint({ kind: 'image' }) + ' · 右键：更多（进入编辑模式可拖动调整大小 / 删除图片）';
+        imgEl.draggable = true;
+        if (!imgEl.__mlDragBound) {
+          imgEl.__mlDragBound = true;
+          imgEl.addEventListener('dragstart', (e) => {
+            const tpcEl = imgEl.closest('.me-tpc');
+            const topic = tpcEl?.nodeObj?.topic || '图片';
+            const payload = materialDragPayload({ kind: 'image', url: imgEl.currentSrc || imgEl.src, name: topic }, { title: topic });
+            if (payload) setResourceDrag(e, payload);
+          });
+        }
+      }
       // 图片 / 视频被放大后，允许节点本身跟着变宽（否则会被 320px 的节点最大宽度裁住）
       const baseMax = el.classList.contains('me-root') ? 360 : 320;
       let customMax = Number(node.image?.width) || 0;
@@ -3403,7 +3456,7 @@ function setNodeImage(nodeId, image) {
 }
 
 function isImageFile(file) {
-  return /^image\//.test(file?.type || '') || /\.(png|jpe?g|gif|webp|svg|bmp)$/i.test(file?.name || '');
+  return classifyMaterialFile(file)?.kind === 'image';
 }
 
 async function attachImageToNode(nodeId, file) {
@@ -4529,9 +4582,9 @@ async function openGuideDemoMap() {
     children: [
       { id: 'g1', topic: '1️⃣ 基本编辑（最先学会）', expanded: true, children: [
         { id: 'g1a', topic: '双击或 F2 改文字 · Tab 加子节点 · Enter 加同级' },
-        { id: 'g1b', topic: '图片：单击在资料窗口看大图（Shift+单击 = 用系统程序打开）', image: { url: pic.url, width: 260, height: 160 } },
-        { id: 'g1c', topic: '文档：单击在资料窗口阅读 Markdown（右侧「节点」面板可加自己的附件）', media: [{ kind: 'markdown', url: doc.url, name: 'guide-note.md' }] },
-        { id: 'g1d', topic: '视频：单击在资料窗口播放（可画中画 / 独立窗口）', media: [{ kind: 'video', url: video.url, name: 'guide-video.mp4' }] },
+        { id: 'g1b', topic: '图片：单击用本地看图程序打开 · Shift+单击在资料窗口看大图', image: { url: pic.url, width: 260, height: 160 } },
+        { id: 'g1c', topic: '文档：单击用本地程序打开 · Shift+单击在资料窗口阅读 Markdown', media: [{ kind: 'markdown', url: doc.url, name: 'guide-note.md' }] },
+        { id: 'g1d', topic: '视频：单击用本地播放器打开 · Shift+单击 / 拖到资料窗口播放', media: [{ kind: 'video', url: video.url, name: 'guide-video.mp4' }] },
         { id: 'g1e', topic: '备注：写一条备注，Ctrl+K 搜「示例备注」就能找到它', note: '这是一条示例备注：按 Ctrl+K 输入「示例备注」就能搜到这个节点。' },
       ] },
       { id: 'g2', topic: '2️⃣ 双向链接（🔗）', expanded: true, children: [
@@ -4546,7 +4599,7 @@ async function openGuideDemoMap() {
       { id: 'g4', topic: '4️⃣ 窗口 / 布局 / 资料窗口', expanded: true, children: [
         { id: 'g4a', topic: '顶栏「窗口 ▾」：参考窗 / 网络图 / 资料窗口；行内「⧉ 拼入」直接拼到旁边' },
         { id: 'g4b', topic: '顶栏「布局 ▾ → 一键布局模板」：试试 ◨ 左脑图 · 右上资料窗口 · 右下网络图' },
-        { id: 'g4c', topic: '停靠的资料窗口空着时：单击图片 / 文档 / 视频会自动在右上角打开' },
+        { id: 'g4c', topic: '停靠的资料窗口空着时：按住 Shift 单击图片 / 文档 / 视频（或拖进来）会在右上角打开' },
         { id: 'g4d', topic: '拖标签可分屏 / 合并；拖出变浮动窗；拖出窗口变独立窗口' },
       ] },
       { id: 'g5', topic: '5️⃣ 文件与保存', expanded: true, children: [
@@ -6163,7 +6216,7 @@ async function pasteMindmapRoots(roots, { imageCount = 0 } = {}) {
 
 function bindEvents() {
   // Shift 按下状态：视频原生控件在按住 Shift 时让出点击（CSS pointer-events:none + 遮罩提示），
-  // 保证 Shift+单击本地视频 = 用系统默认播放器打开，而不是被原生播放控件当成播放 / 暂停
+  // Shift 按下状态：视频预览卡显示「Shift+单击 = 在资料窗口打开」提示
   const setShiftHeld = (on) => document.body.classList.toggle('shift-held', Boolean(on));
   window.addEventListener('keydown', (e) => { if (e.key === 'Shift') setShiftHeld(true); }, true);
   window.addEventListener('keyup', (e) => { if (e.key === 'Shift') setShiftHeld(false); }, true);
@@ -6766,7 +6819,7 @@ function bindEvents() {
     setTimeout(tryDecorate, 215);
   }, true);
 
-  // 点击节点内图片：统一约定 —— 单击 = 内置灯箱放大；Shift+单击 = 用系统默认程序打开；右键 = 图片菜单
+  // 点击节点内图片：统一约定（materials.js）—— 单击 = 本地程序打开；Shift+单击 = 资料窗口（灯箱）；右键 = 图片菜单
   document.addEventListener('click', (e) => {
     const img = e.target.closest?.('.me-tpc > img');
     if (img) {
@@ -6777,11 +6830,10 @@ function bindEvents() {
         if (state.selectedNodeId !== tpc.nodeObj.id) selectTpc(tpc);
         syncImageResizer();
         const src = img.currentSrc || img.src;
-        if (e.shiftKey) openExternally(src, tpc.nodeObj.topic || '图片');
-        else if (state.editMode) {
-          // 编辑模式：左键只选中节点，不弹灯箱；拖右下角手柄缩放
+        if (state.editMode) {
+          // 编辑模式：左键只选中节点，不打开查看器；拖右下角手柄缩放
           els.editBadge?.classList.remove('hidden');
-        } else openLightbox(src, { caption: tpc.nodeObj.topic || '' });
+        } else activateMaterial({ kind: 'image', url: src, name: tpc.nodeObj.topic || '图片' }, e);
       }
       return;
     }
@@ -7121,6 +7173,7 @@ async function boot() {
     get state() { return state; },
     get mind() { return mind; },
     openExternally,
+    activateMaterial,
     openDocPanel,
     openLightbox,
     openMediaItem,

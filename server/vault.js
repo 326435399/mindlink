@@ -361,7 +361,10 @@ function sanitizeMedia(raw) {
   const out = [];
   for (const m of raw) {
     if (!m || typeof m !== 'object' || typeof m.url !== 'string' || !m.url) continue;
-    const item = { kind: MEDIA_KINDS.has(m.kind) ? m.kind : 'file', url: m.url.slice(0, 4096) };
+    // 资料类型向前兼容：已知类型原样保留；未来新增类型（如 audio）只要求安全标识符，原样保留不清洗成 file
+    const rawKind = String(m.kind || '').trim().toLowerCase();
+    const kind = MEDIA_KINDS.has(rawKind) ? rawKind : (/^[a-z][a-z0-9_-]{0,31}$/.test(rawKind) ? rawKind : 'file');
+    const item = { kind, url: m.url.slice(0, 4096) };
     if (typeof m.name === 'string' && m.name) item.name = m.name.slice(0, 300);
     if (m.size) item.size = Number(m.size) || 0;
     if (typeof m.provider === 'string' && m.provider) item.provider = m.provider.slice(0, 32);
