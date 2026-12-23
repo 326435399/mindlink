@@ -11,6 +11,12 @@ export const FOLDERS_FILE = 'folders.json';
 // 软删除回收站：删除的脑图文件先移到这里（不进索引 / 搜索 / 备份），最多保留最近 TRASH_MAX 条
 export const TRASH_DIR = '.trash';
 const TRASH_MAX = 200;
+// 历史版本快照：覆盖写盘前把旧版本复制到 .history/<图ID>/<时间戳>-<序号>.mind.json（只写不读，不参与列表 / 搜索 / 导出 / 备份）
+export const HISTORY_DIR = '.history';
+const HISTORY_MIN_INTERVAL_MS = 60 * 1000; // 同一张图最多每分钟留 1 份快照
+const HISTORY_MAX_PER_MAP = 10; // 每张图最多保留最近 10 份
+const HISTORY_MAX_TOTAL = 300; // 全库最多 300 份
+const HISTORY_MAX_BYTES = 60 * 1024 * 1024; // 全库快照总大小上限 60MB
 const BACKUP_MANIFEST = 'mindlink-backup.json';
 // 元信息索引缓存（不参与导出/备份）：启动时按文件 mtime+size 校验，未变动的文件只读索引、不解析整份脑图
 const INDEX_FILE = '.neuron-index.json';
@@ -721,10 +727,18 @@ export function parseXmindBuffer(buffer, resolveImage) {
 }
 
 export class Vault {
-  constructor(dir) {
+  constructor(dir, opts = {}) {
     this.dir = path.resolve(dir);
     fs.mkdirSync(this.dir, { recursive: true });
     this.assetsDir = path.join(this.dir, 'assets');
+    // 历史版本快照参数（默认见 HISTORY_* 常量；单测可传小值：historyMinIntervalMs / historyMaxPerMap / historyMaxTotal / historyMaxBytes）
+    const opt = (v, d) => (v === undefined || v === null ? d : v);
+    this._historyMinInterval = Math.max(0, Number(opt(opts.historyMinIntervalMs, HISTORY_MIN_INTERVAL_MS)) || 0);
+    this._historyMaxPerMap = Math.max(1, Number(opt(opts.historyMaxPerMap, HISTORY_MAX_PER_MAP)) || 1);
+    this._historyMaxTotal = Math.max(1, Number(opt(opts.historyMaxTotal, HISTORY_MAX_TOTAL)) || 1);
+    this._historyMaxBytes = Math.max(1, Number(opt(opts.historyMaxBytes, HISTORY_MAX_BYTES)) || 1);
+    this._historyLast = new Map(); // 图ID -> 最近一次快照时间（ms），免去每次写盘都扫 .history
+    this._historySeq = 0;
     this.maps = new Map(); // id -> record（含 fileName；data 为按需读取的惰性属性，见 _attachData）
     this.folders = new Set(); // 分类文件夹路径（"学习/Unity" 形式，已展开所有上级）
     this.corruptFiles = []; // 解析失败被跳过的 .mind.json（loadAll 时收集；供 /api/health 与启动提示，原文件不动）
@@ -1420,10 +1434,102 @@ export class Vault {
     );
   }
 
+  /** 覆盖写盘前把旧文件复制进 .history；失败只在控制台提示，绝不影响正常保存（历史只是额外保险） */
+  _snapshotHistory(rec, full) {
+    try {
+      const id = String(rec?.id || '');
+      if (!/^[\w-]+$/.test(id)) return; // 只接受安全 ID，杜绝路径穿越
+      let stat;
+      try { stat = fs.statSync(full); } catch { return; } // 新文件：还没有旧版本可保
+      if (!stat.isFile() || stat.size === 0) return; // 空文件（例如上次写到一半）不值得占快照名额
+      if (stat.size > this._historyMaxBytes) return; // 单份就超过全库预算：不占名额，避免刚拍完又被立刻清掉
+      const now = Date.now();
+      let last = this._historyLast.get(id);
+      if (last == null) last = this._latestHistoryTs(id);
+      if (last != null && now - last < this._historyMinInterval) return;
+      const mapDir = path.join(this._historyRoot(), id);
+      fs.mkdirSync(mapDir, { recursive: true });
+      const seq = String(this._historySeq++ % 10000).padStart(4, '0');
+      const snap = path.join(mapDir, `${now}-${seq}${MAP_EXT}`);
+      const tmp = `${snap}.tmp-${process.pid}-${Date.now()}`;
+      try {
+        fs.copyFileSync(full, tmp);
+        fs.renameSync(tmp, snap);
+      } catch (err) {
+        try { fs.rmSync(tmp, { force: true }); } catch { /* ignore */ }
+        throw err;
+      }
+      this._historyLast.set(id, now);
+      this._pruneHistory(id);
+    } catch (err) {
+      try { console.warn(`[vault] 历史版本快照失败（不影响保存）: ${err.message}`); } catch { /* ignore */ }
+    }
+  }
+
+  _historyRoot() {
+    return path.join(this.dir, HISTORY_DIR);
+  }
+
+  /** 某张图已有最新快照的时间戳（重启后据此继续遵守最小间隔） */
+  _latestHistoryTs(id) {
+    let names;
+    try { names = fs.readdirSync(path.join(this._historyRoot(), id)); } catch { return null; }
+    let max = null;
+    for (const name of names) {
+      const m = /^(\d+)-\d+\.mind\.json$/.exec(name);
+      if (m) { const ts = Number(m[1]); if (max == null || ts > max) max = ts; }
+    }
+    return max;
+  }
+
+  /** 历史快照清理：单图保留最近 N 份；全库再按「数量 + 总字节」上限从最旧的清起 */
+  _pruneHistory(mapId) {
+    const root = this._historyRoot();
+    const snapRe = /^(\d+)-\d+\.mind\.json$/;
+    const mapDir = path.join(root, mapId);
+    try {
+      const names = fs.readdirSync(mapDir);
+      const snaps = names.filter((n) => snapRe.test(n)).sort();
+      for (const name of snaps.slice(0, Math.max(0, snaps.length - this._historyMaxPerMap))) {
+        try { fs.rmSync(path.join(mapDir, name), { force: true }); } catch { /* 清理失败不影响保存 */ }
+      }
+    } catch { /* ignore */ }
+    let dirs;
+    try { dirs = fs.readdirSync(root, { withFileTypes: true }).filter((d) => d.isDirectory()); } catch { return; }
+    const all = [];
+    let totalBytes = 0;
+    for (const d of dirs) {
+      const dp = path.join(root, d.name);
+      let names;
+      try { names = fs.readdirSync(dp); } catch { continue; }
+      for (const name of names) {
+        const m = snapRe.exec(name);
+        if (!m) continue;
+        try {
+          const st = fs.statSync(path.join(dp, name));
+          totalBytes += st.size;
+          all.push({ file: path.join(dp, name), ts: Number(m[1]), size: st.size });
+        } catch { /* ignore */ }
+      }
+    }
+    if (all.length <= this._historyMaxTotal && totalBytes <= this._historyMaxBytes) return;
+    all.sort((a, b) => a.ts - b.ts || a.file.localeCompare(b.file));
+    let count = all.length;
+    for (const item of all) {
+      if (count <= this._historyMaxTotal && totalBytes <= this._historyMaxBytes) break;
+      try {
+        fs.rmSync(item.file, { force: true });
+        count -= 1;
+        totalBytes -= item.size;
+      } catch { /* ignore */ }
+    }
+  }
+
   write(rec) {
     const full = path.join(this.dir, rec.fileName);
     rec._nodeCountValid = false; // 内容可能变了：下次取节点数时重算
     const text = this.serialize(rec); // 惰性记录在这里按需读文件
+    this._snapshotHistory(rec, full); // 覆盖前先留一份旧版本（有最小间隔 / 上限，失败不影响保存）
     atomicWriteFileSync(full, text, { encoding: 'utf8' });
     this._reindexLinks(rec);
     this._searchCache.clear();
