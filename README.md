@@ -150,6 +150,7 @@ npm test           # 仓库层 + HTTP 接口 + 网络图 + SSE 同步测试
 - 附件存 `vault/assets/<sha256前20位>.<ext>`（按内容去重）
 - 导入 `.xmind`（新版 zip + content.json）：保留标题 / 备注 / 标签 / 超链接 / 内部图片，多画布拆成多张图；**命名优先用导入的文件名**（单画布 = 文件名；多画布 = `文件名 - 画布名`，画布名是「画布 1 / Canvas 1 / Sheet 1 / 未命名」等默认值时用 `文件名`、`文件名 2`…；没有文件名时默认画布名退回根主题）
 - 附件上传：视频等大文件由服务端**流式写入临时文件**再按内容哈希移入 `assets/`（不整块读入内存，默认单个附件上限 20GB，`MINDLINK_MAX_UPLOAD_MB` 可调）；图片 / 文档照常即时处理
+- 损坏的 `.mind.json` 不会被静默忽略：`loadAll` 收集到 `vault.corruptFiles` 并经 `GET /api/health` 暴露（`corruptCount` / `corrupt`）；主窗口启动时如有损坏文件会提示一次（列出文件名，原文件不移动 / 不删改，方便进库文件夹手动修复或从备份恢复）
 - 所有编辑请求带 `X-MindLink-Client`（每窗口一个 UUID），服务端 SSE 广播时跳过来源窗口
 
 ### 未做 / 后续
@@ -237,7 +238,7 @@ docs/台账.md             踩坑与正确做法台账
 
 | 方法 | 路径 | 说明 |
 |---|---|---|
-| GET | `/api/health` | 健康检查 |
+| GET | `/api/health` | 健康检查：`{ ok, vault, maps, corruptCount, corrupt }`（`corrupt` 为最多前 20 条 `{file, error}`：无法解析而被跳过的 `.mind.json`，原文件保持不动） |
 | GET | `/api/events?client=` | SSE 事件流；`map-saved` / `map-created` / `map-deleted` / `maps-reloaded`，跳过来源客户端 |
 | GET | `/api/graph` | 全库知识网络：`{maps, nodes, links(层级/知识), counts, externalUrls}` |
 | GET | `/api/maps` | Neuron 列表（按更新时间倒序） |
