@@ -396,3 +396,37 @@ test('新版网络图：领域总览 / 当前文件关联网络 / 章节折叠�
     await new Promise((resolve) => server.close(resolve));
   }
 });
+
+test('文件内部神经网络：outline 接口输出同文件知识链接（含双向去重与行内链接）', () => {
+  const vault = tempVault();
+  const m = vault.create('内部链接测试', '思维导图/5_学习文件/1_code/内部');
+  const rec = vault.get(m.id);
+  rec.data.nodeData = {
+    id: 'root', topic: '根',
+    children: [
+      { id: 'a', topic: '甲' },
+      { id: 'b', topic: '乙' },
+      { id: 'c', topic: '丙', rich: [{ l: `mindlink://${m.id}:b`, t: '行内链到乙' }] },
+    ],
+  };
+  vault.save(m.id, {
+    data: rec.data,
+    links: {
+      a: [{ to: `${m.id}:b` }, { to: 'other-map:zzz' }],
+      b: [{ to: `${m.id}:a` }], // 双向镜像 → 只输出一条且 bidirectional: true
+      a_unknown: [{ to: `${m.id}:a` }],
+    },
+  });
+  const ol = vault.graph({ scope: 'outline', mapId: m.id });
+  assert.equal(ol.scope, 'outline');
+  assert.equal(ol.counts.neurons, 4);
+  // a↔b 合并为 1 条双向；c → b 行内链接 1 条；跨文件 / 不存在的源节点被忽略
+  assert.equal(ol.links.length, 2);
+  assert.equal(ol.counts.knowledgeLinks, 2);
+  const ab = ol.links.find((l) => l.source === 'a' && l.target === 'b');
+  assert.ok(ab, '缺少 a↔b 内部链接');
+  assert.equal(ab.bidirectional, true);
+  const cb = ol.links.find((l) => (l.source === 'c' && l.target === 'b') || (l.source === 'b' && l.target === 'c'));
+  assert.ok(cb, '缺少行内链接 c→b');
+  assert.ok(ol.links.every((l) => !String(l.source).includes(':') && !String(l.target).includes(':')));
+});
