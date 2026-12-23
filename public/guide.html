@@ -1,0 +1,245 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Neuron 新手指引</title>
+<style>
+  :root {
+    --bg: #edf3ee; --panel: #ffffff; --panel-2: #f6faf7; --border: #dce8df; --border-strong: #c3d6c8;
+    --text: #1f2d25; --muted: #5f7367; --accent: #3f8f63; --accent-strong: #2f7a52; --accent-soft: #e3f2e8; --accent-border: #b9d8c4;
+  }
+  * { box-sizing: border-box; }
+  html, body { margin: 0; padding: 0; }
+  body { background: var(--bg); color: var(--text); font-family: "Microsoft YaHei", "PingFang SC", "Noto Sans SC", system-ui, sans-serif; font-size: 14px; line-height: 1.75; -webkit-font-smoothing: antialiased; }
+  a { color: var(--accent-strong); }
+  .wrap { max-width: 1080px; margin: 0 auto; padding: 26px 22px 48px; }
+  body.embed .wrap { padding: 16px 16px 36px; }
+  .hero { background: linear-gradient(135deg, #ffffff 0%, #f1f8f3 100%); border: 1px solid var(--border); border-radius: 16px; padding: 24px 26px; box-shadow: 0 6px 22px rgba(31, 61, 44, .06); }
+  .hero .eyebrow { font-size: 12px; color: var(--accent-strong); font-weight: 700; letter-spacing: .6px; margin-bottom: 4px; }
+  .hero h1 { margin: 0 0 8px; font-size: 26px; line-height: 1.3; color: #1c3326; }
+  .hero p { margin: 0 0 14px; color: var(--muted); max-width: 780px; }
+  .cta-row { display: flex; flex-wrap: wrap; align-items: center; gap: 10px; }
+  .btn { display: inline-flex; align-items: center; gap: 6px; height: 38px; padding: 0 16px; border-radius: 9px; border: 1px solid var(--border-strong); background: #fff; color: var(--text); font-size: 13.5px; font-weight: 600; cursor: pointer; text-decoration: none; }
+  .btn:hover { border-color: var(--accent-border); background: var(--accent-soft); color: var(--accent-strong); }
+  .btn.primary { background: var(--accent); border-color: var(--accent); color: #fff; box-shadow: 0 3px 10px rgba(47, 122, 82, .22); }
+  .btn.primary:hover { background: var(--accent-strong); border-color: var(--accent-strong); color: #fff; }
+  .btn.primary:disabled { opacity: .65; cursor: default; }
+  #guideMsg { font-size: 12px; color: var(--accent-strong); min-height: 18px; }
+  .steps-bar { display: flex; flex-wrap: wrap; gap: 8px; margin: 18px 2px 6px; }
+  .steps-bar span { font-size: 12px; background: #fff; border: 1px solid var(--border); border-radius: 999px; padding: 3px 11px; color: var(--muted); }
+  .grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(310px, 1fr)); gap: 14px; margin-top: 14px; }
+  .card { background: var(--panel); border: 1px solid var(--border); border-radius: 13px; padding: 15px 16px 13px; box-shadow: 0 3px 12px rgba(31, 61, 44, .04); }
+  .card h2 { margin: 0 0 6px; font-size: 15.5px; color: #233d2e; display: flex; align-items: center; gap: 7px; }
+  .card h2 .no { flex: none; width: 22px; height: 22px; border-radius: 7px; background: var(--accent-soft); color: var(--accent-strong); font-size: 12px; display: inline-flex; align-items: center; justify-content: center; font-weight: 700; }
+  .card ul { margin: 4px 0 0; padding-left: 18px; color: #33483b; }
+  .card li { margin: 3px 0; }
+  .card .tip { margin-top: 8px; padding: 6px 9px; background: var(--panel-2); border: 1px dashed var(--border-strong); border-radius: 8px; font-size: 12px; color: var(--muted); }
+  kbd { display: inline-block; min-width: 18px; padding: 0 5px; height: 19px; line-height: 18px; text-align: center; font-size: 11px; font-family: Consolas, "Courier New", monospace; color: #2f4a3a; background: #f1f7f3; border: 1px solid var(--border-strong); border-bottom-width: 2px; border-radius: 5px; }
+  .section-title { margin: 26px 2px 2px; font-size: 17px; color: #1c3326; }
+  .section-sub { margin: 0 2px 4px; font-size: 12px; color: var(--muted); }
+  .demo-box { background: #fff; border: 1px solid var(--accent-border); border-radius: 14px; padding: 16px 18px; margin-top: 14px; box-shadow: 0 4px 16px rgba(31, 61, 44, .05); }
+  .demo-box h2 { margin: 0 0 4px; font-size: 16px; color: #233d2e; }
+  .demo-box p { margin: 0 0 8px; color: var(--muted); font-size: 12.5px; }
+  .demo-list { counter-reset: demo; margin: 0; padding: 0; list-style: none; display: grid; grid-template-columns: repeat(auto-fill, minmax(290px, 1fr)); gap: 7px 16px; }
+  .demo-list li { counter-increment: demo; position: relative; padding-left: 26px; font-size: 12.8px; color: #33483b; }
+  .demo-list li::before { content: counter(demo); position: absolute; left: 0; top: 2px; width: 18px; height: 18px; border-radius: 50%; background: var(--accent-soft); color: var(--accent-strong); font-size: 11px; font-weight: 700; text-align: center; line-height: 18px; }
+  table.keys { width: 100%; border-collapse: collapse; background: #fff; border: 1px solid var(--border); border-radius: 12px; overflow: hidden; margin-top: 10px; font-size: 12.8px; }
+  table.keys th, table.keys td { text-align: left; padding: 7px 12px; border-bottom: 1px solid var(--border); }
+  table.keys th { background: var(--panel-2); color: var(--muted); font-weight: 700; font-size: 12px; }
+  table.keys tr:last-child td { border-bottom: 0; }
+  .layout-mock { display: flex; gap: 5px; height: 62px; margin: 6px 0 8px; }
+  .layout-mock .lm { background: var(--panel-2); border: 1px solid var(--border); border-radius: 6px; display: flex; align-items: center; justify-content: center; font-size: 11px; color: var(--muted); }
+  .layout-mock .lm.map { flex: 1.4; background: #eef7f1; border-color: var(--accent-border); color: var(--accent-strong); }
+  .layout-mock .lm-doc { flex: 1; display: flex; flex-direction: column; gap: 5px; }
+  .layout-mock .lm-doc > div { flex: 1; background: var(--panel-2); border: 1px solid var(--border); border-radius: 6px; display: flex; align-items: center; justify-content: center; font-size: 11px; color: var(--muted); }
+  footer { margin-top: 28px; color: var(--muted); font-size: 11.5px; text-align: center; line-height: 1.9; }
+</style>
+</head>
+<body>
+<div class="wrap">
+  <div class="hero">
+    <div class="eyebrow">NEURON · WINDOWS 桌面版 · 新手指引</div>
+    <h1>🚀 5 分钟看懂 Neuron 的所有功能</h1>
+    <p>Neuron 是本地优先的脑图知识库：XMind 式的树状脑图 + Obsidian 式的双向链接、全局搜索和网络图，再加上 Unity 风格的停靠分屏、资料窗口与底部书签页。所有数据都在你自己的电脑里（一个 vault 文件夹），不联网也能用，改了自动保存。</p>
+    <div class="cta-row">
+      <button id="btnOpenDemo" class="btn primary" type="button">🚀 打开范例脑图（跟着点一遍就会了）</button>
+      <a class="btn" href="/help" target="_blank" rel="noopener">📖 完整使用说明</a>
+      <span id="guideMsg"></span>
+    </div>
+    <div class="steps-bar">
+      <span>① 打开范例脑图</span><span>② 点图片 / 文档 / 视频</span><span>③ 点 🔗 交点</span><span>④ 点底部书签</span><span>⑤ 布局 ▾ 试模板</span><span>⑥ 窗口 ▾ 拼参考窗</span>
+    </div>
+  </div>
+
+  <div class="demo-box">
+    <h2>📦 范例脑图里有什么</h2>
+    <p>点上面的「打开范例脑图」，Neuron 会在你的 vault 里生成一份「新手指引 · 范例脑图」（只生成一次，之后直接复用），里面已经准备好图片、文档、视频、双链、备注、标记和书签，照着下面顺序点一遍就都会了：</p>
+    <ol class="demo-list">
+      <li>在「1️⃣ 基本编辑」里<b>单击图片</b> → 在资料窗口看大图；<b>Shift+单击</b>用系统看图程序打开。</li>
+      <li><b>单击 Markdown 文档卡片</b> → 资料窗口里直接阅读；<b>单击视频</b> → 播放（可画中画 / 独立窗口）。</li>
+      <li>在「2️⃣ 双向链接」里点「起点」节点右上角的 <b>🔗 角标</b>，会跳到「终点」并放大居中。</li>
+      <li>在「3️⃣ 书签」里随便缩放 / 平移画布，再点<b>底部书签栏的「书签示例」</b> → 精确跳回保存的节点与缩放位置。</li>
+      <li>点顶栏 <b>「布局 ▾」</b> → 选 <b>◨ 左脑图 · 右上资料窗口 · 右下网络图</b>，再单击图片，它会直接进右上角的资料窗口。</li>
+      <li>点顶栏 <b>「窗口 ▾」</b> → 试试「参考窗」「网络图」「资料窗口」；行内 <b>「⧉ 拼入」</b> 可以把它们拼进主窗口。</li>
+      <li>点顶栏 <b>「File ▾」</b> 看新建 / 打开 / 导入 XMind / 保存 / 另存为 .lcyx；旁边的 <b>「保存」</b>按钮随时手动保存。</li>
+    </ol>
+  </div>
+
+  <h2 class="section-title">🧭 全部功能一览</h2>
+  <p class="section-sub">下面每张卡片对应界面上的一个区域；记不住时按 <kbd>F1</kbd> 随时打开本指引。</p>
+  <div class="grid">
+    <div class="card">
+      <h2><span class="no">1</span> 基本编辑（脑图）</h2>
+      <ul>
+        <li>左栏「Neuron 库」：文件夹分类、点脑图打开、<kbd>📁＋</kbd> 新建文件夹、拖条目改分类。</li>
+        <li>画布：双击 / <kbd>F2</kbd> 改文字；<kbd>Tab</kbd> 加子节点；<kbd>Enter</kbd> 加同级；右键节点有折叠 / 展开、打标记、设为书签等。</li>
+        <li>中键拖动画布平移；<kbd>Ctrl+滚轮</kbd> 缩放；<kbd>F</kbd> 聚焦选中节点 / 再按回整体；底部工具条 ＋ / − / 回到中心 / 适应。</li>
+        <li>右侧「节点」面板：改主题、添加 / 移除图片、加视频 / 文档 / 外部视频链接、写备注、管理跳转链接与反向链接。</li>
+        <li>图片尺寸：右键图片 → <b>编辑模式</b>，拖右下角蓝色手柄缩放；<kbd>Esc</kbd> 退出。</li>
+      </ul>
+      <div class="tip">左右两边贴边的 <kbd>‹</kbd> <kbd>›</kbd> 箭头：收起 / 展开左栏「Neuron 库」与右栏「节点」面板，让画布更宽。</div>
+    </div>
+
+    <div class="card">
+      <h2><span class="no">2</span> 搜索、备注与标记</h2>
+      <ul>
+        <li><kbd>Ctrl+K</kbd> 或点搜索框：搜全部 Neuron 的节点标题和备注，关键词高亮；<kbd>↑↓</kbd> 选、<kbd>Enter</kbd> 打开、<kbd>Shift+Enter</kbd> 在新参考窗打开、<kbd>Esc</kbd> 关闭。</li>
+        <li>备注：选中节点后在右侧「节点」面板写备注，会一起被搜索到。</li>
+        <li>🏷 标记：右键节点 →「打标记」，节点会显示琥珀色标记角标，在网络图里也会突出显示。</li>
+      </ul>
+    </div>
+
+    <div class="card">
+      <h2><span class="no">3</span> 双向链接与跳转</h2>
+      <ul>
+        <li>右键节点 →「添加跳转链接 / 引用整张 Neuron」：链接建立时<b>两边互相写入</b>（A 出链有 B，B 出链也有 A）。</li>
+        <li>有链接的节点右上角显示蓝色 <b>🔗</b> 角标（多条显示数量）：单击跳转，<kbd>Shift+单击</kbd> 在新参考窗打开。</li>
+        <li>文字里可选一段字右键 → 加粗 / 改颜色 / 加行内链接。</li>
+        <li>右侧面板下方有反向链接；历史跳转用 <kbd>Alt+←/→</kbd>（或顶栏 ← →）。</li>
+      </ul>
+    </div>
+
+    <div class="card">
+      <h2><span class="no">4</span> 网络图（只画跳转双链）</h2>
+      <ul>
+        <li>顶栏 <b>「窗口 ▾ → 网络图」</b>：新开一个独立网络图窗口；<b>「⧉ 拼入」</b> 或 <kbd>Shift+单击</kbd> 直接拼进主窗口。</li>
+        <li>与脑图互补：脑图看父子层级、整理，网络图<b>只画跳转双链</b>（本文件 + 关联的其他 Neuron 文件）。</li>
+        <li>逐级钻取：全部星系 → 领域星系 → 文件夹星系 → 文件星系 → 双链图谱；顶部层级路径随时点回上层。</li>
+        <li>悬停节点看内容预览卡；右侧看详情 / 出链入链；支持聚焦 N 层、右键建链、搜索定位。</li>
+      </ul>
+    </div>
+
+    <div class="card">
+      <h2><span class="no">5</span> 停靠布局与一键模板（Unity 风格）</h2>
+      <div class="layout-mock">
+        <div class="lm map">脑图</div>
+        <div class="lm-doc"><div>资料窗口</div><div>网络图 / 参考视图</div></div>
+      </div>
+      <ul>
+        <li>顶栏 <b>「布局 ▾」</b>：一键布局模板——只脑图 / 左脑图·右网络图 / 左脑图·右参考视图 / <b>左脑图·右上资料窗口·右下网络图</b> / <b>左脑图·右上资料窗口·右下参考视图</b> / 左脑图·右上网络图·右下参考视图 / 三栏（带鱼屏）。</li>
+        <li>拖<b>面板标签</b>：拖到其它面板边缘 = 分屏；拖到中间 = 合并成标签组；拖出 = 浮动窗；拖出窗口 = 独立窗口。</li>
+        <li>拖<b>分隔条</b>调大小（双击均分）；浮动窗可拖动标题栏、四边缩放、<b>⧉</b> 停靠、<b>↗</b> 独立窗口、<b>×</b> 关闭。</li>
+        <li>「💾 保存当前布局…」存成命名方案，菜单里点名字一键读取；「↺ 重置为默认布局」只留脑图；比例与浮动窗位置自动记住。</li>
+      </ul>
+    </div>
+
+    <div class="card">
+      <h2><span class="no">6</span> 资料窗口（图片 / 视频 / 文档 / 外链 / 脑图）</h2>
+      <ul>
+        <li>单击图片、视频、文档卡片、视频网站链接 → 都在可移动、可缩放的<b>资料窗口</b>里打开（不再用遮罩弹窗）。</li>
+        <li>默认浮动：拖标题栏移动、拖边缘缩放、<b>⧉</b> 停靠成标签 / 分屏、<b>↗</b> 独立窗口（视频可 <b>画中画</b>）、<b>×</b> / <kbd>Esc</kbd> 关闭。</li>
+        <li><b>停靠的资料窗口</b>：布局里有它（模板 /「布局 ▾ → 📄 资料窗口」/「窗口 ▾ → 资料窗口 · ⧉ 拼入」）且空着时，单击资料会直接进它；再点别的资料就在同一窗口里替换；关掉它后恢复为浮动资料窗口。</li>
+        <li><b>拖资料打开</b>：按住左键把左栏脑图、搜索结果、右侧附件行、节点图片预览拖到资料窗口上即打开（拖到正在看的资料窗口会替换内容）。</li>
+      </ul>
+    </div>
+
+    <div class="card">
+      <h2><span class="no">7</span> 底部书签页（主窗口专属）</h2>
+      <ul>
+        <li>选中节点后点书签栏 <b>「＋ 书签」</b>、按 <kbd>B</kbd> 或右键节点「设为书签」：记住 <b>节点 + 缩放 + 相对位置</b>。</li>
+        <li><b>单击书签</b> = 主页面精确跳回（折叠的分支会自动展开）；<b>Shift+单击</b> = 在新窗口打开这个节点。</li>
+        <li>节点右侧外沿有 <b>🔖</b> 小角标（多个显示 🔖N），不挡文字；单击跳回，Shift+单击新窗口。</li>
+        <li>每页 8 个：<kbd>‹</kbd> <kbd>›</kbd> / 点页码 / 书签栏滚轮 / <kbd>Alt+←/→</kbd> 翻页。</li>
+        <li>右键书签：跳到 / 改名 / 更新位置（或改到当前选中节点）/ 放到最前 / 上一页 / 下一页 / 移到末尾 / 前移后移 / 删除；按住书签<b>拖动排序</b>。书签随脑图保存并多窗口同步。</li>
+      </ul>
+    </div>
+
+    <div class="card">
+      <h2><span class="no">8</span> 参考窗与多窗口实时同步</h2>
+      <ul>
+        <li>顶栏 <b>「窗口 ▾ → 参考窗」</b>：新开一个完整工作窗口（可搜索、可编辑、与主窗口同步）；想开几个都行。</li>
+        <li>在任意窗口里改文字、备注、图片、链接、标记、书签，其它窗口立刻同步（包括<b>正在输入、还没回车</b>的草稿文字，淡入显示；按 Enter 提交、Esc 取消还原）。</li>
+        <li>主窗口在后台 / 被挡住时也会补上同步；停靠的「参考视图」面板与主窗口双向同步。</li>
+      </ul>
+    </div>
+
+    <div class="card">
+      <h2><span class="no">9</span> 文件与保存（File ▾ / 保存）</h2>
+      <ul>
+        <li>顶栏 <b>「保存」</b> 按钮（<kbd>Ctrl+S</kbd>）立即保存；平时改完约 0.5 秒自动保存，右上角显示「已保存 时:分:秒 / 已同步」。</li>
+        <li>顶栏 <b>「File ▾」</b>：新建脑图 / 打开 .lcyx（兼容旧 .neuron、.mlpack 备份）/ 导入 XMind / 保存 / 另存为 .lcyx 单文件（<kbd>Ctrl+Shift+S</kbd>，含全部附件）。</li>
+        <li>也可以把 .lcyx / .xmind 直接拖进窗口打开；Windows 菜单「文件 → 打开数据文件夹 / 切换数据文件夹」可换库。</li>
+      </ul>
+    </div>
+
+    <div class="card">
+      <h2><span class="no">10</span> 帮助（帮助 ▾ / F1）</h2>
+      <ul>
+        <li>顶栏 <b>「帮助 ▾」</b>：🚀 新手指引（就是本页）、📖 使用说明；行内「⧉ 拼入」可把指引 / 说明拼进主窗口当面板。</li>
+        <li>按 <kbd>F1</kbd> 打开新手指引；<kbd>Esc</kbd> 关闭各种菜单 / 浮动资料窗口 / 退出编辑模式。</li>
+      </ul>
+    </div>
+  </div>
+
+  <h2 class="section-title">⌨️ 常用快捷键</h2>
+  <table class="keys">
+    <thead><tr><th style="width: 30%">快捷键</th><th>作用</th></tr></thead>
+    <tbody>
+      <tr><td><kbd>Ctrl</kbd>+<kbd>K</kbd></td><td>全局搜索（搜全部 Neuron 的节点标题与备注）</td></tr>
+      <tr><td><kbd>Tab</kbd> / <kbd>Enter</kbd> / <kbd>F2</kbd></td><td>加子节点 / 加同级节点 / 编辑节点文字</td></tr>
+      <tr><td><kbd>B</kbd></td><td>把当前选中节点与缩放位置存为底部书签</td></tr>
+      <tr><td><kbd>Alt</kbd>+<kbd>←</kbd> / <kbd>→</kbd></td><td>后退 / 前进历史跳转；在书签栏上为上一页 / 下一页书签</td></tr>
+      <tr><td><kbd>F</kbd></td><td>聚焦选中节点（再按一次回到整体）</td></tr>
+      <tr><td><kbd>Ctrl</kbd>+<kbd>S</kbd> / <kbd>Ctrl</kbd>+<kbd>Shift</kbd>+<kbd>S</kbd></td><td>立即保存 / 另存为 .lcyx 单文件</td></tr>
+      <tr><td><kbd>Ctrl</kbd>+<kbd>O</kbd></td><td>打开 .lcyx / 备份文件</td></tr>
+      <tr><td><kbd>F1</kbd></td><td>打开新手指引</td></tr>
+      <tr><td><kbd>Esc</kbd></td><td>关闭菜单 / 关闭最上层浮动资料窗口 / 退出编辑模式 / 取消节点编辑</td></tr>
+    </tbody>
+  </table>
+
+  <footer>
+    Neuron · 本地优先的脑图知识库（Windows 桌面版）<br>
+    数据只在你的电脑里：一个 vault 文件夹（脑图 JSON + assets 附件）。备份就是复制这个文件夹。<br>
+    本页与程序一起打包在本地，不联网也能打开。
+  </footer>
+</div>
+<script>
+(function () {
+  try { if (/[?&]embed=1/.test(location.search)) document.body.classList.add('embed'); } catch (e) { /* ignore */ }
+  var btn = document.getElementById('btnOpenDemo');
+  var msg = document.getElementById('guideMsg');
+  if (!btn) return;
+  btn.addEventListener('click', function () {
+    var inFrame = false;
+    try { inFrame = window.parent && window.parent !== window; } catch (e) { inFrame = false; }
+    if (inFrame) {
+      try {
+        window.parent.postMessage({ type: 'open-guide-demo' }, '*');
+        msg.textContent = '已通知 Neuron 打开「新手指引 · 范例脑图」…（看主窗口的脑图面板）';
+      } catch (e) {
+        location.href = '/?demo=1';
+      }
+      return;
+    }
+    msg.textContent = '正在打开范例脑图…';
+    var w = null;
+    try { w = window.open('/?demo=1', '_blank'); } catch (e) { w = null; }
+    if (!w) { location.href = '/?demo=1'; return; }
+    btn.disabled = true;
+    setTimeout(function () { btn.disabled = false; msg.textContent = '已在新窗口打开「新手指引 · 范例脑图」'; }, 1600);
+  });
+})();
+</script>
+</body>
+</html>

@@ -216,6 +216,14 @@ function buildMenu() {
       label: '帮助',
       submenu: [
         {
+          label: '新手指引（含范例脑图）',
+          click: () => {
+            if (mainWindow && !mainWindow.isDestroyed()) {
+              mainWindow.webContents.executeJavaScript("window.__mindlink && window.__mindlink.openBeginnerGuide && window.__mindlink.openBeginnerGuide();").catch(() => {});
+            }
+          },
+        },
+        {
           label: '使用说明',
           click: () => {
             if (mainWindow && !mainWindow.isDestroyed()) {

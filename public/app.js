@@ -28,28 +28,24 @@ const CLIENT_ID = (typeof crypto !== 'undefined' && crypto.randomUUID)
 const $ = (id) => document.getElementById(id);
 const els = {
   brand: $('brand'),
-  btnRefWin: $('btnRefWin'),
-  btnGraphWin: $('btnGraphWin'),
-  btnHelp: $('btnHelp'),
+  btnSave: $('btnSave'),
+  btnFile: $('btnFile'),
+  btnOpenWin: $('btnOpenWin'),
+  btnHelpWin: $('btnHelpWin'),
   btnRefLinkHost: $('btnRefLinkHost'),
   btnRefDock: $('btnRefDock'),
-  btnEmbedSide: $('btnEmbedSide'),
+  edgeSideToggle: $('edgeSideToggle'),
+  edgeInspToggle: $('edgeInspToggle'),
   sidebar: $('sidebar'),
   sidebarResizer: $('sidebarResizer'),
-  btnSideToggle: $('btnSideToggle'),
-  btnInspToggle: $('btnInspToggle'),
-  btnInspOpen: $('btnInspOpen'),
   btnBack: $('btnBack'),
   btnForward: $('btnForward'),
   mapTitle: $('mapTitle'),
   searchInput: $('searchInput'),
   searchResults: $('searchResults'),
   saveStatus: $('saveStatus'),
-  btnNew: $('btnNew'),
   fileImport: $('fileImport'),
-  btnExport: $('btnExport'),
   backupImport: $('backupImport'),
-  btnSaveFile: $('btnSaveFile'),
   vaultPath: $('vaultPath'),
   btnOpenVault: $('btnOpenVault'),
   btnRefresh: $('btnRefresh'),
@@ -178,6 +174,7 @@ const state = {
   enhancePending: false, // 画布隐藏期间有待套用的节点增强（图片/富文本/角标等），显示时补上
   bookmarks: [], // 当前文件的底部书签页（随脑图文件保存）
   bookmarkPage: 0, // 书签栏当前页（每页 BOOKMARK_PAGE_SIZE 个）
+  bookmarkQuery: '', // 书签搜索关键词（只在当前窗口临时用，不保存）
   bookmarkEditingId: null,
   editMode: (() => { try { return localStorage.getItem('mindlink.editMode') === '1'; } catch { return false; } })(), // 图片/视频编辑模式：左键不放大，拖手柄缩放
 };
@@ -1411,6 +1408,7 @@ async function openMap(mapId, { nodeId = null, pushHistory = true, focus = false
     state.resolvedLinks = rec.resolvedLinks || {};
     state.incomingLinks = rec.incomingLinks || {};
     state.bookmarks = Array.isArray(rec.bookmarks) ? rec.bookmarks : [];
+    state.bookmarkQuery = '';
     state.bookmarkEditingId = null;
     state.selectedNodeId = null;
     els.mapTitle.textContent = rec.title;
@@ -2036,7 +2034,19 @@ function rememberDocFloatRect(panel) {
   try { localStorage.setItem('mindlink.docFloatRect', JSON.stringify(panel.float)); } catch { /* ignore */ }
 }
 
-/** 打开资料窗口：同一份资料不重复开；targetPanelId = 拖到某个已有资料窗口上直接替换内容 */
+/** 停靠布局里有没有「资料窗口」停靠槽位（模板 / 菜单打开的资料窗口，空着或已有内容）：新资料优先进入这里而不是弹浮窗 */
+function findDockedDocSlot() {
+  if (!dock) return null;
+  for (const p of dock.panels.values()) {
+    if (p.kind !== 'doc' || !p.params?.slot) continue;
+    if (p.float) continue;
+    if (!p.element?.isConnected) continue;
+    return p;
+  }
+  return null;
+}
+
+/** 打开资料窗口：同一份资料不重复开；有停靠的「资料窗口」时新资料直接进入它；targetPanelId = 拖到某个已有资料窗口上直接替换内容 */
 function openDocPanel(spec, opts = {}) {
   if (!dock || !spec) return null;
   const key = docPanelKey(spec);
@@ -2044,7 +2054,8 @@ function openDocPanel(spec, opts = {}) {
   spec = { ...spec, title };
   const target = opts.targetPanelId ? dock.getPanel(opts.targetPanelId) : null;
   if (target && target.kind === 'doc') {
-    target.params = { ...spec, key };
+    const keepSlot = target.params?.slot === true;
+    target.params = { ...spec, ...(keepSlot ? { slot: true } : {}), key };
     dock.setTitle(target.id, '资料窗口 · ' + title);
     try { target.api?.update?.(); } catch (err) { console.warn(err); }
     dock.focus(target.id);
@@ -2059,6 +2070,18 @@ function openDocPanel(spec, opts = {}) {
     flashDocPanel(existing);
     state.lastDocPanelId = existing.id;
     return existing;
+  }
+  // 布局里有停靠的「资料窗口」槽位（例如「左脑图 · 右上资料窗口 · 右下网络图」模板，或菜单「资料窗口（待放入资料）」）：
+  // 单击图片 / 视频 / 文档就在这个窗口里打开（之后点别的资料会替换窗口里的内容），不再弹浮动窗；去掉槽位（关掉 / 拖成浮窗）后才恢复浮动
+  const slot = opts.float === false ? null : findDockedDocSlot();
+  if (slot) {
+    slot.params = { ...spec, slot: true, key };
+    dock.setTitle(slot.id, '资料窗口 · ' + title);
+    try { slot.api?.update?.(); } catch (err) { console.warn(err); }
+    dock.focus(slot.id);
+    state.lastDocPanelId = slot.id;
+    flashDocPanel(slot);
+    return slot;
   }
   const float = opts.float !== false;
   const rect = float ? (opts.floatRect || lastDocFloatRect() || undefined) : undefined;
@@ -2110,9 +2133,29 @@ function renderDocPanel(panel, body) {
   stopDocMedia(panel);
   body.innerHTML = '';
   const p = panel.params || {};
-  const title = p.title || '资料';
-  const root = make('div', 'docp docp-' + (p.docKind || 'doc'));
+  const title = p.title || (p.slot && !p.docKind ? '资料窗口' : '资料');
+  const root = make('div', 'docp docp-' + (p.docKind || 'slot'));
   body.appendChild(root);
+
+  // 停靠的「资料窗口」槽位（还没放入内容）：显示引导，接受把资料拖进来 / 单击资料自动在这里打开
+  if (!p.docKind) {
+    root.classList.add('docp-slot');
+    const bar = make('div', 'docp-bar');
+    bar.appendChild(make('span', 'docp-title', '资料窗口'));
+    const tools = make('div', 'docp-tools');
+    tools.appendChild(make('span', 'docp-slot-tag', '待放入资料'));
+    bar.appendChild(tools);
+    root.appendChild(bar);
+    const stage = make('div', 'docp-stage docp-slot-stage');
+    stage.appendChild(make('div', 'docp-slot-ico', '📄'));
+    stage.appendChild(make('div', 'docp-slot-h', '把资料拖到这里，或直接单击脑图里的资料'));
+    stage.appendChild(make('div', 'docp-slot-p', '单击图片 / 视频 / 文档 / 视频链接，会直接在这个资料窗口里打开；也可以从左侧「Neuron 库」、搜索结果、右侧「附件」按住左键拖进来（拖到窗口上会替换当前内容）。'));
+    const chips = make('div', 'docp-slot-chips');
+    for (const [ic, tx] of [['🖼', '图片'], ['🎬', '视频'], ['📝', '文档'], ['🌐', '外链'], ['🧠', '脑图']]) chips.appendChild(make('span', 'docp-slot-chip', ic + ' ' + tx));
+    stage.appendChild(chips);
+    root.appendChild(stage);
+    return;
+  }
 
   if (p.docKind === 'image') {
     docToolbar(root, panel, [
@@ -2341,7 +2384,7 @@ function openMapInMainFromDoc(params) {
 function registerDocPanelKind() {
   dock.registerKind('doc', {
     icon: '📄',
-    title: (params) => '资料窗口 · ' + docTitleText(params?.title),
+    title: (params) => (params?.docKind ? '资料窗口 · ' + docTitleText(params?.title) : '资料窗口'),
     create(panel, body) {
       panel._closed = false;
       renderDocPanel(panel, body);
@@ -4135,15 +4178,24 @@ function getHostWindow() {
 const SIDEBAR_W_KEY = 'mindlink.sidebarW';
 const SIDEBAR_COLLAPSE_KEY = 'mindlink.sidebarCollapsed';
 
+function syncEdgeToggles() {
+  // 最左 / 最右边缘箭头：收起 ↔ 展开（不再占顶栏按钮）
+  const set = (btn, collapsed, expandIcon, collapseIcon, expandTitle, collapseTitle, label) => {
+    if (!btn) return;
+    btn.textContent = collapsed ? expandIcon : collapseIcon;
+    btn.title = collapsed ? expandTitle : collapseTitle;
+    btn.classList.toggle('is-collapsed', collapsed);
+    btn.setAttribute('aria-expanded', String(!collapsed));
+    btn.setAttribute('aria-label', label);
+  };
+  set(els.edgeSideToggle, state.sideCollapsed, '›', '‹', '展开 Neuron 库（左栏）', '收起 Neuron 库（左栏）', '收起或展开 Neuron 库');
+  set(els.edgeInspToggle, state.inspCollapsed, '‹', '›', '展开节点面板（右栏）', '收起节点面板（右栏）', '收起或展开节点面板');
+}
+
 function applySidebarCollapsed(collapsed, { persist = true } = {}) {
   state.sideCollapsed = Boolean(collapsed);
   document.body.classList.toggle('side-collapsed', state.sideCollapsed);
-  if (els.btnEmbedSide) {
-    els.btnEmbedSide.classList.toggle('hidden', !state.sideCollapsed);
-    els.btnEmbedSide.textContent = '☰ 库';
-    els.btnEmbedSide.title = '展开 Neuron 库（左栏）';
-  }
-  if (els.btnSideToggle) els.btnSideToggle.textContent = state.sideCollapsed ? '»' : '«';
+  syncEdgeToggles();
   if (persist) {
     try { localStorage.setItem(SIDEBAR_COLLAPSE_KEY, state.sideCollapsed ? '1' : '0'); } catch { /* ignore */ }
   }
@@ -4163,13 +4215,7 @@ const INSPECTOR_COLLAPSE_KEY = 'mindlink.inspectorCollapsed';
 function applyInspectorCollapsed(collapsed, { persist = true } = {}) {
   state.inspCollapsed = Boolean(collapsed);
   document.body.classList.toggle('insp-collapsed', state.inspCollapsed);
-  if (els.btnInspOpen) {
-    els.btnInspOpen.classList.toggle('hidden', !state.inspCollapsed);
-  }
-  if (els.btnInspToggle) {
-    els.btnInspToggle.textContent = '»';
-    els.btnInspToggle.title = '收起节点面板（腾出更多编辑空间）';
-  }
+  syncEdgeToggles();
   if (persist) {
     try { localStorage.setItem(INSPECTOR_COLLAPSE_KEY, state.inspCollapsed ? '1' : '0'); } catch { /* ignore */ }
   }
@@ -4245,20 +4291,376 @@ function setupHostBridge() {
   };
 }
 
+// ============================================================
+// 顶栏「File ▾」下拉菜单：文件相关（新建 / 打开 / 导入 XMind / 保存 / 另存为 .lcyx）
+// 以后新增文件操作只要往 fileMenuItems() 里加一项，菜单自动出现
+// ============================================================
+let fileMenuEl = null;
+function fileMenuItems() {
+  return [
+    { id: 'new', icon: '🆕', label: '新建脑图', desc: '新建一张空白 Neuron（应用内对话框，默认取库）', run: () => createNewMap() },
+    { id: 'open', icon: '📂', label: '打开 .lcyx / 备份…', desc: '打开单文件 .lcyx（兼容旧 .neuron / .mlpack 备份）', key: 'Ctrl+O', run: () => openNeuronFile() },
+    { id: 'import', icon: '📥', label: '导入 XMind…', desc: '导入 .xmind 文件（每张画布变成一张脑图）', run: () => pickXmindFile() },
+    { sep: true },
+    { id: 'save', icon: '💾', label: '保存', desc: '把当前 Neuron 保存到本地 vault（平时也会自动保存）', key: 'Ctrl+S', run: () => manualSave() },
+    { id: 'saveas', icon: '📄', label: '另存为 .lcyx 单文件…', desc: '导出自包含单文件（含图片 / 视频 / 文档附件）', key: 'Ctrl+Shift+S', run: () => saveMapAsFile() },
+  ];
+}
+function pickXmindFile() {
+  if (!els.fileImport) return;
+  els.fileImport.value = '';
+  els.fileImport.click();
+}
+
+/** 顶栏「保存」按钮 / Ctrl+S：手动保存当前 Neuron */
+async function manualSave() {
+  if (!state.currentMapId) { toast('还没有打开 Neuron，没有可保存的内容'); return false; }
+  if (state.editingNodeId || document.querySelector('#input-box')) { toast('正在编辑节点文字：先按 Enter 确认（或 Esc 取消），再保存'); return false; }
+  if (!state.dirty) { toast('已是最新保存（没有未保存的修改）', 1600); return true; }
+  try {
+    await saveNow();
+    toast('已保存');
+    return true;
+  } catch (err) {
+    toast('保存失败：' + (err.message || err));
+    return false;
+  }
+}
+
+function closeFileMenu() {
+  if (fileMenuEl) { fileMenuEl.remove(); fileMenuEl = null; }
+}
+
+function openFileMenu() {
+  closeHelpMenu();
+  closeWindowMenu();
+  closeDockMenu();
+  closeFileMenu();
+  const menu = make('div', 'dock-menu file-menu');
+  menu.appendChild(make('div', 'dm-label', '文件（File）'));
+  for (const item of fileMenuItems()) {
+    if (item.sep) { menu.appendChild(make('div', 'dm-sep')); continue; }
+    const row = make('button', 'fm-row');
+    row.type = 'button';
+    row.id = 'fm-' + item.id;
+    row.dataset.item = item.id;
+    row.title = item.desc + (item.key ? `（${item.key}）` : '');
+    row.appendChild(make('span', 'fm-ico', item.icon));
+    const txt = make('span', 'fm-txt');
+    txt.appendChild(make('span', 'fm-label', item.label));
+    txt.appendChild(make('span', 'fm-desc', item.desc));
+    row.appendChild(txt);
+    if (item.key) row.appendChild(make('span', 'fm-key', item.key));
+    row.addEventListener('click', (e) => {
+      e.stopPropagation();
+      closeFileMenu();
+      try { item.run(); } catch (err) { toast('操作失败：' + (err.message || err)); }
+    });
+    menu.appendChild(row);
+  }
+  document.body.appendChild(menu);
+  const r = els.btnFile.getBoundingClientRect();
+  menu.style.left = Math.max(8, Math.min(r.left, window.innerWidth - menu.offsetWidth - 8)) + 'px';
+  menu.style.top = Math.min(r.bottom + 6, window.innerHeight - menu.offsetHeight - 8) + 'px';
+  fileMenuEl = menu;
+}
+
+function setupFileMenuUI() {
+  els.btnFile?.addEventListener('click', (e) => {
+    e.stopPropagation();
+    if (fileMenuEl) closeFileMenu();
+    else openFileMenu();
+  });
+  els.btnSave?.addEventListener('click', (e) => { e.stopPropagation(); closeFileMenu(); manualSave(); });
+  document.addEventListener('pointerdown', (e) => {
+    if (!fileMenuEl) return;
+    if (fileMenuEl.contains(e.target) || els.btnFile?.contains(e.target)) return;
+    closeFileMenu();
+  }, true);
+  document.addEventListener('keydown', (e) => {
+    if (e.key === 'Escape' && fileMenuEl) { closeFileMenu(); e.stopPropagation(); }
+  }, true);
+}
+
+// ============================================================
+// 顶栏「帮助 ▾」下拉菜单：🚀 新手指引（所有功能 + 范例脑图）/ 📖 使用说明
+// ============================================================
+let helpMenuEl = null;
+function openHelpWindow() {
+  try {
+    // 不用 noopener：带 features 时 window.open 会返回新窗口句柄（不会误把当前主窗口跳到 /help）
+    const w = window.open('/help', '_blank', 'width=1180,height=880,menubar=no,toolbar=no,location=no,status=no,resizable=yes,scrollbars=yes');
+    if (!w) window.location.href = '/help';
+  } catch { window.location.href = '/help'; }
+}
+function openGuideWindow() {
+  try {
+    const w = window.open('/static/guide.html', '_blank', 'width=1120,height=880,menubar=no,toolbar=no,location=no,status=no,resizable=yes,scrollbars=yes');
+    if (!w) window.location.href = '/static/guide.html';
+  } catch { window.location.href = '/static/guide.html'; }
+}
+function helpMenuItems() {
+  return [
+    {
+      id: 'guide', icon: '🚀', label: '新手指引', desc: '所有功能怎么用；内含可打开的「范例脑图」，一步步照着点', key: 'F1',
+      main: () => openGuideWindow(), dock: () => openBeginnerGuide(), dockTitle: '把新手指引拼进主窗口作为面板',
+    },
+    {
+      id: 'help', icon: '📖', label: '使用说明', desc: '完整的 Neuron 使用文档（Windows 桌面版）',
+      main: () => openHelpWindow(), dock: () => openDockPanel('help'), dockTitle: '把使用说明拼进主窗口作为面板',
+    },
+  ];
+}
+function closeHelpMenu() {
+  if (helpMenuEl) { helpMenuEl.remove(); helpMenuEl = null; }
+}
+function openHelpMenu() {
+  closeFileMenu();
+  closeWindowMenu();
+  closeDockMenu();
+  closeHelpMenu();
+  const menu = make('div', 'dock-menu win-menu help-menu');
+  menu.appendChild(make('div', 'dm-label', '帮助（单击新窗口 · Shift+单击 或「⧉ 拼入」= 拼进主窗口）'));
+  for (const item of helpMenuItems()) {
+    const row = make('div', 'wm-row');
+    row.dataset.kind = item.id;
+    const main = make('button', 'dm-item wm-main');
+    main.type = 'button';
+    main.id = 'hm-' + item.id;
+    main.title = item.desc + '（单击 = 新窗口' + (item.key ? ' · 快捷键 ' + item.key : '') + '；Shift+单击 = 拼进主窗口）';
+    main.appendChild(make('span', 'wm-ico', item.icon));
+    const txt = make('span', 'wm-txt');
+    txt.appendChild(make('span', 'wm-label', item.label + (item.key ? '（' + item.key + '）' : '')));
+    txt.appendChild(make('span', 'wm-desc', item.desc));
+    main.appendChild(txt);
+    main.addEventListener('click', (e) => {
+      e.stopPropagation();
+      const dockIt = e.shiftKey || e.altKey;
+      closeHelpMenu();
+      try { dockIt ? item.dock() : item.main(); } catch (err) { toast('打开失败：' + (err.message || err)); }
+    });
+    row.appendChild(main);
+    const dockBtn = make('button', 'dm-sbtn wm-dock', '⧉ 拼入');
+    dockBtn.type = 'button';
+    dockBtn.id = 'hm-' + item.id + '-dock';
+    dockBtn.title = item.dockTitle;
+    dockBtn.addEventListener('click', (e) => {
+      e.stopPropagation();
+      closeHelpMenu();
+      try { item.dock(); } catch (err) { toast('拼入失败：' + (err.message || err)); }
+    });
+    row.appendChild(dockBtn);
+    menu.appendChild(row);
+  }
+  document.body.appendChild(menu);
+  const r = els.btnHelpWin.getBoundingClientRect();
+  menu.style.left = Math.max(8, Math.min(r.left, window.innerWidth - menu.offsetWidth - 8)) + 'px';
+  menu.style.top = Math.min(r.bottom + 6, window.innerHeight - menu.offsetHeight - 8) + 'px';
+  helpMenuEl = menu;
+}
+function setupHelpMenuUI() {
+  els.btnHelpWin?.addEventListener('click', (e) => {
+    e.stopPropagation();
+    if (helpMenuEl) closeHelpMenu(); else openHelpMenu();
+  });
+  document.addEventListener('pointerdown', (e) => {
+    if (!helpMenuEl) return;
+    if (helpMenuEl.contains(e.target) || els.btnHelpWin?.contains(e.target)) return;
+    closeHelpMenu();
+  }, true);
+  document.addEventListener('keydown', (e) => {
+    if (e.key === 'Escape' && helpMenuEl) { closeHelpMenu(); e.stopPropagation(); }
+  }, true);
+  // 新手指引 iframe 里点「打开范例脑图」→ 通知宿主的 Neuron 窗口打开范例
+  window.addEventListener('message', (e) => {
+    if (e.origin !== location.origin) return;
+    const m = e.data || {};
+    if (m.type === 'open-guide-demo') openGuideDemoMap().catch((err) => toast('打开范例失败：' + (err.message || err)));
+  });
+  if (IS_EMBED) document.body.classList.add('embed');
+}
+
+/** 新手指引：主窗口里作为停靠面板打开；参考窗 / 嵌入视图里新开指引窗口 */
+function openBeginnerGuide() {
+  if (IS_EMBED || IS_REF) { openGuideWindow(); return null; }
+  return openDockPanel('guide');
+}
+
+// ---------------- 新手指引范例脑图（第一次打开时生成到你的 vault，之后直接复用） ----------------
+const GUIDE_DEMO_TITLE = '新手指引 · 范例脑图';
+async function uploadDemoAsset(file, mime, name) {
+  const r = await fetch('/static/demo/' + file);
+  if (!r.ok) throw new Error('找不到演示素材：' + file);
+  const blob = await r.blob();
+  const up = await fetch('/api/assets', {
+    method: 'POST',
+    headers: { 'Content-Type': mime, 'X-File-Name': encodeURIComponent(name) },
+    body: blob,
+  });
+  const data = await up.json().catch(() => null);
+  if (!up.ok || !data?.url) throw new Error('上传演示素材失败：' + (data?.error || up.status));
+  return data;
+}
+
+async function openGuideDemoMap() {
+  const list = await api('/api/maps');
+  const existing = (list.maps || []).find((m) => m.title === GUIDE_DEMO_TITLE);
+  if (existing) {
+    dock?.focus?.('map');
+    await openMap(existing.id, { pushHistory: true, syncLibFolder: true });
+    toast('已打开新手指引范例：跟着节点上的说明点一点试试（图片 / 文档 / 🔗 / 底部书签 / 窗口 ▾ / 布局 ▾）', 3800);
+    return true;
+  }
+  let pic, video, doc;
+  try {
+    [pic, video, doc] = await Promise.all([
+      uploadDemoAsset('guide-pic.png', 'image/png', 'guide-pic.png'),
+      uploadDemoAsset('guide-video.mp4', 'video/mp4', 'guide-video.mp4'),
+      uploadDemoAsset('guide-note.md', 'text/markdown', 'guide-note.md'),
+    ]);
+  } catch (err) {
+    toast(err?.message || String(err));
+    return false;
+  }
+  const created = await api('/api/maps', jsonOptions('POST', { title: GUIDE_DEMO_TITLE, folder: '' }));
+  const now = new Date().toISOString();
+  const nodeData = {
+    id: 'guide-root', topic: '🚀 Neuron 新手指引（范例）', expanded: true,
+    children: [
+      { id: 'g1', topic: '1️⃣ 基本编辑（最先学会）', expanded: true, children: [
+        { id: 'g1a', topic: '双击或 F2 改文字 · Tab 加子节点 · Enter 加同级' },
+        { id: 'g1b', topic: '图片：单击在资料窗口看大图（Shift+单击 = 用系统程序打开）', image: { url: pic.url, width: 260, height: 160 } },
+        { id: 'g1c', topic: '文档：单击在资料窗口阅读 Markdown（右侧「节点」面板可加自己的附件）', media: [{ kind: 'markdown', url: doc.url, name: 'guide-note.md' }] },
+        { id: 'g1d', topic: '视频：单击在资料窗口播放（可画中画 / 独立窗口）', media: [{ kind: 'video', url: video.url, name: 'guide-video.mp4' }] },
+        { id: 'g1e', topic: '备注：写一条备注，Ctrl+K 搜「示例备注」就能找到它', note: '这是一条示例备注：按 Ctrl+K 输入「示例备注」就能搜到这个节点。' },
+      ] },
+      { id: 'g2', topic: '2️⃣ 双向链接（🔗）', expanded: true, children: [
+        { id: 'g2a', topic: '起点：有跳转双链到这个节点 → 点右上角 🔗 跳到「终点」', mark: '重点' },
+        { id: 'g2b', topic: '终点：和「起点」互相链接（双向）' },
+        { id: 'g2c', topic: '搜索任意关键词后，可在右键 / 搜索里引用别的 Neuron 文件' },
+      ] },
+      { id: 'g3', topic: '3️⃣ 书签（主窗口底部）', expanded: true, children: [
+        { id: 'g3a', topic: '⭐ 书签示例：缩放 / 平移后，点底部书签「书签示例」会跳回这里（保留缩放）' },
+        { id: 'g3b', topic: '节点右边的 🔖 是书签角标：单击跳回，Shift+单击新窗口打开' },
+      ] },
+      { id: 'g4', topic: '4️⃣ 窗口 / 布局 / 资料窗口', expanded: true, children: [
+        { id: 'g4a', topic: '顶栏「窗口 ▾」：参考窗 / 网络图 / 资料窗口；行内「⧉ 拼入」直接拼到旁边' },
+        { id: 'g4b', topic: '顶栏「布局 ▾ → 一键布局模板」：试试 ◨ 左脑图 · 右上资料窗口 · 右下网络图' },
+        { id: 'g4c', topic: '停靠的资料窗口空着时：单击图片 / 文档 / 视频会自动在右上角打开' },
+        { id: 'g4d', topic: '拖标签可分屏 / 合并；拖出变浮动窗；拖出窗口变独立窗口' },
+      ] },
+      { id: 'g5', topic: '5️⃣ 文件与保存', expanded: true, children: [
+        { id: 'g5a', topic: '顶栏「File ▾」：新建 / 打开 .lcyx / 导入 XMind / 保存 / 另存为 .lcyx' },
+        { id: 'g5b', topic: '顶栏「保存」按钮随时手动保存（Ctrl+S）；平时改完约 0.5 秒自动保存' },
+      ] },
+      { id: 'g6', topic: '6️⃣ 帮助与更多', expanded: false, children: [
+        { id: 'g6a', topic: '「帮助 ▾ → 新手指引 / 使用说明」随时回来；按 F1 也能打开本指引' },
+      ] },
+    ],
+  };
+  const links = { g2a: [{ to: `${created.id}:g2b` }] };
+  const bookmarks = [{ id: 'bm-guide-1', name: '书签示例', nodeId: 'g3a', view: { x: 0, y: 0, scale: 1, dx: 0, dy: 0 }, createdAt: now, updatedAt: now }];
+  await api('/api/maps/' + created.id, jsonOptions('PUT', { title: GUIDE_DEMO_TITLE, data: { nodeData, direction: 1 }, links, bookmarks }));
+  await loadMaps();
+  dock?.focus?.('map');
+  await openMap(created.id, { pushHistory: true, syncLibFolder: true });
+  toast('已创建新手指引范例：图片 / 文档 / 视频 / 🔗 / 书签都能直接点；「布局 ▾」还能试拼视图', 4200);
+  return true;
+}
+
+// ============================================================
+// 顶栏统一的「窗口 ▾」下拉菜单：参考窗 / 网络图 / 资料窗口（资料视口）
+// 以后新增窗口 / 视口只要往 WINDOW_KINDS 里加一项（图标、名称、说明、独立打开、拼入主窗口），菜单自动出现
+// ============================================================
+let winMenuEl = null;
+function windowKinds() {
+  return [
+    {
+      id: 'ref', icon: '📚', label: '参考窗',
+      desc: '完整工作窗口：可搜索 / 编辑全部 Neuron，修改实时同步',
+      standalone: () => openRefWindow(null),
+      dock: () => openDockPanel('ref'),
+      dockTitle: '拼入主窗口作为「参考视图」面板',
+    },
+    {
+      id: 'graph', icon: '🕸', label: '网络图',
+      desc: '星系图：只画跳转双链（当前文件关联 / 全部领域总览）',
+      standalone: () => openGraphWindow(),
+      dock: () => openDockPanel('graph', { follow: true }),
+      dockTitle: '拼入主窗口作为「网络图」面板（跟随当前文件）',
+    },
+    {
+      id: 'doc', icon: '📄', label: '资料窗口',
+      desc: '资料视口：图片 / 视频 / 文档 / 脑图，可把资料拖进来或直接单击资料在这里打开',
+      standalone: () => openDocSlot({ float: true }),
+      dock: () => openDocSlot({ float: false }),
+      dockTitle: '拼入主窗口作为停靠的「资料窗口」面板',
+    },
+  ];
+}
+
+function closeWindowMenu() {
+  if (winMenuEl) { winMenuEl.remove(); winMenuEl = null; }
+}
+
+function openWindowMenu() {
+  closeFileMenu();
+  closeHelpMenu();
+  closeDockMenu();
+  closeWindowMenu();
+  const menu = make('div', 'dock-menu win-menu');
+  menu.appendChild(make('div', 'dm-label', '打开窗口 / 视口（单击新窗口 · Shift+单击 或「⧉ 拼入」= 拼进主窗口）'));
+  for (const item of windowKinds()) {
+    const row = make('div', 'wm-row');
+    row.dataset.kind = item.id;
+    const main = make('button', 'dm-item wm-main');
+    main.type = 'button';
+    main.title = item.desc + '（单击 = 新窗口 / 视口；Shift+单击 = 拼进主窗口）';
+    main.appendChild(make('span', 'wm-ico', item.icon));
+    const txt = make('span', 'wm-txt');
+    txt.appendChild(make('span', 'wm-label', item.label));
+    txt.appendChild(make('span', 'wm-desc', item.desc));
+    main.appendChild(txt);
+    main.addEventListener('click', (e) => {
+      e.stopPropagation();
+      const dockIt = e.shiftKey || e.altKey;
+      closeWindowMenu();
+      try { dockIt ? item.dock() : item.standalone(); } catch (err) { toast('打开失败：' + (err.message || err)); }
+    });
+    row.appendChild(main);
+    const dockBtn = make('button', 'dm-sbtn wm-dock', '⧉ 拼入');
+    dockBtn.type = 'button';
+    dockBtn.title = item.dockTitle;
+    dockBtn.addEventListener('click', (e) => {
+      e.stopPropagation();
+      closeWindowMenu();
+      try { item.dock(); } catch (err) { toast('拼入失败：' + (err.message || err)); }
+    });
+    row.appendChild(dockBtn);
+    menu.appendChild(row);
+  }
+  document.body.appendChild(menu);
+  const r = els.btnOpenWin.getBoundingClientRect();
+  menu.style.left = Math.max(8, Math.min(r.left, window.innerWidth - menu.offsetWidth - 8)) + 'px';
+  menu.style.top = Math.min(r.bottom + 6, window.innerHeight - menu.offsetHeight - 8) + 'px';
+  winMenuEl = menu;
+}
+
 function setupRefWindowEvents() {
-  // 普通点击 = 独立窗口（保持习惯）；Shift+点击 = 直接拼进主窗口（停靠面板）
-  els.btnRefWin.addEventListener('click', (e) => {
-    if (e.shiftKey || e.altKey) { openDockPanel('ref'); return; }
-    openRefWindow(null);
+  // 顶栏「窗口 ▾」：一个下拉菜单统一打开 参考窗 / 网络图 / 资料窗口（单击新窗口 · Shift+单击拼入主窗口）
+  els.btnOpenWin?.addEventListener('click', (e) => {
+    e.stopPropagation();
+    if (winMenuEl) closeWindowMenu();
+    else openWindowMenu();
   });
-  els.btnGraphWin.addEventListener('click', (e) => {
-    if (e.shiftKey || e.altKey) { openDockPanel('graph', { follow: true }); return; }
-    openGraphWindow();
-  });
-  els.btnHelp?.addEventListener('click', (e) => {
-    if (e.shiftKey || e.altKey) { openDockPanel('help'); return; }
-    try { window.open('/help', '_blank', 'noopener'); } catch { window.location.href = '/help'; }
-  });
+  document.addEventListener('pointerdown', (e) => {
+    if (!winMenuEl) return;
+    if (winMenuEl.contains(e.target) || els.btnOpenWin?.contains(e.target)) return;
+    closeWindowMenu();
+  }, true);
+  document.addEventListener('keydown', (e) => {
+    if (e.key === 'Escape' && winMenuEl) { closeWindowMenu(); e.stopPropagation(); }
+  }, true);
   // 独立参考窗 → 作为面板拼进主窗口
   els.btnRefDock?.addEventListener('click', () => {
     if (!windowChannel) { toast('当前窗口不支持跨窗口拼入'); return; }
@@ -4315,12 +4717,10 @@ function setupRefWindowEvents() {
   });
 }
 
-// 左栏：可收起 / 展开 / 拖动调宽（160–460px），双击恢复默认
+// 左栏 / 右栏：最左、最右边缘箭头收起与展开；拖动左栏边框调宽（160–460px），双击恢复默认
 function setupSidebarUI() {
-  els.btnEmbedSide?.addEventListener('click', () => applySidebarCollapsed(!state.sideCollapsed, { persist: !IS_EMBED }));
-  els.btnSideToggle?.addEventListener('click', () => applySidebarCollapsed(true, { persist: !IS_EMBED }));
-  els.btnInspToggle?.addEventListener('click', () => applyInspectorCollapsed(true, { persist: !IS_EMBED }));
-  els.btnInspOpen?.addEventListener('click', () => applyInspectorCollapsed(false, { persist: !IS_EMBED }));
+  els.edgeSideToggle?.addEventListener('click', () => applySidebarCollapsed(!state.sideCollapsed, { persist: !IS_EMBED }));
+  els.edgeInspToggle?.addEventListener('click', () => applyInspectorCollapsed(!state.inspCollapsed, { persist: !IS_EMBED }));
   if (!IS_EMBED) window.addEventListener('storage', (e) => {
     if (e.key === INSPECTOR_COLLAPSE_KEY) applyInspectorCollapsed(e.newValue === '1', { persist: false });
     if (e.key === SIDEBAR_COLLAPSE_KEY) applySidebarCollapsed(e.newValue === '1', { persist: false });
@@ -4659,6 +5059,19 @@ function registerDockKinds() {
     },
   });
 
+  dock.registerKind('guide', {
+    icon: '🚀', title: '新手指引',
+    create(panel, body) {
+      const frame = document.createElement('iframe');
+      frame.className = 'dock-frame';
+      frame.title = 'Neuron 新手指引';
+      frame.src = '/static/guide.html?embed=1';
+      body.appendChild(frame);
+      return { destroy() { frame.remove(); } };
+    },
+    standalone() { return { url: '/static/guide.html' }; },
+  });
+
   dock.registerKind('help', {
     icon: '📖', title: '使用说明',
     create(panel, body) {
@@ -4692,6 +5105,11 @@ function openDockPanel(kind, params = {}, opts = {}) {
     const p = dock.open('graph', { follow: params.follow !== false, mapId: params.mapId || '', scope: params.scope || '' }, { title: '网络图' });
     return p;
   }
+  if (kind === 'guide') {
+    const existing = [...dock.panels.values()].find((p) => p.kind === 'guide');
+    if (existing && opts.reuse !== false) { dock.focus(existing.id); return existing; }
+    return dock.open('guide', {}, { title: '新手指引' });
+  }
   if (kind === 'help') {
     const existing = [...dock.panels.values()].find((p) => p.kind === 'help');
     if (existing && opts.reuse !== false) { dock.focus(existing.id); return existing; }
@@ -4705,16 +5123,149 @@ function openDockPanel(kind, params = {}, opts = {}) {
   return null;
 }
 
-function applyQuickSplit(kind) {
-  if (!dock) return;
-  dock.reset();
-  if (kind === 'graph') {
-    dock.open('graph', { follow: true, mapId: state.currentMapId || '' }, { title: '网络图' });
-    toast('已切换为：左脑图 · 右网络图（可拖动中间分隔条调节大小）');
-  } else if (kind === 'ref') {
-    dock.open('ref', { mapId: null, nodeId: null }, { title: '参考视图' });
-    toast('已切换为：左脑图 · 右参考视图（右侧可搜索全部 Neuron，编辑实时同步）');
+// ---------------- 内置布局模板（一键摆好分屏；之后可拖标签 / 分隔条微调，也可另存为布局方案） ----------------
+function layoutGroupNode(id, tabs) {
+  return { type: 'group', id, tabs: tabs.slice(), active: tabs[tabs.length - 1] };
+}
+function layoutSplitNode(id, dir, children, sizes) {
+  return { type: 'split', id, dir, children, sizes: sizes.slice() };
+}
+function layoutPanelDef(kind) {
+  if (kind === 'graph') return { id: 'tpl-graph', kind: 'graph', title: '网络图', params: { follow: true, mapId: '', scope: '' } };
+  if (kind === 'ref') return { id: 'tpl-ref', kind: 'ref', title: '参考视图', params: { mapId: null, nodeId: null } };
+  if (kind === 'doc') return { id: 'tpl-doc', kind: 'doc', title: '资料窗口', params: { slot: true } };
+  return null;
+}
+function tplMap() { return layoutGroupNode('tpl-map', ['map']); }
+function tplGroup(kind) { return layoutGroupNode('tpl-g-' + kind, ['tpl-' + kind]); }
+function tplRightColumn(bottomKind) {
+  // 右侧上下分屏：上 = 资料窗口（可拖资料 / 单击资料自动在这里打开），下 = 网络图或参考视图
+  return layoutSplitNode('tpl-right', 'col', [tplGroup('doc'), tplGroup(bottomKind)], [0.52, 0.48]);
+}
+const LAYOUT_TEMPLATES = [
+  {
+    id: 'solo',
+    label: '🧠 只脑图（默认铺满）',
+    hint: '只保留脑图，一屏铺满（关闭所有附加面板）',
+    toast: '已切换为：只脑图（铺满）',
+    build: () => ({ layout: tplMap(), panels: [] }),
+  },
+  {
+    id: 'graph-right',
+    label: '◫ 左脑图 · 右网络图',
+    hint: '脑图 58% | 网络图 42%（网络图跟随当前文件切换）',
+    toast: '已切换为：左脑图 · 右网络图（可拖动中间分隔条调节大小）',
+    build: () => ({
+      layout: layoutSplitNode('tpl-root', 'row', [tplMap(), tplGroup('graph')], [0.58, 0.42]),
+      panels: [layoutPanelDef('graph')],
+    }),
+  },
+  {
+    id: 'ref-right',
+    label: '◫ 左脑图 · 右参考视图',
+    hint: '脑图 58% | 参考视图 42%（右侧可搜索全部 Neuron、可编辑，实时同步）',
+    toast: '已切换为：左脑图 · 右参考视图（右侧可搜索全部 Neuron，编辑实时同步）',
+    build: () => ({
+      layout: layoutSplitNode('tpl-root', 'row', [tplMap(), tplGroup('ref')], [0.58, 0.42]),
+      panels: [layoutPanelDef('ref')],
+    }),
+  },
+  {
+    id: 'doc-graph',
+    label: '◨ 左脑图 · 右上资料窗口 · 右下网络图',
+    hint: '脑图在左铺满；右上资料窗口（图片 / 视频 / 文档单击或拖入即在这里打开）；右下星系图（网络图，跟随当前文件）',
+    star: true,
+    build: () => ({
+      layout: layoutSplitNode('tpl-root', 'row', [tplMap(), tplRightColumn('graph')], [0.58, 0.42]),
+      panels: [layoutPanelDef('doc'), layoutPanelDef('graph')],
+    }),
+  },
+  {
+    id: 'doc-ref',
+    label: '◨ 左脑图 · 右上资料窗口 · 右下参考视图',
+    hint: '脑图在左铺满；右上资料窗口；右下参考视图（可搜索 / 编辑其它 Neuron，实时同步）',
+    star: true,
+    build: () => ({
+      layout: layoutSplitNode('tpl-root', 'row', [tplMap(), tplRightColumn('ref')], [0.58, 0.42]),
+      panels: [layoutPanelDef('doc'), layoutPanelDef('ref')],
+    }),
+  },
+  {
+    id: 'graph-ref',
+    label: '◫ 左脑图 · 右上网络图 · 右下参考视图',
+    hint: '脑图在左铺满；右侧上面星系图、下面参考视图（不占资料窗口位置）',
+    build: () => ({
+      layout: layoutSplitNode('tpl-root', 'row', [tplMap(), layoutSplitNode('tpl-right', 'col', [tplGroup('graph'), tplGroup('ref')], [0.5, 0.5])], [0.58, 0.42]),
+      panels: [layoutPanelDef('graph'), layoutPanelDef('ref')],
+    }),
+  },
+  {
+    id: 'triple',
+    label: '▥ 三栏（带鱼屏）：左脑图 · 中参考视图 · 右网络图',
+    hint: '适合超宽 / 带鱼屏：脑图 42% | 参考视图 29% | 网络图 29%',
+    build: () => ({
+      layout: layoutSplitNode('tpl-root', 'row', [tplMap(), tplGroup('ref'), tplGroup('graph')], [0.42, 0.29, 0.29]),
+      panels: [layoutPanelDef('ref'), layoutPanelDef('graph')],
+    }),
+  },
+];
+
+/** 打开 / 聚焦「资料窗口」槽位（还没放入内容时显示引导，可拖资料进入；之后点资料都在这里开） */
+function openDocSlot(opts = {}) {
+  if (!dock) return null;
+  const wantFloat = opts.float === true;
+  const slots = [...dock.panels.values()].filter((p) => p.kind === 'doc' && p.params?.slot);
+  const same = slots.find((p) => Boolean(p.float) === wantFloat);
+  if (same) { dock.focus(same.id); flashDocPanel(same); return same; }
+  const other = slots[0];
+  if (other) {
+    if (wantFloat) dock.float(other.id); else dock.dock(other.id);
+    dock.focus(other.id);
+    flashDocPanel(other);
+    return other;
   }
+  const p = dock.open('doc', { slot: true }, { title: '资料窗口', float: wantFloat || undefined });
+  if (p) {
+    dock.saveNow();
+    toast(wantFloat
+      ? '已打开浮动资料窗口：把资料拖进来就打开（可拖标题栏移动 / 拖边缘缩放 / ⧉ 停靠）'
+      : '已打开资料窗口：把图片 / 视频 / 文档拖进来，或之后直接单击资料就会在这里打开');
+  }
+  return p;
+}
+
+/** 应用内置布局模板：重新排好分屏；如果原来的资料窗口已经打开着资料，切到带资料窗口的模板时把内容带过去 */
+function applyLayoutTemplate(id) {
+  if (!dock) return false;
+  const tpl = LAYOUT_TEMPLATES.find((t) => t.id === id);
+  if (!tpl) return false;
+  const prevSlot = [...dock.panels.values()].find((p) => p.kind === 'doc' && p.params?.slot);
+  const built = tpl.build();
+  if (prevSlot?.params?.docKind) {
+    for (const def of built.panels) {
+      if (def.kind === 'doc' && def.params?.slot) {
+        def.params = { ...prevSlot.params, slot: true };
+        def.title = '资料窗口 · ' + docTitleText(prevSlot.params.title || '资料');
+      }
+    }
+  }
+  let toastText = tpl.toast || `已切换布局：${tpl.label}`;
+  // 带右侧 / 下方面板的模板：顺手收起「节点」右侧面板，让左边脑图画布占满整列（点顶栏「◧ 节点」可随时展开）
+  if (tpl.id !== 'solo' && !state.inspCollapsed) {
+    try {
+      applyInspectorCollapsed(true, { persist: true });
+      toastText += '（已收起节点面板，点顶栏「◧ 节点」可展开）';
+    } catch { /* ignore */ }
+  }
+  dock.restore(built);
+  dock.saveNow();
+  syncDockedGraphs(state.currentMapId);
+  toast(toastText);
+  return true;
+}
+
+function applyQuickSplit(kind) {
+  applyLayoutTemplate(kind === 'ref' ? 'ref-right' : 'graph-right');
 }
 
 async function saveDockLayoutPrompt() {
@@ -4734,6 +5285,9 @@ function closeDockMenu() {
 }
 
 function openDockMenu() {
+  closeFileMenu();
+  closeHelpMenu();
+  closeWindowMenu();
   closeDockMenu();
   if (!dock) return;
   const menu = make('div', 'dock-menu');
@@ -4751,10 +5305,12 @@ function openDockMenu() {
   addItem('🕸 网络图（跟随当前文件）', () => openDockPanel('graph', { follow: true }), '只画跳转双链的关联视图，和脑图互补；随当前文件切换自动刷新');
   addItem('📚 参考视图（可搜索全部资料）', () => openDockPanel('ref'), '内嵌一个完整工作窗口：可搜索、可编辑，修改实时同步到主窗口与其它窗口');
   addItem('📖 使用说明', () => openDockPanel('help'), '把使用说明作为面板拼进主窗口');
+  addItem('📄 资料窗口（拖资料 / 点资料在这里打开）', () => openDocSlot(), '停靠的资料窗口：把图片 / 视频 / 文档拖进来就打开；之后单击脑图里的资料也会直接在这里打开');
   addSep();
-  addLabel('快捷分屏（适合宽屏 / 带鱼屏）');
-  addItem('◫ 左脑图 · 右网络图', () => applyQuickSplit('graph'), '脑图 58% | 网络图 42%');
-  addItem('◫ 左脑图 · 右参考视图', () => applyQuickSplit('ref'), '脑图 58% | 参考视图 42%');
+  addLabel('一键布局模板（点一下摆好分屏 · 之后可继续拖标签 / 分隔条微调，也可另存为方案）');
+  for (const tpl of LAYOUT_TEMPLATES) {
+    addItem(tpl.label, () => applyLayoutTemplate(tpl.id), tpl.hint, tpl.star ? 'dm-star' : '');
+  }
   addSep();
   addLabel('布局（自动记住上次布局）');
   addItem('💾 保存当前布局…', () => saveDockLayoutPrompt(), '把当前分屏 / 面板 / 浮动窗位置保存成命名方案');
@@ -4841,8 +5397,10 @@ function initDock() {
 // ============================================================
 // 底部书签页（每个文件各自保存）：书签 = 节点 + 当时的缩放位置；可翻页 / 改名 / 删除 / 更新位置 / 排序整理
 // ============================================================
-const BOOKMARK_PAGE_SIZE = 8;
+const BOOKMARK_PAGE_SIZE = 20; // 彩色小书签很紧凑：一页可放 20 个（搜不到时用搜索栏按名称 / 节点标题查）
 const BOOKMARK_DRAG_MIME = 'text/mindlink-bookmark';
+// 书签颜色（按当前页顺序轮换，保证相邻书签颜色不同）
+const BOOKMARK_COLORS = ['#e07a3f', '#3f8f63', '#4a7fc1', '#8a63c9', '#c9506f', '#b98a1f', '#2f9e9a', '#6d7f4a'];
 let bmMenuEl = null;
 let bmMenuCleanup = null;
 
@@ -4851,6 +5409,19 @@ function bookmarksForNode(nodeId) { return (state.bookmarks || []).filter((b) =>
 function bookmarkPagesCount() { return Math.max(1, Math.ceil((state.bookmarks?.length || 0) / BOOKMARK_PAGE_SIZE)); }
 function bookmarkPageOfIndex(i) { return Math.floor(Math.max(0, i) / BOOKMARK_PAGE_SIZE); }
 function nodeTopicOf(nodeId) { return findNodeElement(nodeId)?.nodeObj?.topic || ''; }
+function bookmarkQueryText() { return String(state.bookmarkQuery || '').trim(); }
+function bookmarkMatches(bm, q) {
+  if (!q) return true;
+  const s = q.toLowerCase();
+  return String(bm?.name || '').toLowerCase().includes(s) || String(nodeTopicOf(bm?.nodeId) || '').toLowerCase().includes(s);
+}
+/** 搜索书签：返回 [{ bm, idx }]（idx 是它在完整书签列表里的下标，右键整理仍然有效） */
+function searchBookmarkEntries() {
+  const q = bookmarkQueryText();
+  const out = [];
+  (state.bookmarks || []).forEach((bm, idx) => { if (bookmarkMatches(bm, q)) out.push({ bm, idx }); });
+  return out;
+}
 function clampBookmarkPage() {
   const pages = bookmarkPagesCount();
   state.bookmarkPage = Math.min(Math.max(0, Number(state.bookmarkPage) || 0), pages - 1);
@@ -5229,49 +5800,111 @@ function addBookmarkMenuItems(list, nodeId) {
 }
 
 /** 底部书签栏：一排书签 + 翻页 + ＋书签；每页 BOOKMARK_PAGE_SIZE 个 */
-function renderBookmarks() {
+function renderBookmarks(opts = {}) {
   const bar = els.bookmarkBar;
   if (!bar) return;
   const open = BOOKMARKS_ENABLED && Boolean(state.currentMapId);
   bar.classList.toggle('hidden', !open);
   if (!open) { bar.innerHTML = ''; return; }
   const list = state.bookmarks || [];
+  const q = bookmarkQueryText();
+  const searching = Boolean(q);
   const page = clampBookmarkPage();
   const pages = bookmarkPagesCount();
+  // 书签可能很多：默认按页显示（一页 20 个彩色小书签）；搜索时直接显示全部匹配项（带完整下标，右键 / 拖动逻辑不变）
+  const entries = searching
+    ? searchBookmarkEntries()
+    : list.slice(page * BOOKMARK_PAGE_SIZE, page * BOOKMARK_PAGE_SIZE + BOOKMARK_PAGE_SIZE).map((bm, i) => ({ bm, idx: page * BOOKMARK_PAGE_SIZE + i }));
   bar.innerHTML = '';
+
   const label = make('span', 'bm-label', '🔖 书签');
-  label.title = '书签会记住「节点 + 当前缩放位置」；单击在主页面跳转 · Shift+单击在新窗口打开；右键书签可改名 / 删除 / 更新位置 / 整理顺序';
+  label.title = '书签会记住「节点 + 当前缩放位置」；单击在主页面跳转 · Shift+单击在新窗口打开 · 双击改名 · 右键书签可改名 / 删除 / 更新位置 / 整理顺序';
   bar.appendChild(label);
-  const prev = make('button', 'bm-nav', '‹');
-  prev.type = 'button'; prev.title = '上一页书签（Alt+←）'; prev.disabled = page <= 0;
-  prev.addEventListener('click', () => goBookmarkPage(page - 1));
-  bar.appendChild(prev);
-  const pager = make('button', 'bm-page', `${page + 1} / ${pages}`);
-  pager.type = 'button';
-  pager.title = pages > 1 ? '当前书签页 · 点击翻到下一页（也可在书签栏上滚动鼠标滚轮翻页）' : '只有一页';
-  pager.disabled = pages <= 1;
-  pager.addEventListener('click', () => { if (pages > 1) goBookmarkPage(page + 1); });
-  bar.appendChild(pager);
-  const next = make('button', 'bm-nav', '›');
-  next.type = 'button'; next.title = '下一页书签（Alt+→）'; next.disabled = page >= pages - 1;
-  next.addEventListener('click', () => goBookmarkPage(page + 1));
-  bar.appendChild(next);
+
+  // 书签搜索栏：按书签名称或节点标题筛选（书签很多时用）
+  const searchWrap = make('div', 'bm-search-wrap');
+  searchWrap.appendChild(make('span', 'bm-search-ico', '🔍'));
+  const input = document.createElement('input');
+  input.className = 'bm-search-input';
+  input.type = 'search';
+  input.placeholder = '搜索书签…';
+  input.autocomplete = 'off';
+  input.spellcheck = false;
+  input.value = state.bookmarkQuery || '';
+  input.title = '按书签名称 / 节点标题搜索书签（Esc 清空）';
+  input.setAttribute('aria-label', '搜索书签');
+  input.addEventListener('input', () => {
+    state.bookmarkQuery = input.value;
+    state.bookmarkPage = 0;
+    renderBookmarks({ focusSearch: true });
+  });
+  input.addEventListener('keydown', (e) => {
+    e.stopPropagation();
+    if (e.key === 'Escape') {
+      e.preventDefault();
+      if (input.value) { state.bookmarkQuery = ''; renderBookmarks({ focusSearch: true }); }
+      else input.blur();
+    }
+  });
+  searchWrap.appendChild(input);
+  if (state.bookmarkQuery) {
+    const clr = make('button', 'bm-search-clear', '×');
+    clr.type = 'button';
+    clr.title = '清空书签搜索';
+    clr.setAttribute('aria-label', '清空书签搜索');
+    clr.addEventListener('click', () => { state.bookmarkQuery = ''; renderBookmarks({ focusSearch: true }); });
+    searchWrap.appendChild(clr);
+  }
+  bar.appendChild(searchWrap);
+
+  if (searching) {
+    const hit = make('span', 'bm-match', `匹配 ${entries.length}`);
+    hit.title = '清空搜索框（或按 Esc）可恢复翻页';
+    bar.appendChild(hit);
+  } else {
+    const prev = make('button', 'bm-nav', '‹');
+    prev.type = 'button'; prev.title = '上一页书签（Alt+←）'; prev.disabled = page <= 0;
+    prev.addEventListener('click', () => goBookmarkPage(page - 1));
+    bar.appendChild(prev);
+    const pager = make('button', 'bm-page', `${page + 1} / ${pages}`);
+    pager.type = 'button';
+    pager.title = pages > 1 ? '当前书签页 · 点击翻到下一页（也可在书签栏上滚动鼠标滚轮翻页）' : '只有一页';
+    pager.disabled = pages <= 1;
+    pager.addEventListener('click', () => { if (pages > 1) goBookmarkPage(page + 1); });
+    bar.appendChild(pager);
+    const next = make('button', 'bm-nav', '›');
+    next.type = 'button'; next.title = '下一页书签（Alt+→）'; next.disabled = page >= pages - 1;
+    next.addEventListener('click', () => goBookmarkPage(page + 1));
+    bar.appendChild(next);
+  }
 
   const strip = make('div', 'bm-strip');
   strip.dataset.page = String(page);
-  const start = page * BOOKMARK_PAGE_SIZE;
-  const items = list.slice(start, start + BOOKMARK_PAGE_SIZE);
-  if (!items.length) {
+  if (!list.length) {
     strip.appendChild(make('span', 'bm-empty', '还没有书签：点选一个节点后按「＋ 书签」（或按 B），返回时可点书签回到这个节点和缩放位置'));
+  } else if (!entries.length) {
+    strip.appendChild(make('span', 'bm-empty', `没有找到匹配「${truncateText(q, 16)}」的书签`));
   }
-  items.forEach((bm, i) => {
-    const idx = start + i;
+  entries.forEach(({ bm, idx }, i) => {
     const chip = make('div', 'bm-chip' + (state.selectedNodeId === bm.nodeId ? ' current' : ''));
+    // 一排彩色小书签：颜色按位置轮换，静止时只占一个窄书签（一页能放很多个）
+    chip.style.setProperty('--bmc', BOOKMARK_COLORS[(idx % BOOKMARK_COLORS.length + BOOKMARK_COLORS.length) % BOOKMARK_COLORS.length]);
     chip.dataset.bmId = bm.id;
     chip.dataset.bmIndex = String(idx);
-    chip.draggable = true;
-    chip.title = `${bm.name}\n跳到：${nodeTopicOf(bm.nodeId) || '（节点可能已删除）'}\n缩放 ${Math.round((bm.view?.scale || 1) * 100)}% · 第 ${idx + 1} 个 / 共 ${list.length} 个\n单击 = 在主页面跳到这个位置 · Shift+单击 = 在新窗口打开这个位置\n右键：改名 / 更新位置 / 删除 / 放到最前 · 放到上一页 · 放到下一页 · 移到末尾 · 按住拖动排序`;
+    chip.dataset.color = String(idx % BOOKMARK_COLORS.length);
+    chip.draggable = !searching;
+    chip.tabIndex = 0;
+    chip.setAttribute('role', 'button');
+    chip.setAttribute('aria-label', `书签：${bm.name}`);
+    const sub = nodeTopicOf(bm.nodeId);
+    chip.title = `${bm.name}\n跳到：${sub || '（节点可能已删除）'}\n缩放 ${Math.round((bm.view?.scale || 1) * 100)}% · 第 ${idx + 1} 个 / 共 ${list.length} 个\n单击 = 在主页面跳到这个位置 · Shift+单击 = 在新窗口打开这个位置 · 双击 = 改名\n右键：改名 / 更新位置 / 删除 / 放到最前 · 放到上一页 · 放到下一页 · 移到末尾 · 按住拖动排序`;
     chip.appendChild(make('span', 'bm-ico', '🔖'));
+    // 悬停 / 聚焦时往上弹出来显示的文字标签（名称 + 节点标题 + 缩放）
+    const pop = make('div', 'bm-pop');
+    pop.appendChild(make('span', 'bm-pop-name', bm.name));
+    pop.appendChild(make('span', 'bm-pop-sub', sub ? `${truncateText(sub, 22)} · ${Math.round((bm.view?.scale || 1) * 100)}%` : '节点可能已删除'));
+    chip.appendChild(pop);
+    // 供读屏 / 自动化读取的名称（静止时视觉隐藏，文字在悬停弹出的 .bm-pop 里）
     chip.appendChild(make('span', 'bm-name', bm.name));
     chip.addEventListener('click', (e) => {
       closeBookmarkMenu();
@@ -5283,32 +5916,39 @@ function renderBookmarks() {
       }
       jumpToBookmark(bm);
     });
+    chip.addEventListener('dblclick', (e) => { e.preventDefault(); e.stopPropagation(); renameBookmark(bm.id); });
+    chip.addEventListener('keydown', (e) => {
+      if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); jumpToBookmark(bm); }
+      else if (e.key === 'F2') { e.preventDefault(); renameBookmark(bm.id); }
+    });
     chip.addEventListener('contextmenu', (e) => { e.preventDefault(); e.stopPropagation(); openBookmarkMenu(bm, e.clientX, e.clientY); });
-    chip.addEventListener('dragstart', (e) => {
-      closeBookmarkMenu();
-      try { e.dataTransfer.setData(BOOKMARK_DRAG_MIME, bm.id); e.dataTransfer.effectAllowed = 'move'; } catch { /* ignore */ }
-      chip.classList.add('dragging');
-    });
-    chip.addEventListener('dragend', () => { chip.classList.remove('dragging'); strip.querySelectorAll('.drag-over').forEach((x) => x.classList.remove('drag-over')); });
-    chip.addEventListener('dragover', (e) => {
-      if (![...(e.dataTransfer?.types || [])].includes(BOOKMARK_DRAG_MIME)) return;
-      e.preventDefault();
-      try { e.dataTransfer.dropEffect = 'move'; } catch { /* ignore */ }
-      chip.classList.add('drag-over');
-    });
-    chip.addEventListener('dragleave', () => chip.classList.remove('drag-over'));
-    chip.addEventListener('drop', (e) => {
-      const id = e.dataTransfer?.getData(BOOKMARK_DRAG_MIME);
-      chip.classList.remove('drag-over');
-      if (!id || id === bm.id) return;
-      e.preventDefault();
-      e.stopPropagation();
-      // 拖到某书签上：放到它前面（若向后拖则落在它后面，符合直觉）
-      const movingIdx = list.findIndex((b) => b.id === id);
-      let target = idx;
-      if (movingIdx >= 0 && movingIdx < idx) target = idx;
-      moveBookmarkToIndex(id, target);
-    });
+    if (!searching) {
+      chip.addEventListener('dragstart', (e) => {
+        closeBookmarkMenu();
+        try { e.dataTransfer.setData(BOOKMARK_DRAG_MIME, bm.id); e.dataTransfer.effectAllowed = 'move'; } catch { /* ignore */ }
+        chip.classList.add('dragging');
+      });
+      chip.addEventListener('dragend', () => { chip.classList.remove('dragging'); strip.querySelectorAll('.drag-over').forEach((x) => x.classList.remove('drag-over')); });
+      chip.addEventListener('dragover', (e) => {
+        if (![...(e.dataTransfer?.types || [])].includes(BOOKMARK_DRAG_MIME)) return;
+        e.preventDefault();
+        try { e.dataTransfer.dropEffect = 'move'; } catch { /* ignore */ }
+        chip.classList.add('drag-over');
+      });
+      chip.addEventListener('dragleave', () => chip.classList.remove('drag-over'));
+      chip.addEventListener('drop', (e) => {
+        const id = e.dataTransfer?.getData(BOOKMARK_DRAG_MIME);
+        chip.classList.remove('drag-over');
+        if (!id || id === bm.id) return;
+        e.preventDefault();
+        e.stopPropagation();
+        // 拖到某书签上：放到它前面（若向后拖则落在它后面，符合直觉）
+        const movingIdx = list.findIndex((b) => b.id === id);
+        let target = idx;
+        if (movingIdx >= 0 && movingIdx < idx) target = idx;
+        moveBookmarkToIndex(id, target);
+      });
+    }
     strip.appendChild(chip);
   });
   const add = make('button', 'bm-add', '＋ 书签');
@@ -5316,26 +5956,31 @@ function renderBookmarks() {
   add.title = '把当前选中的节点和缩放位置存为书签（快捷键 B）';
   add.addEventListener('click', () => addBookmarkAtCurrentView());
   strip.appendChild(add);
-  strip.addEventListener('dragover', (e) => {
-    if ([...(e.dataTransfer?.types || [])].includes(BOOKMARK_DRAG_MIME)) e.preventDefault();
-  });
-  strip.addEventListener('drop', (e) => {
-    if (e.target.closest?.('.bm-chip')) return;
-    const id = e.dataTransfer?.getData(BOOKMARK_DRAG_MIME);
-    if (!id) return;
-    e.preventDefault();
-    moveBookmarkToIndex(id, (state.bookmarks?.length || 1) - 1);
-  });
+  if (!searching) {
+    strip.addEventListener('dragover', (e) => {
+      if ([...(e.dataTransfer?.types || [])].includes(BOOKMARK_DRAG_MIME)) e.preventDefault();
+    });
+    strip.addEventListener('drop', (e) => {
+      if (e.target.closest?.('.bm-chip')) return;
+      const id = e.dataTransfer?.getData(BOOKMARK_DRAG_MIME);
+      if (!id) return;
+      e.preventDefault();
+      moveBookmarkToIndex(id, (state.bookmarks?.length || 1) - 1);
+    });
+  }
   bar.appendChild(strip);
-  const total = make('span', 'bm-total', list.length ? `共 ${list.length} 个` : '');
-  bar.appendChild(total);
+  const totalText = !list.length ? '' : (searching ? `匹配 ${entries.length} / 共 ${list.length}` : `共 ${list.length} 个`);
+  bar.appendChild(make('span', 'bm-total', totalText));
   bar.onwheel = (e) => {
-    if (pages <= 1) return;
+    if (searching || pages <= 1) return;
     const d = Math.abs(e.deltaY) >= Math.abs(e.deltaX) ? e.deltaY : e.deltaX;
     if (Math.abs(d) < 6) return;
     e.preventDefault();
     goBookmarkPage(page + (d > 0 ? 1 : -1));
   };
+  if (opts.focusSearch) {
+    try { input.focus(); const len = input.value.length; input.setSelectionRange(len, len); } catch { /* ignore */ }
+  }
 }
 
 // ---------------- 全局事件绑定 ----------------
@@ -5541,7 +6186,6 @@ function bindEvents() {
     else if (navigator.clipboard?.writeText) navigator.clipboard.writeText(text).catch(() => {});
     toast('已复制文字', 1200);
   }, true);
-  els.btnNew.addEventListener('click', createNewMap);
   els.btnRefresh.addEventListener('click', () => loadMaps().catch((err) => toast(err.message)));
   // 用户开始拖动画布 / 滚轮缩放后，大图的根节点自动居中立即停止，不抢操作
   els.map.addEventListener('pointerdown', () => { state.rootCenterPending = false; }, true);
@@ -5582,8 +6226,6 @@ function bindEvents() {
     e.target.value = '';
     if (file) importXmindFile(file);
   });
-  els.btnExport.addEventListener('click', () => exportBackup(null));
-  els.btnSaveFile?.addEventListener('click', () => saveMapAsFile());
   els.btnOpenVault?.addEventListener('click', () => openVaultFolder());
   // 把 .lcyx（兼容旧 .neuron）/ .mlpack / .xmind 文件直接拖进窗口即可打开
   document.addEventListener('dragover', (e) => {
@@ -5602,13 +6244,6 @@ function bindEvents() {
     const file = e.target.files?.[0];
     e.target.value = '';
     if (file) importBackupFile(file);
-  });
-  // 桌面版「打开」按钮：直接弹系统原生文件对话框（不再经过网页文件选择框）
-  document.querySelector('label[for="backupImport"]')?.addEventListener('click', (e) => {
-    if (window.neuronDesktop?.pickOpenPath) {
-      e.preventDefault();
-      openNeuronFile();
-    }
   });
 
   els.nodeNote.addEventListener('input', () => {
@@ -6242,7 +6877,13 @@ function bindEvents() {
     if ((e.ctrlKey || e.metaKey) && !e.altKey && e.key.toLowerCase() === 's') {
       e.preventDefault();
       if (e.shiftKey) { saveMapAsFile(); return; }
-      flushSave().then(() => toast('已保存')).catch(() => {});
+      manualSave();
+      return;
+    }
+    if (e.key === 'F1') {
+      e.preventDefault();
+      if (IS_EMBED || IS_REF) openGuideWindow(); else openDockPanel('guide');
+      return;
     }
   });
 
@@ -6440,6 +7081,8 @@ async function boot() {
   });
   setupHistoryShortcuts();
   setupRefWindowEvents();
+  setupFileMenuUI();
+  setupHelpMenuUI();
   setupSidebarUI();
   loadVaultInfo();
   try {
@@ -6468,6 +7111,10 @@ async function boot() {
   } catch (err) {
     toast('启动失败：' + err.message);
   }
+  // /?demo=1（从新手指引窗口的「打开范例脑图」过来）：创建或打开范例脑图
+  if (PAGE_PARAMS.has('demo')) {
+    try { await openGuideDemoMap(); } catch (err) { toast('打开新手指引范例失败：' + (err.message || err)); }
+  }
   setupSync();
   // 调试 / 端到端测试钩子（只读状态 + 统一打开入口）
   window.__mindlink = {
@@ -6478,6 +7125,10 @@ async function boot() {
     openLightbox,
     openMediaItem,
     openDockPanel,
+    applyLayoutTemplate,
+    openDocSlot,
+    openGuideDemoMap,
+    openBeginnerGuide,
     addBookmarkAtCurrentView,
     jumpToBookmark,
     renameBookmark,

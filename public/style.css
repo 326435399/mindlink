@@ -680,7 +680,7 @@ body.fp-dragging { user-select: none; cursor: move; }
 /* ---------- 底部书签页（每个文件一排书签；翻页 / 改名 / 删除 / 更新位置 / 右键整理 / 拖动排序） ---------- */
 .bookmark-bar {
   flex: none; height: var(--bookmark-h); display: flex; align-items: center; gap: 5px; padding: 0 8px 0 10px;
-  background: #f1f8f3; border-top: 1px solid var(--border); overflow: hidden; font-size: 12px; user-select: none;
+  background: #f1f8f3; border-top: 1px solid var(--border); overflow: visible; font-size: 12px; user-select: none; position: relative; z-index: 12;
 }
 .bookmark-bar.hidden { display: none; }
 .bm-label { flex: none; font-weight: 600; color: var(--accent-strong); font-size: 11.5px; white-space: nowrap; }
@@ -691,18 +691,66 @@ body.fp-dragging { user-select: none; cursor: move; }
 .bm-nav:disabled, .bm-page:disabled { opacity: .42; cursor: default; }
 .bm-nav:hover:not(:disabled), .bm-page:hover:not(:disabled) { border-color: var(--accent-border); background: var(--accent-soft); color: var(--accent-strong); }
 .bm-page { font-size: 11px; min-width: 38px; }
-.bm-strip { flex: 1; min-width: 0; display: flex; align-items: center; gap: 5px; overflow-x: auto; overflow-y: hidden; scrollbar-width: thin; height: 100%; padding: 2px 0; }
-.bm-chip {
-  flex: none; max-width: 156px; height: 24px; display: inline-flex; align-items: center; gap: 4px;
-  padding: 0 9px 0 7px; border-radius: 12px; border: 1px solid #cfe0d5; background: #fff; color: #2c4a38;
-  cursor: pointer; font-size: 11.5px; user-select: none; white-space: nowrap;
+
+/* 书签搜索栏：书签很多时按名称 / 节点标题筛选 */
+.bm-search-wrap {
+  flex: none; display: flex; align-items: center; gap: 3px; height: 24px; width: 132px; padding: 0 6px;
+  background: #fff; border: 1px solid var(--border); border-radius: 12px; overflow: hidden;
+  transition: width .16s ease, border-color .16s ease, box-shadow .16s ease;
 }
-.bm-chip:hover { border-color: var(--accent); background: var(--accent-soft); color: var(--accent-strong); }
-.bm-chip.current { background: var(--accent); border-color: var(--accent); color: #fff; }
+.bm-search-wrap:focus-within { width: 196px; border-color: var(--accent-border); box-shadow: 0 0 0 2px var(--accent-soft); }
+.bm-search-ico { flex: none; font-size: 10px; opacity: .7; }
+.bm-search-input {
+  flex: 1; min-width: 0; height: 22px; padding: 0; border: 0; outline: none; background: transparent;
+  font: inherit; font-size: 11.5px; color: var(--text);
+}
+.bm-search-input::placeholder { color: #8fa396; }
+.bm-search-input::-webkit-search-cancel-button { display: none; }
+.bm-search-clear { flex: none; border: 0; background: transparent; padding: 0 1px; color: var(--muted); font-size: 14px; line-height: 1; cursor: pointer; }
+.bm-search-clear:hover { color: var(--danger); }
+.bm-match { flex: none; font-size: 11px; color: var(--accent-strong); background: var(--accent-soft); border: 1px solid var(--accent-border); border-radius: 10px; padding: 2px 8px; white-space: nowrap; }
+
+.bm-strip { flex: 1; min-width: 0; display: flex; align-items: center; gap: 4px; overflow: visible; height: 100%; padding: 0; position: relative; }
+
+/* 彩色小书签：静止时只是一个窄书签（一页 20 个），悬停 / 键盘聚焦时往上弹起并显示文字气泡 */
+.bm-chip {
+  position: relative; flex: none; width: 27px; height: 24px; display: inline-flex; align-items: center; justify-content: center;
+  padding: 0; border: 1px solid rgba(255, 255, 255, .55); border-radius: 7px 7px 4px 4px;
+  background: var(--bmc, #3f8f63); color: #fff; cursor: pointer; font-size: 11.5px; user-select: none; white-space: nowrap;
+  box-shadow: 0 1px 2px rgba(31, 61, 44, .2), inset 0 -3px 0 rgba(0, 0, 0, .10);
+  transition: transform .16s ease, box-shadow .16s ease, filter .16s ease;
+}
+.bm-chip::after {
+  content: ''; position: absolute; left: 50%; bottom: 0; width: 8px; height: 5px; transform: translateX(-50%);
+  background: #f1f8f3; clip-path: polygon(0 100%, 50% 22%, 100% 100%); pointer-events: none;
+}
+.bm-chip .bm-ico { flex: none; font-size: 11px; line-height: 1; filter: drop-shadow(0 1px 1px rgba(0, 0, 0, .18)); }
+.bm-chip:hover, .bm-chip:focus-visible {
+  transform: translateY(-9px); z-index: 40; outline: none;
+  box-shadow: 0 9px 18px rgba(31, 61, 44, .3), inset 0 -3px 0 rgba(0, 0, 0, .10);
+}
+.bm-chip.current { box-shadow: 0 0 0 2px #fff, 0 0 0 3.5px var(--accent), 0 7px 14px rgba(31, 61, 44, .26), inset 0 -3px 0 rgba(0, 0, 0, .10); }
 .bm-chip.dragging { opacity: .45; }
-.bm-chip.drag-over { border-color: var(--accent); box-shadow: -3px 0 0 var(--accent); }
-.bm-chip .bm-ico { flex: none; font-size: 10px; }
-.bm-chip .bm-name { overflow: hidden; text-overflow: ellipsis; }
+.bm-chip.drag-over { box-shadow: inset 3px 0 0 #fff, 0 0 0 2px var(--accent); }
+/* 名称视觉隐藏（静止时只显示窄书签；文字在悬停弹出的 .bm-pop 里显示） */
+.bm-chip .bm-name { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
+
+.bm-chip .bm-pop {
+  position: absolute; left: 50%; bottom: calc(100% + 10px); transform: translate(-50%, 5px) scale(.96); transform-origin: 50% 100%;
+  display: flex; flex-direction: column; align-items: center; gap: 1px;
+  width: max-content; max-width: 270px; padding: 6px 10px 7px; border-radius: 9px;
+  background: #22382c; color: #fff; font-size: 12px; font-weight: 600; line-height: 1.35;
+  box-shadow: 0 8px 22px rgba(15, 30, 22, .3); opacity: 0; visibility: hidden; pointer-events: none; z-index: 60;
+  transition: opacity .14s ease, transform .16s ease, visibility .14s;
+}
+.bm-chip .bm-pop::after {
+  content: ''; position: absolute; left: 50%; top: 100%; transform: translateX(-50%);
+  border: 5px solid transparent; border-top-color: #22382c;
+}
+.bm-chip .bm-pop-name { max-width: 250px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.bm-chip .bm-pop-sub { max-width: 250px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 10px; font-weight: 400; color: #c9dfd1; }
+.bm-chip:hover .bm-pop, .bm-chip:focus-visible .bm-pop { opacity: 1; visibility: visible; transform: translate(-50%, 0) scale(1); }
+
 .bm-empty { color: var(--muted); font-size: 11.5px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .bm-add {
   flex: none; height: 24px; padding: 0 9px; border-radius: 12px; border: 1px dashed var(--border-strong);
@@ -726,3 +774,25 @@ body.fp-dragging { user-select: none; cursor: move; }
 }
 .map-container .me-tpc > .ml-bookmark-badge:hover { transform: scale(1.12); }
 .map-container .me-tpc.selected > .ml-bookmark-badge { box-shadow: 0 0 0 2px rgba(176, 88, 138, .28), 0 2px 6px rgba(31, 61, 44, .22); }
+
+
+/* ------------------------------------------------------------
+   最左 / 最右边缘箭头：收起 ↔ 展开 Neuron 库（左）与节点面板（右）
+   （取代原来的顶栏「☰ 库」「◧ 节点」与面板头里的 « / » 按钮）
+------------------------------------------------------------ */
+.edge-toggle {
+  position: fixed; top: 50%; transform: translateY(-50%); z-index: 48;
+  width: 16px; height: 64px; padding: 0; margin: 0;
+  display: flex; align-items: center; justify-content: center;
+  border: 1px solid var(--border); border-radius: 9px;
+  background: rgba(255, 255, 255, .88); color: var(--muted);
+  font-size: 16px; font-weight: 700; line-height: 1; cursor: pointer;
+  box-shadow: 0 2px 8px rgba(31, 61, 44, .10);
+  opacity: .8; transition: width .15s ease, opacity .15s ease, background .15s ease, color .15s ease, box-shadow .15s ease;
+}
+.edge-toggle.edge-left { left: 0; border-left: 0; border-radius: 0 9px 9px 0; }
+.edge-toggle.edge-right { right: 0; border-right: 0; border-radius: 9px 0 0 9px; }
+.edge-toggle:hover { width: 23px; opacity: 1; background: var(--accent-soft); color: var(--accent-strong); border-color: var(--accent-border); box-shadow: 0 4px 14px rgba(31, 61, 44, .16); }
+.edge-toggle.is-collapsed { width: 18px; opacity: 1; background: var(--accent); color: #fff; border-color: var(--accent); box-shadow: 0 3px 10px rgba(47, 122, 82, .28); }
+.edge-toggle.is-collapsed:hover { width: 24px; background: var(--accent-strong); color: #fff; border-color: var(--accent-strong); }
+.edge-toggle:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }

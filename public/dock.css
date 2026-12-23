@@ -210,7 +210,57 @@ body.embed .search-wrap { width: min(260px, 34vw); }
 }
 
 /* 嵌入面板（参考视图 / 说明 / 网络图 作为停靠面板时）隐藏不需要的顶栏按钮 */
-body.embed #btnRefWin, body.embed #btnGraphWin, body.embed #btnHelp, body.embed #btnDock,
-body.embed #btnExport, body.embed #btnSaveFile, body.embed #btnNewFolder, body.embed .vault-foot,
+body.embed #btnOpenWin, body.embed #btnHelpWin, body.embed #btnDock,
+body.embed #btnNewFolder, body.embed .vault-foot,
 body.embed #topbar .nav { display: none !important; }
 body.embed #topbar { border-bottom-color: var(--border); }
+
+/* 停靠的「资料窗口」槽位（还没放入资料时的引导页） */
+.docp-slot-stage {
+  flex-direction: column;
+  gap: 10px;
+  padding: 18px 22px;
+  text-align: center;
+  color: var(--muted);
+  background: radial-gradient(circle at 50% 36%, #ffffff 0%, #f1f8f3 78%);
+}
+.docp-slot-ico { font-size: 34px; line-height: 1; opacity: .85; filter: drop-shadow(0 4px 8px rgba(31, 61, 44, .12)); }
+.docp-slot-h { font-size: 14.5px; font-weight: 700; color: #2f4a3a; }
+.docp-slot-p { max-width: 360px; font-size: 12px; line-height: 1.75; color: var(--muted); }
+.docp-slot-chips { display: flex; flex-wrap: wrap; gap: 6px; justify-content: center; margin-top: 2px; }
+.docp-slot-chip { font-size: 11.5px; padding: 2px 9px; border-radius: 999px; background: #fff; border: 1px solid var(--border); color: #3f5a4a; }
+.docp-slot-tag { font-size: 11px; padding: 2px 8px; border-radius: 999px; background: var(--accent-soft); color: var(--accent-strong); border: 1px solid var(--accent-border); }
+.dock-menu .dm-item.dm-star { color: var(--accent-strong); font-weight: 600; }
+
+/* 顶栏统一「窗口 ▾」菜单（参考窗 / 网络图 / 资料窗口；以后新视口往 WINDOW_KINDS 加即可） */
+.dock-menu.win-menu { width: 372px; padding: 4px; }
+.dock-menu .wm-row { display: flex; align-items: stretch; gap: 3px; padding: 1px 0; }
+.dock-menu .wm-main { flex: 1; min-width: 0; display: flex; align-items: flex-start; gap: 7px; text-align: left; padding: 6px 8px; }
+.dock-menu .wm-ico { flex: none; width: 20px; text-align: center; font-size: 15px; line-height: 1.35; }
+.dock-menu .wm-txt { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 1px; }
+.dock-menu .wm-label { font-size: 12.5px; font-weight: 700; color: #2f4a3a; line-height: 1.35; }
+.dock-menu .wm-desc { font-size: 10.5px; font-weight: 400; color: var(--muted); line-height: 1.45; white-space: normal; }
+.dock-menu .wm-main:hover .wm-label { color: var(--accent-strong); }
+.dock-menu .wm-dock {
+  flex: none; align-self: center; height: 26px; padding: 0 7px; border-radius: 6px; border: 1px solid var(--border);
+  background: #fff; color: var(--accent-strong); font-size: 10.5px; cursor: pointer; white-space: nowrap;
+}
+.dock-menu .wm-dock:hover { background: var(--accent-soft); border-color: var(--accent-border); }
+
+
+/* 顶栏统一「File ▾」菜单（文件相关：新建 / 打开 / 导入 XMind / 保存 / 另存为 .lcyx） */
+.dock-menu.file-menu { width: 356px; padding: 4px; }
+.dock-menu .fm-row {
+  width: 100%; display: flex; align-items: center; gap: 8px; padding: 6px 8px; margin: 1px 0;
+  border: 0; border-radius: 6px; background: transparent; cursor: pointer; text-align: left; font: inherit;
+}
+.dock-menu .fm-row:hover { background: var(--accent-soft); }
+.dock-menu .fm-ico { flex: none; width: 20px; text-align: center; font-size: 15px; line-height: 1.35; }
+.dock-menu .fm-txt { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 1px; }
+.dock-menu .fm-label { font-size: 12.5px; font-weight: 600; color: #2f4a3a; line-height: 1.35; }
+.dock-menu .fm-row:hover .fm-label { color: var(--accent-strong); }
+.dock-menu .fm-desc { font-size: 10.5px; color: var(--muted); line-height: 1.45; white-space: normal; }
+.dock-menu .fm-key {
+  flex: none; font-size: 10px; color: var(--muted); background: #f1f7f3; border: 1px solid var(--border);
+  border-radius: 5px; padding: 2px 6px; white-space: nowrap; font-family: Consolas, "Microsoft YaHei", monospace;
+}
