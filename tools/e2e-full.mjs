@@ -229,6 +229,25 @@ async function main() {
     assert(g.depth === 6 && typeof g.truncated === 'boolean', 'depth/truncated 字段异常');
     return `${g.nodes.length}/${g.totalNodes} 节点 · 截断=${g.truncated} · ${ms}ms`;
   });
+  await step('A5b', '真实库网络图：领域总览 / 当前文件关联网络 / 章节结构 / 节点对应', async () => {
+    const t = Date.now();
+    const dom = await realApi('/api/graph?scope=domains');
+    assert(dom.scope === 'domains' && dom.domains.length === 17 && dom.maps.length === realList.maps.length, `domains=${dom.domains?.length} maps=${dom.maps?.length}`);
+    assert(dom.domains[0].fileCount >= 100 && dom.links.length > 500, '领域聚合异常');
+    const maya = pick('', 'Maya汇总');
+    const fn = await realApi('/api/graph?scope=file&mapId=' + maya.id);
+    // 不写死文件数 / 链接数：用户会继续整理真实库，只校验结构合理
+    assert(fn.scope === 'file' && fn.map.id === maya.id && fn.maps.length >= 3, `related=${fn.maps.length}`);
+    assert(fn.links.length === fn.maps.length && fn.maps.every((m) => m.out + m.in > 0 && m.nodeCount > 0), '关联文件缺少链接计数');
+    const total = fn.maps.reduce((s, m) => s + Math.max(m.out || 0, m.in || 0), 0);
+    assert(total > 100 && total <= fn.map.outEntries + fn.map.inEntries, `total=${total} out=${fn.map.outEntries} in=${fn.map.inEntries}`);
+    const ol = await realApi('/api/graph?scope=outline&mapId=' + maya.id);
+    assert(ol.scope === 'outline' && ol.counts.neurons === maya.nodeCount && ol.outline.children.length >= 2, `neurons=${ol.counts.neurons}`);
+    const target = fn.maps[0];
+    const pr = await realApi(`/api/graph/pairs?a=${maya.id}&b=${target.id}&limit=5`);
+    assert(pr.total > 0 && pr.pairs.length <= 5 && pr.pairs[0].a.topic, '节点对应为空');
+    return `领域 ${dom.domains.length} · 文件 ${dom.maps.length} · Maya汇总关联 ${fn.maps.length} 文件/${total} 条 · 章节 ${ol.counts.neurons} 节点 · 对应 ${pr.total} 对 · ${Date.now() - t}ms`;
+  });
   await step('A7', '真实图片 / 视频附件读取与 HTTP Range', async () => {
     const bind = await apiMap(realApi, pick('知识库/Maya', 'Maya · 绑定与骨骼').id);
     let imgUrl = '';
@@ -265,6 +284,13 @@ async function main() {
     realInfo.lcyxPath = path.join(tmpRoot, 'real-bind.lcyx');
     fs.writeFileSync(realInfo.lcyxPath, buf);
     return `${Math.round(buf.length / 1024)}KB · ${decodeURIComponent(cd).slice(0, 60)}`;
+  });
+
+  await step('A9', '使用说明页面（/help）可访问', async () => {
+    const r = await fetch(realBase + '/help');
+    const html = await r.text();
+    assert(r.status === 200 && /Neuron 使用说明/.test(html) && /网络图/.test(html) && /打标记/.test(html), `status=${r.status} len=${html.length}`);
+    return `/help 200 · ${Math.round(html.length / 1024)}KB`;
   });
 
   // ============================================================
@@ -847,30 +873,78 @@ async function main() {
     assert((raw.match(/"image":/g) || []).length >= 1, '导入的真实 XMind 没有图片');
     return `《${imported.title}》· ${imported.nodeCount} 节点 · 图片 ${(raw.match(/"image":/g) || []).length} 张`;
   });
-  await step('C15', '网络图窗口：真实文件限深图 + 文件星图', async () => {
-    const g = await newPage(`${mutBase}/graph?mapId=${ids.zongmu}&depth=6`);
-    await g.waitForFunction(() => window.__neuronGraph?.state?.data, { timeout: 15000 });
-    const mapInfo = await g.evaluate(() => ({
-      scope: window.__neuronGraph.state.data.scope, stateScope: window.__neuronGraph.state.scope,
-      nodes: window.__neuronGraph.state.data.nodes.length,
-      maxDepth: Math.max(...window.__neuronGraph.state.data.nodes.map((n) => n.depth || 0)),
-      select: document.getElementById('gScope').value,
+  await step('C15', '网络图窗口：当前文件关联网络 + 节点对应 / 章节结构 / 领域总览', async () => {
+    // 临时造一条跨文件链接：Maya · 绑定与骨骼（首个子节点）↔ 00 知识总纲（首个子节点）
+    const aMap = await apiMap(mutApi, ids.zongmu);
+    const bMap = await apiMap(mutApi, ids.zhishi);
+    const aId = aMap.data.nodeData.children?.[0]?.id || aMap.data.nodeData.id;
+    const bId = bMap.data.nodeData.children?.[0]?.id || bMap.data.nodeData.id;
+    await mutApi('/api/links', jsonOpt('POST', { from: { mapId: ids.zongmu, nodeId: aId }, to: { mapId: ids.zhishi, nodeId: bId } }));
+    const g = await newPage(`${mutBase}/graph?mapId=${ids.zongmu}`);
+    await g.waitForFunction(() => window.__neuronGraph?.data?.scope === 'file', { timeout: 15000 });
+    await sleep(600);
+    const finfo = await g.evaluate(() => ({
+      scope: window.__neuronGraph.state.data.scope,
+      rel: window.__neuronGraph.state.data.maps.length,
+      nodes: window.__neuronGraph.state.nodes.length,
+      center: window.__neuronGraph.state.nodes.find((n) => n.isCenter)?.mapId,
+      stats: document.getElementById('gStats').textContent,
+      sel: document.getElementById('gScope').value,
+    }));
+    assert(finfo.scope === 'file' && finfo.sel === 'file' && finfo.rel >= 1 && finfo.nodes >= 2 && finfo.center === ids.zongmu, JSON.stringify(finfo));
+    // 点击关联文件 → 右侧列出节点对应（关联神经元）
+    const relNode = await g.evaluate(() => window.__neuronGraph.state.nodes.find((n) => n.kind === 'map' && !n.isCenter)?.id);
+    const pos = await g.evaluate((k) => window.__neuronGraph.screenPos(k), relNode);
+    await g.mouse.click(pos.x, pos.y);
+    await g.waitForFunction(() => document.querySelectorAll('#gDetail .gd-pair').length > 0, { timeout: 6000 });
+    const relInfo = await g.evaluate(() => ({
+      pairs: document.querySelectorAll('#gDetail .gd-pair').length,
+      detail: document.getElementById('gDetail').textContent,
+      sel: window.__neuronGraph.state.selectedKey,
+    }));
+    assert(relInfo.pairs >= 1 && /关联神经元（共 \d+ 对）/.test(relInfo.detail), '关联神经元未渲染');
+    // 切到章节结构 → 折叠气泡（onode）；点未展开分支 → 节点变多
+    await g.select('#gScope', 'outline');
+    await g.waitForFunction(() => window.__neuronGraph?.data?.scope === 'outline', { timeout: 15000 });
+    await sleep(500);
+    const oinfo = await g.evaluate(() => ({
+      nodes: window.__neuronGraph.state.nodes.length,
+      kinds: [...new Set(window.__neuronGraph.state.nodes.map((n) => n.kind))].join(','),
+      branches: window.__neuronGraph.state.nodes.filter((n) => n.oKind === 'branch').length,
+      sel: document.getElementById('gScope').value,
       stats: document.getElementById('gStats').textContent,
     }));
-    assert(mapInfo.scope === 'map' && mapInfo.stateScope === 'map' && mapInfo.select === 'map' && mapInfo.maxDepth <= 6, JSON.stringify(mapInfo));
-    await g.select('#gScope', 'maps');
-    await g.waitForFunction(() => window.__neuronGraph?.state?.data?.scope === 'maps', { timeout: 15000 });
-    const star = await g.evaluate(() => ({
-      nodes: window.__neuronGraph.state.data.nodes.length,
-      kinds: [...new Set(window.__neuronGraph.state.data.nodes.map((n) => n.kind))],
-      links: window.__neuronGraph.state.data.links.length,
-      legendHidden: document.getElementById('gLegend').classList.contains('hidden'),
-      stats: document.getElementById('gStats').textContent.slice(0, 70),
-      detailText: (() => { const n = window.__neuronGraph.state.data.nodes[0]; window.__neuronGraph.select(n.id, { center: true }); return document.getElementById('gDetail').textContent.slice(0, 80); })(),
+    assert(oinfo.kinds === 'onode' && oinfo.nodes >= 4 && oinfo.sel === 'outline' && oinfo.branches >= 1, JSON.stringify(oinfo));
+    let expandedTo = oinfo.nodes;
+    const brKey = await g.evaluate(() => window.__neuronGraph.state.nodes.find((n) => n.oKind === 'branch' && !n.expanded && n.kidsCount > 0)?.id);
+    if (brKey) {
+      const bp = await g.evaluate((k) => window.__neuronGraph.screenPos(k), brKey);
+      await g.mouse.click(bp.x, bp.y);
+      await sleep(600);
+      expandedTo = await g.evaluate(() => window.__neuronGraph.state.nodes.length);
+      assert(expandedTo > oinfo.nodes, `层级未展开 ${oinfo.nodes}→${expandedTo}`);
+    }
+    // 切到领域总览 → 只有领域节点；点当前文件所在领域展开
+    await g.select('#gScope', 'domains');
+    await g.waitForFunction(() => window.__neuronGraph?.data?.scope === 'domains', { timeout: 15000 });
+    await sleep(500);
+    const dinfo = await g.evaluate(() => ({
+      domains: window.__neuronGraph.state.data.domains.length,
+      nodes: window.__neuronGraph.state.nodes.length,
+      kinds: [...new Set(window.__neuronGraph.state.nodes.map((n) => n.kind))].join(','),
+      stats: document.getElementById('gStats').textContent,
     }));
-    assert(star.kinds.join(',') === 'map' && star.legendHidden && star.nodes > 0 && /文件/.test(star.detailText), JSON.stringify(star));
+    assert(dinfo.kinds === 'domain' && dinfo.nodes === dinfo.domains && /领域/.test(dinfo.stats), JSON.stringify(dinfo));
+    const dKey = await g.evaluate(() => 'domain:' + window.__neuronGraph.state.data.maps.find((m) => m.id === window.__neuronGraph.state.lastFileMapId)?.domain);
+    const dp = await g.evaluate((k) => window.__neuronGraph.screenPos(k), dKey);
+    assert(dp, '找不到当前文件所在的领域节点：' + dKey);
+    await g.mouse.click(dp.x, dp.y);
+    await sleep(600);
+    const afterDom = await g.evaluate(() => ({ n: window.__neuronGraph.state.nodes.length, sel: window.__neuronGraph.state.selectedKey, detail: document.getElementById('gDetail').textContent.slice(0, 30) }));
+    assert(afterDom.n > dinfo.nodes && afterDom.sel === dKey, JSON.stringify(afterDom));
     await g.close();
-    return `单文件 ${mapInfo.nodes} 节点(≤6 层) · 星图 ${star.nodes} 文件 / ${star.links} 组链接`;
+    await mutApi('/api/links/remove', jsonOpt('POST', { from: { mapId: ids.zongmu, nodeId: aId }, to: { mapId: ids.zhishi, nodeId: bId } }));
+    return `关联 ${finfo.rel} 文件 / 对应 ${relInfo.pairs} 对 · 章节 ${oinfo.nodes}→${expandedTo} · 领域 ${dinfo.domains} 个→展开 ${afterDom.n} 项`;
   });
   await step('C16', '参考窗（独立完整工作窗口）与多窗口 SSE 同步', async () => {
     const beforePages = (await browser.pages()).length;
@@ -921,6 +995,68 @@ async function main() {
     return `角标 ${info.badges} 个 · 出链 ${links.out} 条 · 跳转 ${jumped} 并返回`;
   });
 
+  await step('C19', '打标记（🏷）：主视图右键节点打标记 → 章节结构网络图里与子节点合并显示 → 右键取消', async () => {
+    const created = await mutApi('/api/maps', jsonOpt('POST', { title: '标记联动测试', folder: '知识库/Maya' }));
+    const data = {
+      nodeData: {
+        id: 'r', topic: '标记联动测试', children: [
+          { id: 's1', topic: '分支一', children: [{ id: 's1a', topic: '子节点A' }, { id: 's1b', topic: '子节点B' }] },
+          { id: 's2', topic: '分支二', children: [{ id: 's2a', topic: '子节点C' }] },
+        ],
+      },
+      direction: 1,
+    };
+    await mutApi('/api/maps/' + created.id, jsonOpt('PUT', { title: '标记联动测试', data, links: {} }));
+    await page.bringToFront();
+    await page.evaluate((id) => window.MindLinkHost.openMap(id), created.id);
+    await page.waitForFunction(() => document.getElementById('mapTitle').textContent === '标记联动测试' && document.querySelectorAll('#map .me-tpc').length >= 6, { timeout: 15000 });
+    await sleep(500);
+    const rightClickNode = (topic) => page.evaluate((t) => {
+      const el = [...document.querySelectorAll('#map .me-tpc')].find((e) => e.nodeObj?.topic === t);
+      el.dispatchEvent(new MouseEvent('contextmenu', { bubbles: true, cancelable: true, button: 2, buttons: 2, clientX: 420, clientY: 320 }));
+    }, topic);
+    await rightClickNode('分支一');
+    await page.waitForSelector('#ml-ctx-mark', { timeout: 5000 });
+    assert(/打标记/.test(await page.$eval('#ml-ctx-mark', (e) => e.textContent)), '右键菜单缺少打标记项');
+    await page.click('#ml-ctx-mark');
+    await page.waitForFunction(() => !document.getElementById('libModal')?.classList.contains('hidden'), { timeout: 4000 });
+    await sleep(250);
+    await page.keyboard.press('Enter');
+    await sleep(900);
+    const marked = await page.evaluate(() => {
+      const el = [...document.querySelectorAll('#map .me-tpc')].find((e) => e.nodeObj?.topic === '分支一');
+      return { mark: el?.nodeObj?.mark, badge: el?.querySelector(':scope > .ml-mark-badge')?.textContent };
+    });
+    assert(marked.mark === '分支一' && marked.badge === '🏷 分支一', JSON.stringify(marked));
+    const savedRec = await apiMap(mutApi, created.id);
+    let savedMark = '';
+    (function walk(n) { if (n.topic === '分支一') savedMark = n.mark || ''; for (const c of n.children || []) walk(c); })(savedRec.data.nodeData);
+    assert(savedMark === '分支一', '标记未落盘：' + savedMark);
+    // 章节结构网络图：打了标记的节点保持合并显示（默认不展开），右侧详情显示 🏷 标记分组
+    const gp = await newPage(`${mutBase}/graph?scope=outline&mapId=${created.id}`);
+    await gp.waitForFunction(() => window.__neuronGraph?.data?.scope === 'outline', { timeout: 15000 });
+    await sleep(500);
+    const ginfo = await gp.evaluate(() => {
+      const n = window.__neuronGraph.state.nodes.find((x) => x.kind === 'onode' && x.mark);
+      return { nodes: window.__neuronGraph.state.nodes.length, mark: n?.mark, expanded: n?.expanded, stats: document.getElementById('gStats').textContent };
+    });
+    assert(ginfo.mark === '分支一' && ginfo.expanded === false && /1 个 🏷 标记分组/.test(ginfo.stats), JSON.stringify(ginfo));
+    await gp.close();
+    // 再右键取消标记
+    await page.bringToFront();
+    await rightClickNode('分支一');
+    await page.waitForFunction(() => /取消标记/.test(document.querySelector('#ml-ctx-mark')?.textContent || ''), { timeout: 5000 });
+    await page.click('#ml-ctx-mark');
+    await sleep(800);
+    const unmarked = await page.evaluate(() => {
+      const el = [...document.querySelectorAll('#map .me-tpc')].find((e) => e.nodeObj?.topic === '分支一');
+      return { mark: el?.nodeObj?.mark || '', badge: el?.querySelector(':scope > .ml-mark-badge')?.textContent || '' };
+    });
+    assert(!unmarked.mark && !unmarked.badge, JSON.stringify(unmarked));
+    await mutApi('/api/maps/' + created.id, { method: 'DELETE' });
+    return '右键打标记 → 落盘 + 角标 → 章节结构合并显示（不展开）→ 右键取消标记';
+  });
+
   // ============================================================
   beginGroup('D. 真实库只读：Maya汇总 媒体卡片与文档预览（浏览器）');
   await step('D1', '真实 Maya汇总：文档单元格 / 视频卡片 / 图片节点渲染', async () => {
@@ -938,6 +1074,75 @@ async function main() {
     assert(info.nodes > 20 && info.imgs > 0 && (info.docs + info.vids + info.links) > 0, JSON.stringify(info));
     await p3.close();
     return `${info.nodes} 节点 · 图片 ${info.imgs} · 文档 ${info.docs} · 视频 ${info.vids} · 链接 ${info.links}`;
+  });
+
+  await step('D2', '真实库网络图（浏览器）：领域总览 → 展开 5_学习文件；Maya汇总关联网络 + 对应神经元；章节结构', async () => {
+    const maya = pick('', 'Maya汇总');
+    // 领域总览：17 个领域、17 组领域间连线
+    const p0 = await newPage(`${realBase}/graph`);
+    await p0.waitForFunction(() => window.__neuronGraph?.data?.scope === 'domains', { timeout: 20000 });
+    await sleep(700);
+    const dom = await p0.evaluate(() => ({ nodes: window.__neuronGraph.state.nodes.length, edges: window.__neuronGraph.state.edges.length, domains: window.__neuronGraph.state.data.domains.length, stats: document.getElementById('gStats').textContent }));
+    assert(dom.nodes === 17 && dom.domains === 17 && dom.edges > 0 && dom.edges <= 30 && /17 个领域/.test(dom.stats), JSON.stringify(dom));
+    // 点第一个领域（5_学习文件）→ 它变成中心，32 个文件夹围在周围，其它领域退到外圈
+    const dp = await p0.evaluate(() => window.__neuronGraph.screenPos('domain:' + window.__neuronGraph.state.data.domains[0].key));
+    await p0.mouse.click(dp.x, dp.y);
+    await sleep(800);
+    const exp = await p0.evaluate(() => ({ nodes: window.__neuronGraph.state.nodes.length, groups: window.__neuronGraph.state.nodes.filter((n) => n.kind === 'group').length, detail: document.getElementById('gDetail').textContent.slice(0, 20), sel: window.__neuronGraph.state.selectedKey }));
+    assert(exp.groups >= 20 && exp.nodes === 17 + exp.groups && /领域/.test(exp.detail), JSON.stringify(exp));
+    // 点一个文件夹 → 右侧列出组内文件
+    const gKey = await p0.evaluate(() => window.__neuronGraph.state.nodes.find((n) => n.kind === 'group')?.id);
+    const gp = await p0.evaluate((k) => window.__neuronGraph.screenPos(k), gKey);
+    await p0.mouse.click(gp.x, gp.y);
+    await sleep(500);
+    const gdetail = await p0.evaluate(() => ({ rows: document.querySelectorAll('#gDetail .gd-rel-row').length, text: document.getElementById('gDetail').textContent.slice(0, 30) }));
+    assert(gdetail.rows > 0 && /文件夹/.test(gdetail.text), JSON.stringify(gdetail));
+    await p0.close();
+
+    // Maya汇总：当前文件关联网络（15 个关联文件）
+    const p2 = await newPage(`${realBase}/graph?mapId=${maya.id}`);
+    await p2.waitForFunction(() => window.__neuronGraph?.data?.scope === 'file', { timeout: 20000 });
+    await sleep(700);
+    const finfo = await p2.evaluate(() => ({ nodes: window.__neuronGraph.state.nodes.length, edges: window.__neuronGraph.state.edges.length, rel: window.__neuronGraph.state.data.maps.length, stats: document.getElementById('gStats').textContent }));
+    assert(finfo.rel >= 3 && finfo.nodes === finfo.rel + 1 && finfo.edges === finfo.rel && /关联文件/.test(finfo.stats), JSON.stringify(finfo));
+    const relKey = await p2.evaluate(() => window.__neuronGraph.state.nodes.filter((n) => n.kind === 'map' && !n.isCenter).sort((a, b) => b.strength - a.strength)[0].id);
+    const rp = await p2.evaluate((k) => window.__neuronGraph.screenPos(k), relKey);
+    await p2.mouse.click(rp.x, rp.y);
+    await p2.waitForFunction(() => document.querySelectorAll('#gDetail .gd-pair').length > 0, { timeout: 8000 });
+    const pr = await p2.evaluate(() => ({ pairs: document.querySelectorAll('#gDetail .gd-pair').length, text: document.getElementById('gDetail').textContent }));
+    assert(pr.pairs >= 1 && /关联神经元（共 \d+ 对）/.test(pr.text), '节点对应未显示');
+    // 双击关联文件 → 进入它的关联网络，← 返回 回来
+    // （Puppeteer：要两次 down/up 且第二次 clickCount=2 才会产生原生 dblclick）
+    await p2.mouse.move(rp.x, rp.y);
+    await p2.mouse.down({ clickCount: 1 });
+    await p2.mouse.up({ clickCount: 1 });
+    await sleep(80);
+    await p2.mouse.down({ clickCount: 2 });
+    await p2.mouse.up({ clickCount: 2 });
+    await p2.waitForFunction((id) => window.__neuronGraph?.state?.navBack?.length > 0 && window.__neuronGraph?.state?.mapId !== id && window.__neuronGraph?.data?.scope === 'file', { timeout: 10000 }, maya.id);
+    await sleep(500);
+    const drilled = await p2.evaluate(() => ({ center: window.__neuronGraph.state.mapId, backHidden: document.getElementById('gBack').classList.contains('hidden'), stats: document.getElementById('gStats').textContent.slice(0, 30) }));
+    assert(!drilled.backHidden && drilled.center !== maya.id, JSON.stringify(drilled));
+    await p2.click('#gBack');
+    await p2.waitForFunction((id) => window.__neuronGraph?.state?.mapId === id && window.__neuronGraph?.data?.scope === 'file' && window.__neuronGraph?.data?.map?.id === id, { timeout: 10000 }, maya.id);
+    await p2.close();
+
+    // Maya汇总：章节结构（2023 节点 → 默认只显示几十个气泡；点分支展开）
+    const p3 = await newPage(`${realBase}/graph?scope=outline&mapId=${maya.id}`);
+    await p3.waitForFunction(() => window.__neuronGraph?.data?.scope === 'outline', { timeout: 20000 });
+    await sleep(700);
+    const oinfo = await p3.evaluate(() => ({ nodes: window.__neuronGraph.state.nodes.length, branches: window.__neuronGraph.state.nodes.filter((n) => n.oKind === 'branch').length, stats: document.getElementById('gStats').textContent }));
+    assert(oinfo.nodes > 4 && oinfo.nodes < 60 && oinfo.branches >= 3 && /2,023 个节点/.test(oinfo.stats), JSON.stringify(oinfo));
+    const brKey = await p3.evaluate(() => window.__neuronGraph.state.nodes.find((n) => n.oKind === 'branch' && !n.expanded && n.kidsCount > 0)?.id);
+    if (brKey) {
+      const bp = await p3.evaluate((k) => window.__neuronGraph.screenPos(k), brKey);
+      await p3.mouse.click(bp.x, bp.y);
+      await sleep(600);
+      const after = await p3.evaluate(() => ({ n: window.__neuronGraph.state.nodes.length, sel: window.__neuronGraph.state.selectedKey }));
+      assert(after.n > oinfo.nodes && after.sel === brKey, JSON.stringify(after));
+    }
+    await p3.close();
+    return `领域 17 → 展开 ${exp.groups} 个文件夹 · Maya汇总 ${finfo.rel} 个关联文件 / 对应 ${pr.pairs} 对 · 章节 ${oinfo.nodes} 项`;
   });
 
   // 无 JS 错误汇总（仅针对写入库页面）

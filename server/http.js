@@ -284,6 +284,49 @@ export function createHttpServer(vault) {
         if (!VENDOR_FILES.has(name)) return sendText(res, 404, 'Not Found');
         return serveFile(res, path.join(VENDOR_DIR, name));
       }
+      if (method === 'GET' && (pathname === '/help' || pathname === '/manual')) {
+        // 使用说明：唯一来源 docs/使用说明.md，在页面里直接渲染成可读文档
+        try {
+          const md = fs.readFileSync(path.join(ROOT, 'docs', '使用说明.md'), 'utf8');
+          const { marked } = await import('marked');
+          const body = marked.parse(md, { gfm: true, breaks: false, async: false });
+          const html = `<!doctype html><html lang="zh-CN"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>Neuron 使用说明</title><style>
+          *{box-sizing:border-box}
+          body{margin:0;background:#f3f5f8;color:#1f2328;font-family:"Microsoft YaHei","PingFang SC","Noto Sans SC",system-ui,sans-serif;line-height:1.8;font-size:15px}
+          .help-top{position:sticky;top:0;z-index:5;display:flex;align-items:center;gap:10px;padding:9px 18px;background:#fff;border-bottom:1px solid #e3e6ea;font-size:13px}
+          .help-top b{font-size:14px;color:#1f2937}
+          .help-top a{color:#2f6fed;text-decoration:none;margin-left:auto}
+          .help-top a:hover{text-decoration:underline}
+          .help-wrap{max-width:980px;margin:18px auto 60px;padding:26px 34px 40px;background:#fff;border:1px solid #e3e6ea;border-radius:12px;box-shadow:0 6px 24px rgba(15,25,45,.05)}
+          h1,h2,h3,h4{line-height:1.4;margin:1.25em 0 .5em;font-weight:600}
+          h1{font-size:1.7em;border-bottom:1px solid #e3e6ea;padding-bottom:.35em;margin-top:.2em}
+          h2{font-size:1.3em;padding-top:.25em;border-top:1px solid #eef1f4;margin-top:1.7em}
+          h3{font-size:1.1em;color:#334155}
+          p{margin:.6em 0}
+          ul,ol{padding-left:1.5em;margin:.55em 0}
+          li{margin:.22em 0}
+          code{background:#f3f5f8;border-radius:4px;padding:.12em .4em;font-family:Consolas,"Courier New",monospace;font-size:.92em}
+          pre{background:#f6f8fa;border-radius:8px;padding:12px 14px;overflow:auto}
+          pre code{background:none;padding:0}
+          blockquote{margin:.8em 0;padding:.4em 1em;border-left:3px solid #d7dce3;color:#57606a;background:#fafbfc;border-radius:0 6px 6px 0}
+          table{border-collapse:collapse;margin:.9em 0;width:100%;display:block;overflow-x:auto}
+          th,td{border:1px solid #d0d7de;padding:6px 10px;text-align:left;vertical-align:top;font-size:13.5px}
+          th{background:#f6f8fa;white-space:nowrap}
+          tr:nth-child(even) td{background:#fafbfc}
+          img{max-width:100%}
+          a{color:#2f6fed}
+          hr{border:0;border-top:1px solid #e3e6ea;margin:1.5em 0}
+          @media (max-width:700px){.help-wrap{margin:0;border-radius:0;border:0;padding:18px 16px 40px}}
+          .help-toc{font-size:12.5px;color:#64748b;margin:0 0 10px}
+          </style></head><body>
+          <div class="help-top"><b>Neuron 使用说明</b><span style="color:#94a3b8">docs/使用说明.md</span><a href="/" target="_self">← 回到 Neuron</a></div>
+          <div class="help-wrap">${body}</div></body></html>`;
+          res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8', 'Cache-Control': 'no-cache' });
+          return res.end(html);
+        } catch (err) {
+          return sendText(res, 404, '使用说明不存在：' + (err.message || err));
+        }
+      }
       if (method === 'GET' && (pathname === '/graph' || pathname === '/graph.html')) {
         return serveFile(res, path.join(PUBLIC_DIR, 'graph.html'));
       }
@@ -393,9 +436,28 @@ export function createHttpServer(vault) {
         return sendJson(res, 405, { error: 'Method Not Allowed' });
       }
 
+      if (method === 'GET' && pathname === '/api/graph/pairs') {
+        const a = url.searchParams.get('a') || '';
+        const b = url.searchParams.get('b') || '';
+        if (!a || !b) return sendJson(res, 400, { error: '缺少 a / b 参数' });
+        const r = vault.graphPairs(a, b, url.searchParams.get('limit') || 8);
+        return r ? sendJson(res, 200, r) : sendJson(res, 404, { error: '脑图不存在或相同' });
+      }
+
       if (method === 'GET' && pathname === '/api/graph') {
         const scope = url.searchParams.get('scope') || '';
         const mapId = url.searchParams.get('mapId') || '';
+        if (scope === 'domains') return sendJson(res, 200, vault.graph({ scope: 'domains' }));
+        if (scope === 'file') {
+          if (!mapId) return sendJson(res, 400, { error: '缺少 mapId' });
+          const g = vault.graph({ scope: 'file', mapId });
+          return g ? sendJson(res, 200, g) : sendJson(res, 404, { error: '脑图不存在' });
+        }
+        if (scope === 'outline') {
+          if (!mapId) return sendJson(res, 400, { error: '缺少 mapId' });
+          const g = vault.graph({ scope: 'outline', mapId });
+          return g ? sendJson(res, 200, g) : sendJson(res, 404, { error: '脑图不存在' });
+        }
         if (scope === 'maps') return sendJson(res, 200, vault.graph({ scope: 'maps' }));
         if (scope === 'map' || mapId) {
           if (!mapId) return sendJson(res, 400, { error: '缺少 mapId' });

@@ -25,6 +25,7 @@ const els = {
   brand: $('brand'),
   btnRefWin: $('btnRefWin'),
   btnGraphWin: $('btnGraphWin'),
+  btnHelp: $('btnHelp'),
   btnRefLinkHost: $('btnRefLinkHost'),
   btnEmbedSide: $('btnEmbedSide'),
   sidebar: $('sidebar'),
@@ -1039,41 +1040,143 @@ function decorateNodeContextMenu(nodeId) {
   if (!list) return;
   for (const el of list.querySelectorAll('[data-ml-ctx]')) el.remove();
   hideCtxFlyoutNow();
+  const markedNode = findNodeElement(nodeId)?.nodeObj;
+  const markText = markedNode && typeof markedNode.mark === 'string' ? markedNode.mark.trim() : '';
   const links = getNodeMenuLinks(nodeId);
-  if (!links.length) {
-    clampMindMenu(list);
-    return;
-  }
-  const sep = document.createElement('li');
-  sep.className = 'ml-ctx-sep';
-  sep.dataset.mlCtx = '1';
-  list.appendChild(sep);
-  const addSub = (id, ico, label, kind) => {
+  const addMarkItem = () => {
     const li = document.createElement('li');
-    li.id = id;
-    li.className = 'ml-ctx-sub';
+    li.id = 'ml-ctx-mark';
     li.dataset.mlCtx = '1';
     const s1 = document.createElement('span');
     s1.className = 'ml-ctx-label';
-    s1.textContent = `${ico} ${label}（${links.length}）`;
+    s1.textContent = markText ? `🏷 取消标记「${markText.slice(0, 12)}」` : '🏷 打标记（网络图里和子节点合并为一个显示）';
     const s2 = document.createElement('span');
     s2.className = 'key';
-    s2.textContent = '›';
+    s2.textContent = markText ? '×' : '';
     li.appendChild(s1);
     li.appendChild(s2);
-    li.addEventListener('mouseenter', () => showCtxFlyout(li, kind, nodeId));
-    li.addEventListener('mouseleave', () => scheduleHideCtxFlyout());
+    li.title = markText
+      ? '取消标记：网络图 › 章节结构里恢复逐级展开'
+      : '给这个节点打标记：网络图 › 当前文件 › 章节结构里，它和全部子节点合并成一个 🏷 节点显示';
     li.addEventListener('click', (e) => {
       e.preventDefault();
       e.stopPropagation();
-      showCtxFlyout(li, kind, nodeId);
+      closeMindMenu();
+      editNodeMark(nodeId);
     });
     list.appendChild(li);
   };
-  addSub('ml-ctx-jump', '🔗', '跳转链接', 'jump');
-  addSub('ml-ctx-open', '🪟', '打开链接（独立窗口）', 'open');
-  // 追加自定义项后菜单变高：把原生菜单夹回视口内，避免底部「链接」项被屏幕裁掉
+  addMarkItem();
+  if (links.length) {
+    const sep = document.createElement('li');
+    sep.className = 'ml-ctx-sep';
+    sep.dataset.mlCtx = '1';
+    list.appendChild(sep);
+    const addSub = (id, ico, label, kind) => {
+      const li = document.createElement('li');
+      li.id = id;
+      li.className = 'ml-ctx-sub';
+      li.dataset.mlCtx = '1';
+      const s1 = document.createElement('span');
+      s1.className = 'ml-ctx-label';
+      s1.textContent = `${ico} ${label}（${links.length}）`;
+      const s2 = document.createElement('span');
+      s2.className = 'key';
+      s2.textContent = '›';
+      li.appendChild(s1);
+      li.appendChild(s2);
+      li.addEventListener('mouseenter', () => showCtxFlyout(li, kind, nodeId));
+      li.addEventListener('mouseleave', () => scheduleHideCtxFlyout());
+      li.addEventListener('click', (e) => {
+        e.preventDefault();
+        e.stopPropagation();
+        showCtxFlyout(li, kind, nodeId);
+      });
+      list.appendChild(li);
+    };
+    addSub('ml-ctx-jump', '🔗', '跳转链接', 'jump');
+    addSub('ml-ctx-open', '🪟', '打开链接（独立窗口）', 'open');
+  }
+  // 追加自定义项后菜单变高：把原生菜单夹回视口内，避免底部项被屏幕裁掉
   clampMindMenu(list);
+}
+
+// ---------------- 网络图分组标记（mark） ----------------
+// 打了标记的节点：在「网络图 › 当前文件 › 章节结构」里，它和全部子节点合并成一个 🏷 节点显示，不随层级自动展开。
+function countSubtreeNodes(node) {
+  let n = 0;
+  const stack = [node];
+  while (stack.length) {
+    const x = stack.pop();
+    if (!x) continue;
+    n++;
+    if (Array.isArray(x.children)) for (const c of x.children) stack.push(c);
+  }
+  return n;
+}
+
+function editNodeMark(nodeId) {
+  const node = findNodeElement(nodeId)?.nodeObj;
+  if (!node) { toast('先选中一个节点'); return; }
+  const existing = typeof node.mark === 'string' && node.mark.trim() ? node.mark.trim() : '';
+  const applyMark = (name) => {
+    const clean = String(name ?? '').trim().slice(0, 60);
+    if (clean) {
+      node.mark = clean;
+      const total = countSubtreeNodes(node);
+      toast(total > 1
+        ? `已打标记「${clean}」：网络图 › 章节结构里，这个节点和它的 ${total - 1} 个子节点会合并成一个 🏷 节点显示`
+        : `已打标记「${clean}」：网络图 › 章节结构里，这个节点会显示为 🏷 节点`, 4200);
+    } else {
+      delete node.mark;
+      toast('已取消标记：网络图 › 章节结构里恢复逐级展开');
+    }
+    applyNodeEnhancements();
+    scheduleSave();
+  };
+  if (existing) { applyMark(null); return; }
+  const topic = String(node.topic || '').trim().slice(0, 40) || '未命名分组';
+  if (typeof libAskText !== 'function') { applyMark(topic); return; }
+  libAskText({
+    title: '打标记 · 网络图分组',
+    label: '这个节点的标记名称',
+    value: topic,
+    placeholder: '例如：骨骼创建',
+    hint: '打了标记的节点，在「网络图 › 当前文件 › 章节结构」里会和它的全部子节点合并成一个 🏷 节点显示，不随层级展开（点它仍可临时展开）。留空并确定 = 取消标记。',
+    required: false,
+    okText: '打标记',
+  }).then((name) => {
+    if (name === null || name === undefined) return;
+    applyMark(name);
+  }).catch(() => {});
+}
+
+// 节点上的 🏷 标记角标（和 🔗 链接角标同一套位置逻辑，放在左上角）
+function syncMarkBadges() {
+  if (!mind) return;
+  for (const el of els.map.querySelectorAll('.me-tpc')) {
+    const node = el.nodeObj;
+    if (!node) continue;
+    const mark = typeof node.mark === 'string' ? node.mark.trim() : '';
+    let badge = el.querySelector(':scope > .ml-mark-badge');
+    if (!mark) {
+      if (badge) badge.remove();
+      continue;
+    }
+    if (!badge) {
+      badge = document.createElement('span');
+      badge.className = 'ml-mark-badge';
+      badge.addEventListener('pointerdown', (e) => { e.stopPropagation(); });
+      badge.addEventListener('contextmenu', (e) => e.stopPropagation());
+      el.appendChild(badge);
+    }
+    const text = `🏷 ${mark}`;
+    if (badge.dataset.mlMark !== text) {
+      badge.dataset.mlMark = text;
+      badge.textContent = text;
+    }
+    badge.title = `网络图分组标记「${mark}」：网络图 › 章节结构里，这个节点和它的全部子节点合并成一个节点显示（右键节点可取消 / 改名）`;
+  }
 }
 
 function closeMindMenu() {
@@ -1152,7 +1255,7 @@ async function mountMind(data) {
 function serializeCurrentData() {
   if (!mind) return { nodeData: { id: 'root', topic: '空' } };
   const raw = mind.getData();
-  const KEEP = ['style', 'tags', 'icons', 'hyperLink', 'expanded', 'image', 'branchColor', 'dangerouslySetInnerHTML', 'note', 'metadata', 'direction', 'rich', 'media'];
+  const KEEP = ['style', 'tags', 'icons', 'hyperLink', 'expanded', 'image', 'branchColor', 'dangerouslySetInnerHTML', 'note', 'metadata', 'direction', 'rich', 'media', 'mark'];
   const cleanNode = (node) => {
     const out = { id: String(node.id), topic: String(node.topic ?? '') };
     for (const key of KEEP) {
@@ -2763,6 +2866,7 @@ function applyNodeEnhancements() {
     }
     syncImageResizer();
     syncLinkBadges();
+    syncMarkBadges();
     watchNodeSizes();
     relinkBranches();
   } finally {
@@ -3781,6 +3885,9 @@ function setupHostBridge() {
 function setupRefWindowEvents() {
   els.btnRefWin.addEventListener('click', () => openRefWindow(null));
   els.btnGraphWin.addEventListener('click', () => openGraphWindow());
+  els.btnHelp?.addEventListener('click', () => {
+    try { window.open('/help', '_blank', 'noopener'); } catch { window.location.href = '/help'; }
+  });
   // 从其它窗口打开的参考窗可以把当前节点链到宿主窗口里选中的节点
   els.btnRefLinkHost?.addEventListener('click', async () => {
     const host = getHostWindow();

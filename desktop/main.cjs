@@ -216,6 +216,17 @@ function buildMenu() {
       label: '帮助',
       submenu: [
         {
+          label: '使用说明',
+          click: () => {
+            if (mainWindow && !mainWindow.isDestroyed()) {
+              mainWindow.webContents.executeJavaScript("window.open('/help', '_blank')").catch(() => {});
+            } else {
+              shell.openExternal(`http://127.0.0.1:${serverPort}/help`);
+            }
+          },
+        },
+        { type: 'separator' },
+        {
           label: '关于 Neuron',
           click: () => {
             dialog.showMessageBox(mainWindow, {

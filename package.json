@@ -1,6 +1,6 @@
 {
   "name": "mindlink",
-  "version": "0.2.2",
+  "version": "0.2.3",
   "description": "Neuron（MindLink）：Windows 桌面版本地优先脑图知识库，XMind 式布局 + 双向链接 + 跨文件全局搜索",
   "type": "module",
   "private": true,
@@ -46,7 +46,8 @@
       "server.js",
       "public/**/*",
       "package.json",
-      "build/icon.ico"
+      "build/icon.ico",
+      "docs/使用说明.md"
     ],
     "asar": true,
     "win": {

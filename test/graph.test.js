@@ -252,3 +252,147 @@ test('网络图范围：单文件从根限深（默认 6 层），文件星图�
   assert.equal(gStars.links[0].weight, 1);
   assert.equal(gStars.counts.mapLinks, 1);
 });
+
+test('新版网络图：领域总览 / 当前文件关联网络 / 章节折叠与标记 / 节点对应', async () => {
+  const vault = tempVault();
+  const a = vault.create('甲的脑图', '思维导图/5_学习文件/1_code/子目录');
+  const b = vault.create('乙的脑图', '思维导图/5_学习文件/5_Max相关');
+  const c = vault.create('丙的脑图', '知识体系/核心概念');
+  const d = vault.create('丁的脑图', '记录汇总/计划跟踪');
+  const ma = vault.get(a.id);
+  ma.data.nodeData = {
+    id: 'root', topic: '甲根',
+    children: [
+      { id: 'a1', topic: '章节A', mark: '骨骼组', children: [{ id: 'a1x', topic: '子1' }, { id: 'a1y', topic: '子2' }] },
+      { id: 'a2', topic: '章节B', children: [{ id: 'a2x', topic: '子3', children: [{ id: 'a2x1', topic: '孙1' }] }] },
+      { id: 'a3', topic: '单节点' },
+    ],
+  };
+  const mb = vault.get(b.id);
+  mb.data.nodeData = { id: 'root', topic: '乙根', children: [{ id: 'b1', topic: '目标一' }, { id: 'b2', topic: '目标二' }] };
+  const mc = vault.get(c.id);
+  mc.data.nodeData = { id: 'root', topic: '丙根', children: [{ id: 'c1', topic: '概念' }] };
+  const md = vault.get(d.id);
+  md.data.nodeData = { id: 'root', topic: '丁根' };
+  vault.save(b.id, { data: mb.data, links: {} });
+  vault.save(d.id, { data: md.data, links: {} });
+  vault.save(c.id, { data: mc.data, links: {} });
+  vault.save(a.id, {
+    data: ma.data,
+    links: { a1x: [{ to: `${b.id}:b1` }], a2x: [{ to: `${b.id}:b2` }], a3: [{ to: `${c.id}:c1` }] },
+  });
+  // 反向链接要等 a 的新节点存在后再写（pruneLinks 会清掉指向不存在节点的链接）
+  vault.save(c.id, { data: mc.data, links: { c1: [{ to: `${a.id}:a3` }, { to: `${b.id}:b1` }] } });
+  // 打标记字段随保存落盘（不是每次都能重新读，但图数据里应保留）
+  assert.equal(vault.get(a.id).data.nodeData.children[0].mark, '骨骼组');
+
+  // ---------- 领域总览 ----------
+  const dom = vault.graph({ scope: 'domains' });
+  assert.equal(dom.scope, 'domains');
+  assert.equal(dom.domains.length, 3);
+  assert.equal(dom.domains[0].key, '思维导图/5_学习文件');
+  assert.equal(dom.domains[0].fileCount, 2);
+  assert.deepEqual(dom.domains.map((x) => x.key).sort(), ['记录汇总', '思维导图/5_学习文件', '知识体系'].sort());
+  assert.equal(dom.counts.maps, 4);
+  assert.equal(dom.counts.mapLinks, 3);
+  assert.equal(dom.counts.linkEntries, 5); // a→b 2 + a→c 1 + c→a 1 + c→b 1
+  const byMap = new Map(dom.maps.map((m) => [m.id, m]));
+  assert.equal(byMap.get(a.id).domain, '思维导图/5_学习文件');
+  assert.equal(byMap.get(a.id).domainLabel, '5_学习文件');
+  assert.equal(byMap.get(a.id).sub, '1_code/子目录');
+  assert.equal(byMap.get(a.id).group, '思维导图/5_学习文件/1_code');
+  assert.equal(byMap.get(a.id).groupLabel, '1_code');
+  assert.equal(byMap.get(a.id).direct, false);
+  assert.equal(byMap.get(c.id).group, '知识体系/核心概念');
+  assert.equal(byMap.get(d.id).groupLabel, '计划跟踪');
+  assert.equal(byMap.get(d.id).domain, '记录汇总');
+  const dirCount = (p, from, to) => {
+    if (p.source === from && p.target === to) return p.ab;
+    if (p.source === to && p.target === from) return p.ba;
+    throw new Error('pair not found');
+  };
+  const pairAB = dom.links.find((p) => (p.source === a.id && p.target === b.id) || (p.source === b.id && p.target === a.id));
+  assert.equal(dirCount(pairAB, a.id, b.id), 2);
+  assert.equal(dirCount(pairAB, b.id, a.id), 0);
+  const pairAC = dom.links.find((p) => (p.source === a.id && p.target === c.id) || (p.source === c.id && p.target === a.id));
+  assert.equal(dirCount(pairAC, a.id, c.id), 1);
+  assert.equal(dirCount(pairAC, c.id, a.id), 1);
+  assert.equal(pairAC.weight, 2); // 原始条目数（a→c 1 条 + c→a 1 条）；前端展示用 max(ab, ba) 去重为 1
+
+  // ---------- 当前文件关联网络 ----------
+  const fa = vault.graph({ scope: 'file', mapId: a.id });
+  assert.equal(fa.scope, 'file');
+  assert.equal(fa.map.id, a.id);
+  assert.equal(fa.map.title, '甲的脑图');
+  assert.equal(fa.map.outEntries, 3);
+  assert.equal(fa.map.inEntries, 1);
+  assert.equal(fa.maps.length, 2);
+  const relB = fa.maps.find((m) => m.id === b.id);
+  assert.equal(relB.weight, 2);
+  assert.equal(relB.out, 2);
+  assert.equal(relB.in, 0);
+  const relC = fa.maps.find((m) => m.id === c.id);
+  assert.equal(relC.weight, 2); // out 1 + in 1（前端按较强方向去重为 1）
+  assert.equal(relC.out, 1);
+  assert.equal(relC.in, 1);
+  assert.equal(fa.counts.related, 2);
+  assert.equal(fa.counts.linkEntries, 4); // 原始条目数（a→b 2 + a→c 1 + c→a 1）；前端按双向去重后显示 3 条
+  assert.equal(vault.graph({ scope: 'file', mapId: 'nope' }), null);
+
+  // ---------- 章节结构（折叠树 + 标记） ----------
+  const ol = vault.graph({ scope: 'outline', mapId: a.id });
+  assert.equal(ol.scope, 'outline');
+  assert.equal(ol.map.id, a.id);
+  assert.equal(ol.outline.topic, '甲根');
+  assert.equal(ol.outline.count, 8); // root + A(3) + B(3) + a3
+  assert.equal(ol.counts.neurons, 8);
+  assert.equal(ol.counts.marked, 1);
+  const secA = ol.outline.children[0];
+  assert.equal(secA.mark, '骨骼组');
+  assert.equal(secA.count, 3);
+  assert.equal(secA.children.length, 2);
+  assert.equal(ol.outline.children[1].children[0].children[0].topic, '孙1');
+
+  // ---------- 两个文件之间的节点对应 ----------
+  const pairsAB = vault.graphPairs(a.id, b.id, 8);
+  assert.equal(pairsAB.total, 2);
+  assert.equal(pairsAB.entries, 2);
+  const p1 = pairsAB.pairs.find((p) => p.a.topic === '子1');
+  assert.ok(p1);
+  assert.equal(p1.b.topic, '目标一');
+  assert.equal(p1.ab, true);
+  assert.equal(p1.ba, false);
+  assert.ok(pairsAB.pairs.some((p) => p.a.topic === '子3' && p.b.topic === '目标二'));
+  const pairsCA = vault.graphPairs(c.id, a.id, 1); // c 是 a 侧：概念 → 单节点（双向）
+  assert.equal(pairsCA.total, 1);
+  assert.equal(pairsCA.pairs[0].a.topic, '概念');
+  assert.equal(pairsCA.pairs[0].b.topic, '单节点');
+  assert.equal(pairsCA.pairs[0].ab, true);
+  assert.equal(pairsCA.pairs[0].ba, true);
+  assert.equal(vault.graphPairs(a.id, a.id, 8), null);
+
+  // ---------- HTTP 路由 ----------
+  const server = createHttpServer(vault);
+  await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
+  const base = `http://127.0.0.1:${server.address().port}`;
+  try {
+    const r1 = await fetch(`${base}/api/graph?scope=domains`).then((r) => r.json());
+    assert.equal(r1.scope, 'domains');
+    assert.equal(r1.maps.length, 4);
+    const r2 = await fetch(`${base}/api/graph?scope=file&mapId=${a.id}`).then((r) => r.json());
+    assert.equal(r2.scope, 'file');
+    assert.equal(r2.maps.length, 2);
+    const r3 = await fetch(`${base}/api/graph?scope=outline&mapId=${a.id}`).then((r) => r.json());
+    assert.equal(r3.outline.children[0].mark, '骨骼组');
+    assert.equal((await fetch(`${base}/api/graph?scope=file`)).status, 400);
+    assert.equal((await fetch(`${base}/api/graph?scope=outline&mapId=nope`)).status, 404);
+    const r4 = await fetch(`${base}/api/graph/pairs?a=${a.id}&b=${b.id}&limit=1`).then((r) => r.json());
+    assert.equal(r4.total, 2);
+    assert.equal(r4.pairs.length, 1);
+    assert.equal((await fetch(`${base}/api/graph/pairs?a=${a.id}`)).status, 400);
+    assert.equal((await fetch(`${base}/api/graph/pairs?a=${a.id}&b=${a.id}`)).status, 404);
+    assert.equal((await fetch(`${base}/api/graph/pairs?a=${a.id}&b=nope`)).status, 404);
+  } finally {
+    await new Promise((resolve) => server.close(resolve));
+  }
+});

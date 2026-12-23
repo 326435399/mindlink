@@ -12,64 +12,34 @@
     <header id="gTop">
       <div class="g-brand"><span class="g-dot"></span>Neuron 网络</div>
       <div class="g-search">
-        <input id="gSearch" type="search" placeholder="搜索神经元：标题 / 备注 / 标签  Ctrl+K" autocomplete="off">
+        <input id="gSearch" type="search" placeholder="搜索文件：标题 / 文件夹  Ctrl+K，回车进入" autocomplete="off">
       </div>
-      <label class="g-check" title="网络图范围：当前文件 = 只画当前脑图（从根最多 6 层）；全部文件 = 只画文件之间的星图">
+      <label class="g-check" title="当前文件·关联网络 = 只看当前文件和哪些文件有知识链接；当前文件·章节结构 = 把当前文件按层级折叠成气泡（含 🏷 标记分组）；全部文件 = 按领域折叠的总览">
         范围 <select id="gScope" aria-label="网络图范围">
-          <option value="map">当前文件</option>
-          <option value="maps">全部文件 · 文件星图</option>
+          <option value="file">当前文件 · 关联网络</option>
+          <option value="outline">当前文件 · 章节结构</option>
+          <option value="domains">全部文件 · 领域总览</option>
         </select>
       </label>
-      <label class="g-check g-depth" id="gRootDepthWrap" title="当前文件网络图从根节点向下最多递归的层数（1–6 层，默认 6 层）">从根 <input id="gRootDepth" type="number" min="1" max="6" step="1" value="6"> 层</label>
-      <label class="g-check" title="显示 / 隐藏同一张 Neuron 内的父子层级连线"><input id="gTree" type="checkbox" checked> 层级线</label>
-      <label class="g-check g-depth" title="聚焦时沿知识链接向外跳转的层数（1–6 层）">聚焦 <input id="gDepth" type="number" min="1" max="6" step="1" value="2"> 层</label>
+      <button id="gBack" class="btn hidden" type="button" title="返回上一个文件网络">← 返回</button>
       <div class="g-actions">
-        <button id="gFocus" class="btn" type="button" title="从选中节点出发，沿知识链接跳转 N 层，只显示这条链条网络">🎯 聚焦</button>
-        <button id="gFit" class="btn" type="button" title="把全部神经元适配进视野">适应</button>
-        <button id="gRefresh" class="btn" type="button" title="重新读取全部 Neuron 的最新内容">刷新</button>
+        <button id="gFit" class="btn" type="button" title="把当前显示的内容适配进视野 (F)">适应</button>
+        <button id="gRefresh" class="btn" type="button" title="重新读取最新的文件与链接">刷新</button>
       </div>
     </header>
     <div id="gBody">
       <div id="gStage">
         <canvas id="gCanvas"></canvas>
         <div id="gTip" class="g-tip hidden"></div>
-        <div id="gHover" class="g-hover hidden" aria-hidden="true"></div>
-        <div id="gModeBar" class="g-modebar hidden" role="status"></div>
-        <div id="gLinkBar" class="g-linkbar hidden" role="status"></div>
-        <div id="gLegend" class="g-legend"></div>
         <div id="gEmpty" class="g-empty hidden">还没有 Neuron：先在主窗口新建或导入一份资料</div>
         <button id="gSideToggle" class="btn" type="button">详情</button>
       </div>
-      <aside id="gSide" aria-label="神经元详情">
+      <aside id="gSide" aria-label="网络图详情">
         <div id="gDetail"></div>
-        <div id="gPreview" class="g-preview hidden" aria-label="节点内容预览"></div>
       </aside>
     </div>
     <div id="gStats" class="g-stats"></div>
-    <!-- 预览卡片里的图片 / 视频 / 文档：单击 = 在这里内置查看；Shift+单击 = 用系统默认程序打开 -->
-    <div id="gLightbox" class="g-lightbox hidden">
-      <button id="gLbClose" class="g-lb-close" type="button" title="关闭 (Esc)">×</button>
-      <img id="gLbImg" alt="图片预览">
-      <div class="g-lb-bar">
-        <span id="gLbCaption"></span>
-        <button id="gLbOpen" class="g-lb-open" type="button" title="用系统默认程序打开这张图片（等同 Shift+单击图片）">↗ 用系统默认程序打开</button>
-        <span class="g-lb-hint">点空白 / Esc 关闭 · Shift+单击图片用系统默认程序打开</span>
-      </div>
-    </div>
-    <div id="gMediaModal" class="g-modal hidden">
-      <div class="g-modal-box">
-        <div class="g-modal-head">
-          <span id="gMediaTitle">预览</span>
-          <span class="g-modal-tools">
-            <button id="gMediaExternal" class="g-mm-open hidden" type="button" title="用系统默认程序打开原文件（等同 Shift+单击）">↗ 用系统默认程序打开</button>
-            <button id="gMediaClose" class="g-mm-close" type="button" title="关闭 (Esc)">×</button>
-          </span>
-        </div>
-        <div id="gMediaBody" class="g-modal-body"></div>
-      </div>
-    </div>
     <div id="gNodeMenu" class="g-node-menu hidden" role="menu"></div>
-    <div id="gAssetMenu" class="g-node-menu hidden" role="menu"></div>
     <div id="gToast" class="toast hidden"></div>
   </div>
   <script type="module" src="/static/graph.js"></script>

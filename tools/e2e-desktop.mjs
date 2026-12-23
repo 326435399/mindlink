@@ -178,6 +178,26 @@ try {
     assert(ir.status === 200 && Buffer.from(await ir.arrayBuffer()).equals(Buffer.from(pngBytes)), '粘贴图片内容不符');
     return `带图节点 + 子节点已粘贴（${pasted.image.width}x${pasted.image.height}）`;
   });
+  await step('DT6', '桌面版内置使用说明 /help 与新版网络图数据接口', async () => {
+    const info = await page.evaluate(async () => {
+      const help = await fetch('/help').then((r) => r.text());
+      const dom = await fetch('/api/graph?scope=domains').then((r) => r.json());
+      const gpage = await fetch('/graph').then((r) => r.text());
+      const btn = !!document.getElementById('btnHelp');
+      return {
+        btn,
+        helpOk: /Neuron 使用说明/.test(help) && /打标记/.test(help) && help.length > 3000,
+        helpLen: help.length,
+        scope: dom.scope,
+        domains: dom.domains?.length,
+        gpageOk: /id="gScope"/.test(gpage) && /graph\.js/.test(gpage),
+      };
+    });
+    assert(info.btn, '桌面版缺少「说明」按钮');
+    assert(info.helpOk, '桌面版 /help 未打包或内容异常：' + JSON.stringify(info));
+    assert(info.scope === 'domains' && info.domains >= 1 && info.gpageOk, '桌面版网络图资源异常：' + JSON.stringify(info));
+    return `说明按钮 + /help ${Math.round(info.helpLen / 1024)}KB + 领域总览 ${info.domains} 个领域`;
+  });
   await step('DT5', '桌面页面无未捕获 JS 错误', async () => {
     assert(errors.length === 0, errors.slice(0, 3).join(' | '));
     return '0 pageerror / console.error';

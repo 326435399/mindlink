@@ -389,6 +389,47 @@ export function countNodes(root) {
   return count;
 }
 
+/**
+ * 网络图的分组口径（与侧栏文件夹树一致）：
+ * - 领域：`思维导图/<大分类>`、`知识库/<子库>` 取前两段；其余取第一段；根目录单独一组
+ * - 组（领域内一级子文件夹）：领域路径之后的第一个文件夹名；直接放在领域根下的文件归到领域本身
+ */
+export function graphFolderInfo(folder) {
+  const parts = String(folder || '').split('/').filter(Boolean);
+  let domain;
+  let domainLabel;
+  let depth;
+  if (!parts.length) {
+    domain = '（根目录）';
+    domainLabel = '（根目录）';
+    depth = 0;
+  } else if (parts[0] === '思维导图' && parts[1]) {
+    domain = '思维导图/' + parts[1];
+    domainLabel = parts[1];
+    depth = 2;
+  } else if (parts[0] === '知识库' && parts[1]) {
+    domain = '知识库/' + parts[1];
+    domainLabel = domain;
+    depth = 2;
+  } else {
+    domain = parts[0];
+    domainLabel = parts[0];
+    depth = 1;
+  }
+  const rest = parts.slice(depth);
+  const sub = rest.join('/');
+  const first = rest[0] || '';
+  return {
+    folder: String(folder || ''),
+    domain,
+    domainLabel,
+    sub,
+    group: first ? `${domain}/${first}` : domain,
+    groupLabel: first || domainLabel,
+    direct: !first,
+  };
+}
+
 function sanitizeNode(raw) {
   if (!raw || typeof raw !== 'object') return { id: randomHex(8), topic: '未命名' };
   const out = {
@@ -398,6 +439,8 @@ function sanitizeNode(raw) {
   for (const field of NODE_FIELDS) {
     if (raw[field] !== undefined) out[field] = raw[field];
   }
+  // 网络图分组标记：打了标记的节点在「章节结构」网络图里与全部子节点合并成一个 🏷 节点显示
+  if (typeof raw.mark === 'string' && raw.mark.trim()) out.mark = raw.mark.trim().slice(0, 60);
   if (raw.rich !== undefined) {
     const rich = sanitizeRich(raw.rich);
     if (rich) out.rich = rich;
@@ -1380,6 +1423,255 @@ export class Vault {
     return out;
   }
 
+  // ---------------- 新版网络图数据（由粗到细，避免一次铺开整库） ----------------
+
+  /** 文件级元信息 + 文件夹分组 */
+  _graphMapMeta(m) {
+    const info = graphFolderInfo(m.folder);
+    const title = m.title || '（未命名文件）';
+    return {
+      id: m.id,
+      title,
+      topic: title,
+      ...info,
+      nodeCount: countNodes(m.data?.nodeData),
+      updatedAt: m.updatedAt || '',
+    };
+  }
+
+  /** 跨文件链接：统计 source 文件 → target 文件的链接条目数（同文件内链接不算） */
+  _graphOutCounts(m) {
+    const out = new Map();
+    if (!m) return out;
+    for (const arr of Object.values(m.links || {})) {
+      if (!Array.isArray(arr)) continue;
+      for (const l of arr) {
+        if (typeof l?.to !== 'string') continue;
+        const sep = l.to.indexOf(':');
+        if (sep <= 0) continue;
+        const tid = l.to.slice(0, sep);
+        if (tid === m.id || !this.maps.has(tid)) continue;
+        out.set(tid, (out.get(tid) || 0) + 1);
+      }
+    }
+    return out;
+  }
+
+  /**
+   * 全部文件 · 领域总览：只输出领域 / 文件元信息 + 文件对之间的链接权重。
+   * 前端按 领域 → 子文件夹 → 文件 折叠展示，聚合边在前端按可见层现算；不铺开 24 万个神经元节点。
+   */
+  _graphDomains() {
+    const records = [...this.maps.values()];
+    const metas = records.map((m) => this._graphMapMeta(m));
+    const byId = new Map(records.map((m) => [m.id, m]));
+    const pairs = new Map();
+    let crossEntries = 0;
+    for (const m of records) {
+      const out = this._graphOutCounts(m);
+      for (const [tid, cnt] of out) {
+        crossEntries += cnt;
+        const a = m.id < tid ? m.id : tid;
+        const b = m.id < tid ? tid : m.id;
+        const key = `${a}\u0000${b}`;
+        let p = pairs.get(key);
+        if (!p) { p = { source: a, target: b, weight: 0, ab: 0, ba: 0 }; pairs.set(key, p); }
+        if (m.id === a) p.ab += cnt; else p.ba += cnt;
+        p.weight += cnt;
+      }
+    }
+    const domains = new Map();
+    for (const meta of metas) {
+      let d = domains.get(meta.domain);
+      if (!d) {
+        d = { key: meta.domain, label: meta.domainLabel, title: meta.domain, fileCount: 0, nodeCount: 0 };
+        domains.set(meta.domain, d);
+      }
+      d.fileCount++;
+      d.nodeCount += meta.nodeCount;
+    }
+    const domList = [...domains.values()].sort((x, y) => (y.fileCount - x.fileCount) || x.key.localeCompare(y.key, 'zh'));
+    domList.forEach((d, i) => { d.index = i; });
+    const cleanLinks = [...pairs.values()].filter((p) => byId.has(p.source) && byId.has(p.target));
+    return {
+      scope: 'domains',
+      domains: domList,
+      maps: metas,
+      links: cleanLinks,
+      counts: {
+        maps: metas.length,
+        domains: domList.length,
+        nodes: metas.reduce((s, x) => s + x.nodeCount, 0),
+        neurons: metas.reduce((s, x) => s + x.nodeCount, 0),
+        mapLinks: cleanLinks.length,
+        knowledgeLinks: crossEntries,
+        linkEntries: crossEntries,
+        treeLinks: 0,
+      },
+      generatedAt: new Date().toISOString(),
+    };
+  }
+
+  /**
+   * 当前文件 · 关联网络：中心是当前文件，周围是跟它有双向跨文件知识链接的其他文件（按链接条数加权）。
+   * 不再输出整棵内部树（大图几百上千个点只会糊成一团）；节点级对应关系走 graphPairs 按需读取。
+   */
+  _graphFileNetwork(mapId) {
+    const m = this.maps.get(String(mapId || ''));
+    if (!m) return null;
+    const out = this._graphOutCounts(m);
+    const inc = new Map();
+    for (const other of this.maps.values()) {
+      if (other.id === m.id) continue;
+      const o = this._graphOutCounts(other);
+      const cnt = o.get(m.id) || 0;
+      if (cnt) inc.set(other.id, cnt);
+    }
+    const center = this._graphMapMeta(m);
+    center.outEntries = [...out.values()].reduce((s, n) => s + n, 0);
+    center.inEntries = [...inc.values()].reduce((s, n) => s + n, 0);
+    const ids = new Set([...out.keys(), ...inc.keys()]);
+    const maps = [];
+    const links = [];
+    for (const id of ids) {
+      const other = this.maps.get(id);
+      if (!other) continue;
+      const meta = this._graphMapMeta(other);
+      const o = out.get(id) || 0;
+      const i = inc.get(id) || 0;
+      meta.out = o;
+      meta.in = i;
+      meta.weight = o + i;
+      maps.push(meta);
+      links.push({ source: m.id, target: id, weight: o + i, ab: o, ba: i });
+    }
+    maps.sort((x, y) => (y.weight - x.weight) || x.title.localeCompare(y.title, 'zh'));
+    const linkEntries = maps.reduce((s, x) => s + x.weight, 0);
+    return {
+      scope: 'file',
+      map: center,
+      maps,
+      links,
+      counts: {
+        related: maps.length,
+        linkEntries,
+        knowledgeLinks: linkEntries,
+        neurons: center.nodeCount,
+        treeLinks: 0,
+      },
+      generatedAt: new Date().toISOString(),
+    };
+  }
+
+  /** 两个文件之间的节点级对应关系（用于右侧详情里看「哪些神经元连到哪些神经元」），按唯一对去重 */
+  _graphPairs(aId, bId, limit = 8) {
+    const a = this.maps.get(String(aId || ''));
+    const b = this.maps.get(String(bId || ''));
+    if (!a || !b || a.id === b.id) return null;
+    const nLimit = Number.isFinite(Number(limit)) ? Math.max(1, Math.min(50, Math.trunc(Number(limit)))) : 8;
+    const indexOf = (rec) => {
+      const idx = new Map();
+      const root = rec.data?.nodeData;
+      if (!root) return idx;
+      const walk = (n, section) => {
+        idx.set(n.id, { topic: String(n.topic || '（空主题）'), section });
+        for (const c of n.children || []) walk(c, section || String(c.topic || '（空主题）'));
+      };
+      walk(root, '');
+      return idx;
+    };
+    const ia = indexOf(a);
+    const ib = indexOf(b);
+    const pairMap = new Map();
+    const addPair = (aNodeId, bNodeId, dir) => {
+      if (!aNodeId || !bNodeId) return;
+      if (!ia.has(aNodeId) && !ib.has(bNodeId)) return;
+      const key = `${aNodeId}\u0000${bNodeId}`;
+      let p = pairMap.get(key);
+      if (!p) {
+        p = {
+          a: { nodeId: aNodeId, topic: ia.get(aNodeId)?.topic || '（节点已不存在）', section: ia.get(aNodeId)?.section || '' },
+          b: { nodeId: bNodeId, topic: ib.get(bNodeId)?.topic || '（节点已不存在）', section: ib.get(bNodeId)?.section || '' },
+          count: 0,
+          dirs: [],
+        };
+        pairMap.set(key, p);
+      }
+      p.count++;
+      if (dir === 'b→a') p.dirBA = true; else p.dirAB = true;
+    };
+    let entries = 0;
+    for (const [sid, arr] of Object.entries(a.links || {})) {
+      if (!Array.isArray(arr)) continue;
+      for (const l of arr) {
+        if (typeof l?.to !== 'string') continue;
+        const sep = l.to.indexOf(':');
+        if (sep <= 0 || l.to.slice(0, sep) !== b.id) continue;
+        entries++;
+        addPair(sid, l.to.slice(sep + 1), 'a→b');
+      }
+    }
+    for (const [sid, arr] of Object.entries(b.links || {})) {
+      if (!Array.isArray(arr)) continue;
+      for (const l of arr) {
+        if (typeof l?.to !== 'string') continue;
+        const sep = l.to.indexOf(':');
+        if (sep <= 0 || l.to.slice(0, sep) !== a.id) continue;
+        entries++;
+        addPair(l.to.slice(sep + 1), sid, 'b→a');
+      }
+    }
+    const all = [...pairMap.values()];
+    return {
+      a: { id: a.id, title: a.title || '（未命名文件）' },
+      b: { id: b.id, title: b.title || '（未命名文件）' },
+      total: all.length,
+      entries,
+      pairs: all.slice(0, nLimit).map((p) => ({
+        a: p.a,
+        b: p.b,
+        count: p.count,
+        ab: Boolean(p.dirAB),
+        ba: Boolean(p.dirBA),
+      })),
+    };
+  }
+
+  graphPairs(aId, bId, limit = 8) {
+    return this._graphPairs(aId, bId, limit);
+  }
+
+  /**
+   * 当前文件 · 章节结构（折叠树）：只输出节点层级 + 主题 + 子树节点数 + 分组标记 mark，不带备注 / 图片 / 标签。
+   * 前端默认只展开前两层左右，节点数多时把每个分支显示成气泡，点了再展开；打了标记的节点始终合并为一个显示。
+   */
+  _graphOutline(mapId) {
+    const m = this.maps.get(String(mapId || ''));
+    if (!m) return null;
+    const rootRaw = m.data?.nodeData;
+    if (!rootRaw) return null;
+    let total = 0;
+    let marked = 0;
+    const walk = (n) => {
+      total++;
+      const node = { id: String(n.id), topic: String(n.topic || '（空主题）') };
+      if (typeof n.mark === 'string' && n.mark.trim()) { node.mark = n.mark.trim().slice(0, 60); marked++; }
+      const kids = Array.isArray(n.children) ? n.children : [];
+      const childOut = kids.map(walk);
+      if (childOut.length) node.children = childOut;
+      node.count = 1 + childOut.reduce((s, c) => s + c.count, 0);
+      return node;
+    };
+    const outline = walk(rootRaw);
+    return {
+      scope: 'outline',
+      map: this._graphMapMeta(m),
+      outline,
+      counts: { neurons: total, marked, treeLinks: Math.max(0, total - 1), knowledgeLinks: 0 },
+      generatedAt: new Date().toISOString(),
+    };
+  }
+
   /** 全库知识网络：所有 Neuron 的节点（按 `图ID:节点ID` 唯一键）+ 层级边 + 显式知识链接边 */
   // 单张脑图的局部网络图：只包含该文件，从根节点向下最多 depth 层（默认 6），避免大库整图把前端卡死
   _graphSingleMap(mapId, depth = 6) {
@@ -1555,6 +1847,9 @@ export class Vault {
 
   graph(options = {}) {
     if (options && typeof options === 'object') {
+      if (options.scope === 'domains') return this._graphDomains();
+      if (options.scope === 'file') return this._graphFileNetwork(options.mapId);
+      if (options.scope === 'outline') return this._graphOutline(options.mapId);
       if (options.scope === 'maps') return this._graphMapStars();
       if (options.scope === 'map' || options.mapId) return this._graphSingleMap(options.mapId, options.depth ?? 6);
     }
