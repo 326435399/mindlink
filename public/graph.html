@@ -12,17 +12,19 @@
     <header id="gTop">
       <div class="g-brand"><span class="g-dot"></span>Neuron 网络</div>
       <div class="g-search">
-        <input id="gSearch" type="search" placeholder="搜索文件 / 节点：标题 / 文件夹  Ctrl+K，回车进入 / 定位" autocomplete="off">
+        <input id="gSearch" type="search" placeholder="搜索文件 / 节点：标题 / 备注 / 标签 / 分支  Ctrl+K，回车进入 / 定位" autocomplete="off">
       </div>
-      <label class="g-check" title="当前文件·星系网络 = 看当前文件和哪些文件有知识链接（点中心星系可继续进入文件内部神经网络）；当前文件·内部神经网络 = 从根节点出发、点节点逐层展开 / 收起的径向神经元树（含 🏷 标记和内部知识链接）；全部文件 = 17 个领域星系总览（点星系逐级钻取）">
+      <label class="g-check" title="网络图与脑图分工：脑图侧重整理（父子层级），网络图侧重关联（只画跳转双链）。当前文件·星系网络 = 当前文件与哪些文件有跨文件双链（点中心星系可继续进入文件双链图谱）；当前文件·双链图谱 = 只画跳转双链：本文件参与双链的节点 ↔ 被链接到的其他文件节点（单向箭头 / 双向双箭头 / 行内虚线，不显示脑图父子）；全部文件 = 领域星系总览（点星系逐级钻取）">
         范围 <select id="gScope" aria-label="网络图范围">
           <option value="file">当前文件 · 星系网络</option>
-          <option value="outline">当前文件 · 内部神经网络</option>
+          <option value="outline">当前文件 · 双链图谱</option>
           <option value="domains">全部文件 · 领域总览</option>
         </select>
       </label>
+      <label class="g-check g-depth" title="聚焦时沿双链向外跳转的层数（1–6 层）">聚焦 <input id="gDepth" type="number" min="1" max="6" step="1" value="2"> 层</label>
       <button id="gBack" class="btn hidden" type="button" title="↑ 回到上一个文件 / 更大的星系（也可直接点画布上方层级路径里带 ↑ 的项跳回）">↑ 上层</button>
       <div class="g-actions">
+        <button id="gFocus" class="btn" type="button" title="从选中节点出发，沿双链跳转 N 层，只显示这条链条网络（Esc 退出）">🎯 聚焦</button>
         <button id="gFit" class="btn" type="button" title="把当前显示的内容适配进视野 (F)">适应</button>
         <button id="gRefresh" class="btn" type="button" title="重新读取最新的文件与链接">刷新</button>
       </div>
@@ -31,16 +33,43 @@
       <div id="gStage">
         <canvas id="gCanvas"></canvas>
         <div id="gCrumb" class="g-crumb" aria-label="当前星系层级（带 ↑ 的项可点击回到更大星系 / 上层）"></div>
+        <div id="gModeBar" class="g-modebar hidden" role="status"></div>
+        <div id="gLinkBar" class="g-modebar g-linkbar hidden" role="status"></div>
         <div id="gTip" class="g-tip hidden"></div>
+        <div id="gHover" class="g-hover hidden" aria-hidden="true"></div>
         <div id="gEmpty" class="g-empty hidden">还没有 Neuron：先在主窗口新建或导入一份资料</div>
         <button id="gSideToggle" class="btn" type="button">详情</button>
       </div>
       <aside id="gSide" aria-label="网络图详情">
         <div id="gDetail"></div>
+        <div id="gPreview" class="g-preview hidden" aria-label="节点内容预览"></div>
       </aside>
     </div>
     <div id="gStats" class="g-stats"></div>
     <div id="gNodeMenu" class="g-node-menu hidden" role="menu"></div>
+    <div id="gAssetMenu" class="g-node-menu hidden" role="menu"></div>
+    <!-- 预览卡片里的图片 / 视频 / 文档：单击 = 在这里内置查看；Shift+单击 = 用系统默认程序打开 -->
+    <div id="gLightbox" class="g-lightbox hidden">
+      <button id="gLbClose" class="g-lb-close" type="button" title="关闭 (Esc)">×</button>
+      <img id="gLbImg" alt="图片预览">
+      <div class="g-lb-bar">
+        <span id="gLbCaption"></span>
+        <button id="gLbOpen" class="g-lb-open" type="button" title="用系统默认程序打开这张图片（等同 Shift+单击图片）">↗ 用系统默认程序打开</button>
+        <span class="g-lb-hint">点空白 / Esc 关闭 · Shift+单击图片用系统默认程序打开</span>
+      </div>
+    </div>
+    <div id="gMediaModal" class="g-modal hidden">
+      <div class="g-modal-box">
+        <div class="g-modal-head">
+          <span id="gMediaTitle">预览</span>
+          <span class="g-modal-tools">
+            <button id="gMediaExternal" class="g-mm-open hidden" type="button" title="用系统默认程序打开原文件（等同 Shift+单击）">↗ 用系统默认程序打开</button>
+            <button id="gMediaClose" class="g-mm-close" type="button" title="关闭 (Esc)">×</button>
+          </span>
+        </div>
+        <div id="gMediaBody" class="g-modal-body"></div>
+      </div>
+    </div>
     <div id="gToast" class="toast hidden"></div>
   </div>
   <script type="module" src="/static/graph.js"></script>

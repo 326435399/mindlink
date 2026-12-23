@@ -657,6 +657,7 @@ export class Vault {
     this._inIndex = new Map(); // mapId -> Map(sourceMapId -> 链接条目数)
     this._linkVersion = 0;
     this._pairCache = null;
+    this._walkCache = new Map(); // mapId -> { root, idx }（节点元信息/行内链接索引，供双链图谱按需复用）
     this._searchCache = new Map();
     this._indexFile = path.join(this.dir, INDEX_FILE);
     this._cachedIndex = null;
@@ -1141,6 +1142,7 @@ export class Vault {
     this._searchDirty = false;
     if (this._searchIdxSaveTimer) { clearTimeout(this._searchIdxSaveTimer); this._searchIdxSaveTimer = null; }
     this._pairCache = null;
+    this._walkCache = new Map();
     this._linkVersion++;
     const foldersPath = path.join(this.dir, FOLDERS_FILE);
     if (fs.existsSync(foldersPath)) {
@@ -2011,72 +2013,265 @@ export class Vault {
   }
 
   /**
-   * 当前文件 · 章节结构（折叠树）：只输出节点层级 + 主题 + 子树节点数 + 分组标记 mark，不带备注 / 图片 / 标签。
-   * 前端默认只展开前两层左右，节点数多时把每个分支显示成气泡，点了再展开；打了标记的节点始终合并为一个显示。
+   * 节点元信息索引（按需建一次，供文件内部双链图谱解析源 / 目标节点）：
+   * nodeId -> { id, topic, mark, section（所属一级分支）, path（父级路径）, refs（行内 mindlink:// 引用） }
+   * 脑图的父子结构只在这里用于取"节点属于哪一段、上下文路径"，不会作为网络图的边返回。
    */
-  _graphOutline(mapId) {
-    const m = this.maps.get(String(mapId || ''));
-    if (!m) return null;
-    const rootRaw = m.data?.nodeData;
-    if (!rootRaw) return null;
-    let total = 0;
-    let marked = 0;
-    const nodeIds = new Set();
-    const pairDirs = new Map(); // "a\0b" -> {a,b,ab,ba}
-    const addInternalPair = (a, b) => {
-      if (typeof a !== 'string' || typeof b !== 'string' || !a || !b || a === b) return;
-      if (!nodeIds.has(a) || !nodeIds.has(b)) return;
-      const forward = a < b;
-      const x = forward ? a : b;
-      const y = forward ? b : a;
-      const key = `${x}\u0000${y}`;
-      let p = pairDirs.get(key);
-      if (!p) { p = { source: x, target: y, ab: false, ba: false }; pairDirs.set(key, p); }
-      if (forward) p.ab = true; else p.ba = true;
-    };
-    const walk = (n) => {
-      total++;
+  _walkIndex(m) {
+    const root = m?.data?.nodeData;
+    if (!root) return null;
+    const cached = this._walkCache.get(m.id);
+    if (cached && cached.root === root) return cached.idx;
+    const idx = new Map();
+    const walk = (n, depth, section, parents) => {
       const id = String(n.id);
-      nodeIds.add(id);
-      const node = { id, topic: String(n.topic || '（空主题）') };
-      if (typeof n.mark === 'string' && n.mark.trim()) { node.mark = n.mark.trim().slice(0, 60); marked++; }
-      // 行内 mindlink:// 链接（同文件）
+      const topic = String(n.topic || '（空主题）');
+      const refs = [];
       if (Array.isArray(n.rich)) {
         for (const r of n.rich) {
           if (typeof r?.l !== 'string' || !r.l.startsWith('mindlink://')) continue;
           const raw = r.l.slice('mindlink://'.length);
           const sep = raw.indexOf(':');
-          if (sep > 0 && raw.slice(0, sep) === m.id) addInternalPair(id, raw.slice(sep + 1));
+          if (sep > 0) refs.push({ tid: raw.slice(0, sep), nodeId: raw.slice(sep + 1) });
         }
       }
+      idx.set(id, {
+        id,
+        topic,
+        mark: depth > 0 && typeof n.mark === 'string' ? n.mark.trim().slice(0, 60) : '',
+        section: section || '',
+        path: parents.length ? parents.slice(-6).join(' › ') : '',
+        refs,
+      });
       const kids = Array.isArray(n.children) ? n.children : [];
-      const childOut = kids.map(walk);
-      if (childOut.length) node.children = childOut;
-      node.count = 1 + childOut.reduce((s, c) => s + c.count, 0);
-      return node;
+      for (const k of kids) {
+        // 一级分支 = 根的直接子节点：整支共用它的主题作为分组；根自身不属于任何分支
+        const nextSection = depth === 0 ? String(k.topic || '（空主题）') : section;
+        walk(k, depth + 1, nextSection, parents.length < 8 ? [...parents, topic] : parents);
+      }
     };
-    const outline = walk(rootRaw);
-    // 文件内部显式知识链接（同文件的 links 条目 + 行内链接），只保留两端都在本树的节点对
+    walk(root, 0, '', []);
+    this._walkCache.set(m.id, { root, idx });
+    if (this._walkCache.size > 160) this._walkCache.delete(this._walkCache.keys().next().value);
+    return idx;
+  }
+
+  /**
+   * 当前文件 · 双链图谱（只表达跳转双链，不画 XMind 父子关系）：
+   * - 节点：参与双链的本文件节点 + 被链接到的其他文件节点（外部节点）
+   * - 边：显式节点链接（本文件出链 + 指向本文件的入链）+ 行内 mindlink:// 链接；同向 / 双向 / 行内标记
+   * - 脑图父子层级只用于给节点标"所属分支 / 上下文路径"，不输出 children、不产生任何父子边（treeLinks 恒为 0）
+   * - 大文件限制节点 / 边数量（优先保留双链密集部分），counts.totalNodes / totalLinks 给出全量并标记 truncated
+   */
+  _graphOutline(mapId) {
+    const m = this.maps.get(String(mapId || ''));
+    if (!m) return null;
+    const localIdx = this._walkIndex(m);
+    if (!localIdx || !localIdx.size) return null;
+    let totalLocal = 0;
+    let markedTotal = 0;
+    for (const info of localIdx.values()) {
+      totalLocal++;
+      if (info.mark) markedTotal++;
+    }
+    const nodes = new Map(); // key -> node（key: 本文件 m:<nodeId>；外部 x:<mapId>:<nodeId>）
+    const pairs = new Map(); // "a\u0000b"（a<b）-> { a, b, ab, ba, inline, cnt }
+    let entries = 0;
+
+    const addLocal = (nodeId) => {
+      const info = localIdx.get(String(nodeId));
+      if (!info) return null;
+      const key = 'm:' + info.id;
+      let n = nodes.get(key);
+      if (!n) {
+        n = {
+          key, nodeId: info.id, mapId: m.id, mapTitle: m.title || '',
+          external: false, topic: info.topic, mark: info.mark,
+          section: info.section, path: info.path, out: 0, in: 0, degree: 0,
+        };
+        nodes.set(key, n);
+      }
+      return n;
+    };
+    const addExternal = (tid, nodeId) => {
+      const tm = this.maps.get(String(tid || ''));
+      if (!tm) return null;
+      const idx = this._walkIndex(tm);
+      const info = idx?.get(String(nodeId));
+      if (!info) return null;
+      const key = 'x:' + tm.id + ':' + info.id;
+      let n = nodes.get(key);
+      if (!n) {
+        n = {
+          key, nodeId: info.id, mapId: tm.id, mapTitle: tm.title || '',
+          external: true, topic: info.topic, mark: '',
+          section: info.section, path: info.path, out: 0, in: 0, degree: 0,
+        };
+        nodes.set(key, n);
+      }
+      return n;
+    };
+    const addPair = (src, dst, inline) => {
+      if (!src || !dst || src.key === dst.key) return;
+      const a = src.key < dst.key ? src.key : dst.key;
+      const b = src.key < dst.key ? dst.key : src.key;
+      const key = a + '\u0000' + b;
+      let p = pairs.get(key);
+      if (!p) { p = { a, b, ab: false, ba: false, inline: false, cnt: 0 }; pairs.set(key, p); }
+      if (src.key < dst.key) p.ab = true; else p.ba = true;
+      if (inline) p.inline = true;
+      p.cnt++;
+    };
+
+    // 1) 本文件节点级链接（可指向本文件，也可指向其他文件）
     for (const [sid, arr] of Object.entries(m.links || {})) {
-      if (!Array.isArray(arr) || !nodeIds.has(String(sid))) continue;
+      if (!Array.isArray(arr)) continue;
+      const srcId = String(sid);
+      if (!localIdx.has(srcId)) continue;
       for (const l of arr) {
         if (typeof l?.to !== 'string') continue;
         const sep = l.to.indexOf(':');
-        if (sep <= 0 || l.to.slice(0, sep) !== m.id) continue;
-        addInternalPair(String(sid), l.to.slice(sep + 1));
+        if (sep <= 0) continue;
+        const tid = l.to.slice(0, sep);
+        const tnode = l.to.slice(sep + 1);
+        if (!tid || !tnode) continue;
+        const dst = tid === m.id ? addLocal(tnode) : addExternal(tid, tnode);
+        if (!dst) continue;
+        const src = addLocal(srcId);
+        if (!src) continue;
+        entries++;
+        addPair(src, dst, false);
       }
     }
-    const links = [...pairDirs.values()].map((p) => ({
-      source: p.source,
-      target: p.target,
-      bidirectional: p.ab && p.ba,
-    }));
+    // 2) 本文件行内 mindlink:// 链接（本文件或其他文件节点）
+    for (const info of localIdx.values()) {
+      for (const ref of info.refs) {
+        const dst = ref.tid === m.id ? addLocal(ref.nodeId) : addExternal(ref.tid, ref.nodeId);
+        if (!dst) continue;
+        const src = addLocal(info.id);
+        if (!src) continue;
+        entries++;
+        addPair(src, dst, true);
+      }
+    }
+    // 3) 入链：其他文件显式链接指向本文件节点（来自链接索引，不扫全库）
+    const inMap = this._inIndex.get(m.id);
+    if (inMap) {
+      for (const srcMapId of inMap.keys()) {
+        if (srcMapId === m.id) continue;
+        const sm = this.maps.get(srcMapId);
+        if (!sm) continue;
+        const sidx = this._walkIndex(sm);
+        if (!sidx) continue;
+        for (const [sid, arr] of Object.entries(sm.links || {})) {
+          if (!Array.isArray(arr)) continue;
+          const srcId = String(sid);
+          if (!sidx.has(srcId)) continue;
+          for (const l of arr) {
+            if (typeof l?.to !== 'string') continue;
+            const sep = l.to.indexOf(':');
+            if (sep <= 0 || l.to.slice(0, sep) !== m.id) continue;
+            const dst = addLocal(l.to.slice(sep + 1));
+            if (!dst) continue;
+            const src = addExternal(srcMapId, srcId);
+            if (!src) continue;
+            entries++;
+            addPair(src, dst, false);
+          }
+        }
+      }
+    }
+
+    const allNodes = [...nodes.values()];
+    const allPairs = [...pairs.values()];
+    for (const p of allPairs) {
+      const a = nodes.get(p.a);
+      const b = nodes.get(p.b);
+      if (p.ab) { a.out++; b.in++; }
+      if (p.ba) { b.out++; a.in++; }
+    }
+    for (const n of allNodes) n.degree = n.out + n.in;
+
+    // 大图保护：以双链对为单位挑选（双向优先、条数多优先、端点度之和高优先），再取边两端节点；
+    // 保证不会出现「节点被截断后所有边的另一端都被截掉」导致空图
+    const MAX_NODES = 420;
+    const MAX_LINKS = 800;
+    let truncated = false;
+    let keptPairs = allPairs;
+    if (allPairs.length > MAX_LINKS || allNodes.length > MAX_NODES) {
+      const ranked = [...allPairs].sort((x, y) => {
+        const xb = x.ab && x.ba ? 1 : 0;
+        const yb = y.ab && y.ba ? 1 : 0;
+        if (xb !== yb) return yb - xb;
+        if (x.cnt !== y.cnt) return y.cnt - x.cnt;
+        const xd = (nodes.get(x.a).degree || 0) + (nodes.get(x.b).degree || 0);
+        const yd = (nodes.get(y.a).degree || 0) + (nodes.get(y.b).degree || 0);
+        if (xd !== yd) return yd - xd;
+        return x.a.localeCompare(y.a, 'zh') || x.b.localeCompare(y.b, 'zh');
+      });
+      keptPairs = [];
+      const picked = new Set();
+      for (const p of ranked) {
+        if (keptPairs.length >= MAX_LINKS) { truncated = true; break; }
+        const add = (picked.has(p.a) ? 0 : 1) + (picked.has(p.b) ? 0 : 1);
+        if (picked.size + add > MAX_NODES) { truncated = true; continue; }
+        picked.add(p.a);
+        picked.add(p.b);
+        keptPairs.push(p);
+      }
+    }
+    const used = new Set();
+    for (const p of keptPairs) { used.add(p.a); used.add(p.b); }
+    let keptNodes = allNodes.filter((n) => used.has(n.key));
+    for (const n of keptNodes) { n.out = 0; n.in = 0; }
+    for (const p of keptPairs) {
+      const a = nodes.get(p.a);
+      const b = nodes.get(p.b);
+      if (p.ab) { a.out++; b.in++; }
+      if (p.ba) { b.out++; a.in++; }
+    }
+    for (const n of keptNodes) n.degree = n.out + n.in;
+    keptNodes.sort((x, y) => (Number(x.external) - Number(y.external))
+      || (y.degree - x.degree)
+      || x.topic.localeCompare(y.topic, 'zh')
+      || x.key.localeCompare(y.key));
+
+    const links = keptPairs.map((p) => {
+      const a = nodes.get(p.a);
+      const b = nodes.get(p.b);
+      const bidir = p.ab && p.ba;
+      return {
+        source: bidir ? p.a : (p.ab ? p.a : p.b),
+        target: bidir ? p.b : (p.ab ? p.b : p.a),
+        count: p.cnt,
+        bidirectional: Boolean(bidir),
+        inline: Boolean(p.inline),
+        cross: a.external !== b.external,
+      };
+    });
+    const localKept = keptNodes.filter((n) => !n.external).length;
     return {
       scope: 'outline',
       map: this._graphMapMeta(m),
-      outline,
+      nodes: keptNodes,
       links,
-      counts: { neurons: total, marked, treeLinks: Math.max(0, total - 1), knowledgeLinks: links.length },
+      counts: {
+        neurons: totalLocal,
+        marked: markedTotal,
+        linkedNodes: keptNodes.length,
+        localNodes: localKept,
+        externalNodes: keptNodes.length - localKept,
+        links: links.length,
+        internalLinks: links.filter((l) => !l.cross).length,
+        crossLinks: links.filter((l) => l.cross).length,
+        bidirectionalLinks: links.filter((l) => l.bidirectional).length,
+        inlineLinks: links.filter((l) => l.inline).length,
+        linkEntries: entries,
+        totalNodes: allNodes.length,
+        totalLinks: allPairs.length,
+        truncated,
+        treeLinks: 0,
+      },
       generatedAt: new Date().toISOString(),
     };
   }

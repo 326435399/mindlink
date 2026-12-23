@@ -4141,6 +4141,21 @@ function setupWindowChannel() {
       }).catch((err) => {
         try { windowChannel.postMessage({ type: 'open-node-result', reqId: msg.reqId, clientId: CLIENT_ID, ok: false, error: err.message }); } catch { /* ignore */ }
       });
+      return;
+    }
+    // 网络图（无 opener 的独立窗口）让已打开的主视图切换到某个文件
+    if (msg.type === 'open-map-request') {
+      try { windowChannel.postMessage({ type: 'open-map-ack', reqId: msg.reqId, clientId: CLIENT_ID, lastFocusAt }); } catch { /* ignore */ }
+      return;
+    }
+    if (msg.type === 'open-map-command' && msg.target === CLIENT_ID) {
+      if (!msg.mapId) return;
+      try { window.focus(); } catch { /* ignore */ }
+      Promise.resolve(openMap(msg.mapId, { pushHistory: true })).then(() => {
+        try { windowChannel.postMessage({ type: 'open-map-result', reqId: msg.reqId, clientId: CLIENT_ID, ok: true }); } catch { /* ignore */ }
+      }).catch((err) => {
+        try { windowChannel.postMessage({ type: 'open-map-result', reqId: msg.reqId, clientId: CLIENT_ID, ok: false, error: err?.message || String(err) }); } catch { /* ignore */ }
+      });
     }
   });
 }

@@ -1,6 +1,9 @@
-// Neuron 网络图 · 星系视图：逐级钻取（全部星系 → 领域星系 → 文件夹星系 → 文件星系 → 文件内部神经网络）
+// Neuron 网络图 · 星系视图：逐级钻取（全部星系 → 领域星系 → 文件夹星系 → 文件星系 → 文件双链图谱）
+// - 脑图（主视图）侧重整理（父子层级）；网络图侧重关联：只画跳转双链（显式节点链接 + 行内 mindlink://），父子关系不是链接、不进入网络图
 // - 每一层只画当前星系及它的下一层，点天体 / 顶部层级路径前进（更小星系）或后退（更大星系），转场方向不同
-// - 文件内部（outline）= 径向神经网络：根中心 → 一圈一级知识点 → 向外发散的层级树，点节点展开 / 收起，可显示内部知识链接
+// - 文件内部（scope=outline）= 双链图谱：参与双链的本文件节点 + 被链接到的其他文件节点，按所属分支 / 外部文件分簇，只画双链边
+// - 旧版能力保留：悬停节点内容预览卡（图片/富文本/附件）、右侧节点内容预览、聚焦 N 层链条、与主窗口跳转联动
+import { openWithSystemApp } from '/static/open-utils.js';
 
 const PAGE = new URLSearchParams(location.search);
 const INIT_MAP_ID = PAGE.get('mapId') || '';
@@ -19,17 +22,12 @@ const DOMAIN_COLORS = [
   '#c4b5fd',
 ];
 const MARK_COLOR = '#f5a524';
-const INSIDE_KIDS_FIRST = 36;  // 文件内部网络：展开一个节点时首批最多显示的直接子节点
-const INSIDE_KIDS_STEP = 48;   // 点「更多」每次再展开的子节点数
-const RADIAL_BASE = 185;       // 径向树第 1 层半径
-const RADIAL_STEP = 150;       // 径向树每深入一层增加的半径
 const REVEAL_MS = 460;        // 进入星系时新天体淡入 / 星门光环时长
 const ANIM_MS = 620;          // 镜头拉近 / 拉远时长
 const REDUCED_MOTION = typeof window !== 'undefined' && window.matchMedia ? window.matchMedia('(prefers-reduced-motion: reduce)').matches : false;
 const TAU = Math.PI * 2;
 const RELATED_DIRECT_MAX = 20; // 关联文件超过 20 个才按文件夹归组（真实库里只有 17 个枢纽文件会触发）
 const DOMAIN_DIRECT_MAX = 12;  // 领域内文件 ≤ 12 个时展开直接显示文件，否则按一级文件夹归组
-const OUTLINE_AUTO_MAX = 36;   // 章节结构首次加载自动展开到大约这么多项，超过就留给用户点开
 const SEARCH_LIMIT = 30;
 const FONT = '"Microsoft YaHei", "PingFang SC", "Noto Sans SC", system-ui, sans-serif';
 
@@ -38,38 +36,49 @@ const els = {
   app: $('graphApp'),
   canvas: $('gCanvas'),
   crumb: $('gCrumb'),
+  modeBar: $('gModeBar'),
+  linkBar: $('gLinkBar'),
   tip: $('gTip'),
+  hover: $('gHover'),
   empty: $('gEmpty'),
   side: $('gSide'),
   detail: $('gDetail'),
+  preview: $('gPreview'),
   sideToggle: $('gSideToggle'),
   search: $('gSearch'),
   scope: $('gScope'),
+  depth: $('gDepth'),
+  focusBtn: $('gFocus'),
   back: $('gBack'),
   fit: $('gFit'),
   refresh: $('gRefresh'),
   stats: $('gStats'),
   nodeMenu: $('gNodeMenu'),
+  assetMenu: $('gAssetMenu'),
+  lightbox: $('gLightbox'),
+  lbClose: $('gLbClose'),
+  lbImg: $('gLbImg'),
+  lbCaption: $('gLbCaption'),
+  lbOpen: $('gLbOpen'),
+  mediaModal: $('gMediaModal'),
+  mediaModalTitle: $('gMediaTitle'),
+  mediaModalBody: $('gMediaBody'),
+  mediaModalExternal: $('gMediaExternal'),
+  mediaModalClose: $('gMediaClose'),
   toast: $('gToast'),
 };
 
 const state = {
-  scope: INIT_SCOPE, // 'file' | 'outline'（文件内部神经网络） | 'domains'
-  mapId: INIT_MAP_ID || null, // 当前文件（关联网络 / 章节结构）的中心文件
+  scope: INIT_SCOPE, // 'file' | 'outline'（当前文件的跳转双链图谱） | 'domains'
+  mapId: INIT_MAP_ID || null, // 当前文件（关联网络 / 双链图谱）的中心文件
   lastFileMapId: INIT_MAP_ID || null,
   data: null,
   mapsById: new Map(),
   domainsByKey: new Map(),
   domainGroups: new Map(), // domainKey -> [{key,label,full,files,fileCount,nodeCount}]
   relIndex: new Map(), // mapId -> Map(otherId -> {mapId,out,in,strength})
-  outlineIndex: new Map(), // outline nodeId -> {raw,parentId,depth,order,hasChildren,oKind,label}
-  outlineList: [],
-  outlineRawById: new Map(), // 内部树 id -> raw
-  outlineExpanded: new Set(), // 已展开子节点的 rawId（根默认展开）
-  outlineLimits: new Map(), // rawId -> 当前允许显示的子节点上限（超过时出现「还有 N 个」）
-  outlineLinks: [], // 文件内部知识链接 [{source,target,bidirectional}]
-  outlineLinkAdj: new Map(), // rawId -> Set(rawId)
-  outlineCoreId: null,
+  linkNodes: [], // 双链图谱节点（本文件参与双链的节点 + 被链接到的其他文件节点）
+  linkByKey: new Map(), // lkey -> 双链节点
   // 视图
   nodes: [],
   byKey: new Map(),
@@ -106,6 +115,18 @@ const state = {
   pairToken: 0,
   pairCache: new Map(),
   menuKey: null,
+  // 旧版恢复：节点内容预览 / 悬停卡 / 聚焦 N 层
+  mapCache: new Map(), // mapId -> 完整记录（节点内容预览按需读取，最多缓存 8 份）
+  previewToken: 0,
+  hoverToken: 0,
+  lightboxSrc: '',
+  mediaModalItem: null,
+  focusMode: null, // null | 'hops'（沿双链跳 N 层，只看这条链条网络）
+  focusRoot: null, // 聚焦根节点 id
+  focusSet: null, // Set(nodeId)：聚焦模式下允许显示的节点
+  rerootOnClick: false, // 聚焦模式下点其它节点是否换根（默认关：只查看详情）
+  linkFrom: null, // 建链模式：已选中的源节点 id（再点另一个双链节点即建立双向双链）
+  linkBusy: false,
 };
 
 // ---------------- 小工具 ----------------
@@ -187,6 +208,810 @@ function toast(message, ms = 2600) {
   toastTimer = setTimeout(() => els.toast.classList.add('hidden'), ms);
 }
 
+// ---------------- 旧版保留能力：节点内容预览（悬停卡 + 右侧预览）、内置查看器、聚焦 N 层 ----------------
+// 统一打开约定：单击 = 内置查看；Shift+单击 = 用系统默认程序打开（本地附件）/ 浏览器打开（网页）；右键 = 资源菜单
+async function openExternally(url, title = '') {
+  if (!url) return;
+  try {
+    const r = await openWithSystemApp(url, { title });
+    if (r.kind === 'asset') toast(`已用系统默认程序打开${title ? '「' + title + '」' : '附件'}`, 2600);
+  } catch (err) {
+    toast('用系统默认程序打开失败：' + (err?.message || err));
+  }
+}
+
+function openGraphLightbox(src, caption = '') {
+  if (!src || !els.lightbox) return;
+  state.lightboxSrc = src;
+  els.lbImg.src = src;
+  els.lbCaption.textContent = caption || '';
+  els.lightbox.classList.remove('hidden');
+  hideHoverCard();
+}
+
+function closeGraphLightbox() {
+  if (!els.lightbox) return;
+  els.lightbox.classList.add('hidden');
+  els.lbImg?.removeAttribute('src');
+  state.lightboxSrc = '';
+}
+
+async function copyTextValue(text) {
+  const value = String(text ?? '');
+  if (!value) return false;
+  try {
+    if (navigator.clipboard?.writeText) { await navigator.clipboard.writeText(value); return true; }
+  } catch { /* 回退 */ }
+  try {
+    const ta = document.createElement('textarea');
+    ta.value = value;
+    ta.style.cssText = 'position:fixed;left:-9999px;top:0;opacity:0';
+    document.body.appendChild(ta);
+    ta.select();
+    document.execCommand('copy');
+    ta.remove();
+    return true;
+  } catch { return false; }
+}
+
+function isLocalAsset(item) {
+  return item && item.kind !== 'url' && /^\/assets\//i.test(String(item.url || ''));
+}
+
+async function copyGraphAssetPath(item) {
+  try {
+    const res = await fetch('/api/asset-path?url=' + encodeURIComponent(String(item.url || '')));
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok) throw new Error(data.error || `HTTP ${res.status}`);
+    const ok = await copyTextValue(data.path);
+    toast(ok ? `已复制文件路径：${data.path}` : `文件路径：${data.path}`, ok ? 3600 : 6000);
+  } catch (err) {
+    toast('获取文件路径失败：' + (err?.message || err));
+  }
+}
+
+async function revealGraphAsset(item) {
+  try {
+    const res = await fetch('/api/reveal', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ url: String(item.url || '') }),
+    });
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok) throw new Error(data.error || `HTTP ${res.status}`);
+    if (data.opened) {
+      toast('已在文件管理器中定位这个文件：' + (data.file || ''), 3400);
+      return;
+    }
+    const path = data.file || data.dir || '';
+    const ok = await copyTextValue(path);
+    toast(ok ? `系统没有打开文件管理器，已复制完整路径：${path}` : `文件位置：${path}`, ok ? 5600 : 7000);
+  } catch (err) {
+    toast('打开文件所在位置失败：' + (err?.message || err));
+  }
+}
+
+function closeGraphAssetMenu() {
+  els.assetMenu?.classList.add('hidden');
+  if (els.assetMenu) els.assetMenu.innerHTML = '';
+}
+
+function openGraphAssetMenu(item, x, y) {
+  if (!els.assetMenu || !item) return;
+  hideTip();
+  closeNodeMenu();
+  els.assetMenu.innerHTML = '';
+  const isUrl = item.kind === 'url' || /^https?:\/\//i.test(String(item.url || ''));
+  const local = isLocalAsset(item);
+  const add = (label, onClick, title = '') => {
+    const btn = make('button', 'gn-item', label);
+    btn.type = 'button';
+    if (title) btn.title = title;
+    btn.addEventListener('click', (e) => {
+      e.preventDefault();
+      e.stopPropagation();
+      closeGraphAssetMenu();
+      onClick();
+    });
+    els.assetMenu.appendChild(btn);
+  };
+  const openInner = () => {
+    if (item.kind === 'image') openGraphLightbox(item.url, item.name || '');
+    else if (item.kind === 'video' || isUrl) openGraphMedia(item);
+    else openGraphDoc(item);
+  };
+  add(item.kind === 'image' ? '🔍 内置查看大图' : item.kind === 'video' ? '👁 内置播放视频' : isUrl ? '▶ 用内置播放器播放' : '👁 内置阅读文档',
+    openInner, '单击预览卡片里的同类元素也是内置打开');
+  add(isUrl ? '🌐 用浏览器打开网页' : '↗ 用系统默认程序打开',
+    () => (isUrl ? window.open(item.url, '_blank', 'noopener') : openExternally(item.url, item.name || item.title || '附件')),
+    'Shift+单击也是用外部程序打开');
+  if (local) {
+    els.assetMenu.appendChild(make('div', 'gn-sep'));
+    add('📂 打开文件所在位置', () => revealGraphAsset(item), '在文件管理器中选中这个文件；系统打不开文件管理器时自动复制完整路径');
+    add('📋 复制文件路径', () => copyGraphAssetPath(item), '复制这个文件在本机的完整路径');
+  } else if (isUrl) {
+    els.assetMenu.appendChild(make('div', 'gn-sep'));
+    add('📋 复制链接', async () => {
+      const ok = await copyTextValue(item.url);
+      toast(ok ? '已复制链接' : '复制链接失败', 2200);
+    });
+  }
+  els.assetMenu.classList.remove('hidden');
+  const rect = els.assetMenu.getBoundingClientRect();
+  els.assetMenu.style.left = Math.round(Math.max(8, Math.min(x, window.innerWidth - rect.width - 8))) + 'px';
+  els.assetMenu.style.top = Math.round(Math.max(8, Math.min(y, window.innerHeight - rect.height - 8))) + 'px';
+}
+
+function embedForUrl(item) {
+  const url = item?.url || '';
+  const prov = item?.provider || '';
+  if (prov === 'bilibili' || /bilibili\.com/i.test(url)) {
+    const bv = url.match(/\b(BV[0-9A-Za-z]{10})\b/);
+    if (bv) return { type: 'iframe', src: `https://player.bilibili.com/player.html?bvid=${bv[1]}&autoplay=1&high_quality=1` };
+  }
+  if (prov === 'youtube' || /youtube\.com|youtu\.be/i.test(url)) {
+    const m = url.match(/(?:[?&]v=|youtu\.be\/|shorts\/)([A-Za-z0-9_-]{6,})/);
+    if (m) return { type: 'iframe', src: `https://www.youtube.com/embed/${m[1]}?autoplay=1` };
+  }
+  if (/\.(mp4|webm|ogv|m4v)([?#]|$)/i.test(url)) return { type: 'video', src: url };
+  return null;
+}
+
+function openGraphModal(title, item) {
+  state.mediaModalItem = item;
+  els.mediaModalTitle.textContent = title || '预览';
+  els.mediaModalBody.innerHTML = '';
+  if (els.mediaModalExternal) {
+    els.mediaModalExternal.classList.toggle('hidden', !item);
+    els.mediaModalExternal.textContent = item?.kind === 'url' ? '↗ 用浏览器打开' : '↗ 用系统默认程序打开';
+    els.mediaModalExternal.title = item?.kind === 'url'
+      ? '在浏览器打开这个视频网页（等同 Shift+单击）'
+      : '用系统默认程序打开原文件（等同 Shift+单击）';
+  }
+  els.mediaModal.classList.remove('hidden');
+}
+
+function closeGraphModal() {
+  if (!els.mediaModal) return;
+  els.mediaModal.classList.add('hidden');
+  els.mediaModalBody?.querySelectorAll('video').forEach((v) => { try { v.pause(); } catch { /* ignore */ } });
+  if (els.mediaModalBody) els.mediaModalBody.innerHTML = '';
+  state.mediaModalItem = null;
+}
+
+// 视频 / 视频链接：单击内置播放器播放，Shift+单击在浏览器打开网页
+function openGraphMedia(item) {
+  if (!item) return;
+  if (item.kind === 'video') {
+    openGraphModal(item.name || '视频', item);
+    const video = document.createElement('video');
+    video.className = 'g-mv-video';
+    video.controls = true;
+    video.autoplay = true;
+    video.playsInline = true;
+    video.src = item.url;
+    els.mediaModalBody.appendChild(video);
+    return;
+  }
+  if (item.kind === 'url' || /^https?:\/\//i.test(item.url)) {
+    const embed = embedForUrl(item);
+    if (!embed) { window.open(item.url, '_blank', 'noopener'); return; }
+    openGraphModal(item.title || '视频链接', item);
+    if (embed.type === 'iframe') {
+      const frame = document.createElement('iframe');
+      frame.className = 'g-frame';
+      frame.src = embed.src;
+      frame.setAttribute('allow', 'autoplay; fullscreen; encrypted-media; picture-in-picture');
+      frame.setAttribute('allowfullscreen', '');
+      frame.referrerPolicy = 'no-referrer';
+      els.mediaModalBody.appendChild(frame);
+    } else {
+      const video = document.createElement('video');
+      video.className = 'g-mv-video';
+      video.controls = true;
+      video.autoplay = true;
+      video.playsInline = true;
+      video.src = embed.src;
+      els.mediaModalBody.appendChild(video);
+    }
+    return;
+  }
+  openGraphDoc(item);
+}
+
+// 文档：单击内置阅读器（Markdown / Word 渲染成 HTML、TXT、PDF），Shift+单击用系统默认程序打开
+async function openGraphDoc(item) {
+  const fileName = String(item.url || '').split('/').pop();
+  const title = item.name || (() => { try { return decodeURIComponent(fileName); } catch { return fileName; } })() || '文档';
+  openGraphModal(title, item);
+  els.mediaModalBody.appendChild(make('div', 'g-modal-loading', '正在打开文档…'));
+  try {
+    const res = await fetch('/api/asset-preview?file=' + encodeURIComponent(fileName));
+    const data = await res.json();
+    if (!res.ok) throw new Error(data?.error || `打开失败 (${res.status})`);
+    if (state.mediaModalItem !== item || els.mediaModal.classList.contains('hidden')) return;
+    els.mediaModalBody.innerHTML = '';
+    if (data.kind === 'html') {
+      const frame = document.createElement('iframe');
+      frame.className = 'g-frame';
+      frame.setAttribute('sandbox', '');
+      frame.srcdoc = data.html || '';
+      els.mediaModalBody.appendChild(frame);
+    } else if (data.kind === 'text') {
+      els.mediaModalBody.appendChild(make('pre', 'g-doc-text', data.text || ''));
+    } else if (data.kind === 'pdf') {
+      const frame = document.createElement('iframe');
+      frame.className = 'g-frame';
+      frame.src = data.url || item.url;
+      els.mediaModalBody.appendChild(frame);
+    } else {
+      const msg = make('div', 'g-modal-msg');
+      msg.appendChild(make('div', '', data.message || '该类型不支持在线预览'));
+      const link = make('a', '', '下载 / 用系统默认程序打开原文件');
+      link.href = item.url;
+      link.target = '_blank';
+      link.rel = 'noopener';
+      msg.appendChild(link);
+      els.mediaModalBody.appendChild(msg);
+    }
+  } catch (err) {
+    if (state.mediaModalItem !== item) return;
+    els.mediaModalBody.innerHTML = '';
+    els.mediaModalBody.appendChild(make('div', 'g-modal-msg', err.message || '打开失败'));
+  }
+}
+
+// ---------------- 节点内容预览：富文本 / 图片 / 视频 / 文档附件 / 备注 / 标签 ----------------
+function findNodeDeep(root, id) {
+  if (!root || typeof root !== 'object') return null;
+  if (root.id === id) return root;
+  for (const c of root.children || []) {
+    const hit = findNodeDeep(c, id);
+    if (hit) return hit;
+  }
+  return null;
+}
+
+async function fetchFullMap(mapId) {
+  if (state.mapCache.has(mapId)) return state.mapCache.get(mapId);
+  const res = await fetch('/api/maps/' + encodeURIComponent(mapId));
+  if (!res.ok) throw new Error('HTTP ' + res.status);
+  const rec = await res.json();
+  state.mapCache.set(mapId, rec);
+  if (state.mapCache.size > 8) state.mapCache.delete(state.mapCache.keys().next().value);
+  return rec;
+}
+
+// 富文本 runs：只有拼接后与 topic 完全一致才使用（与主视图 rich 校验口径一致）
+function richRunsForNode(node) {
+  const topic = String(node?.topic ?? '');
+  const rich = Array.isArray(node?.rich) ? node.rich : null;
+  if (!rich || !rich.length) return null;
+  const runs = [];
+  for (const r of rich) {
+    if (!r || typeof r.t !== 'string') continue;
+    runs.push(r);
+  }
+  if (!runs.length || runs.map((r) => r.t).join('') !== topic) return null;
+  return runs;
+}
+
+/** 复刻画布节点（.me-tpc）：图片在上文字在下、换行保留、富文本加粗 / 颜色、附件；interactive=true 时可点击内置打开 */
+function buildNodeCard(full, { interactive = false } = {}) {
+  const card = make('div', 'np-node');
+  const image = full.image;
+  const mediaList = Array.isArray(full.media) ? full.media : [];
+  if (image?.url) card.classList.add('has-image');
+  if (mediaList.length) card.classList.add('has-media');
+  if (String(full.topic ?? '').trim()) card.classList.add('has-text');
+  if (image?.url) {
+    const img = document.createElement('img');
+    img.className = 'np-img';
+    img.src = image.url;
+    img.alt = '';
+    img.loading = 'lazy';
+    const w = Number(image.width);
+    if (w > 0) img.style.width = w + 'px';
+    if (interactive) {
+      img.title = '单击：内置放大查看 · Shift+单击：用系统默认程序打开 · 右键：所在位置 / 复制路径';
+      img.addEventListener('click', (e) => {
+        e.preventDefault();
+        e.stopPropagation();
+        if (e.shiftKey) openExternally(image.url, full.topic || '图片');
+        else openGraphLightbox(image.url, full.topic || '');
+      });
+      img.addEventListener('contextmenu', (e) => {
+        e.preventDefault();
+        e.stopPropagation();
+        openGraphAssetMenu({ kind: 'image', url: image.url, name: full.topic || '图片' }, e.clientX, e.clientY);
+      });
+    }
+    card.appendChild(img);
+  }
+  const text = make('div', 'np-text');
+  const runs = richRunsForNode(full);
+  if (runs) {
+    for (const r of runs) {
+      const span = document.createElement('span');
+      span.textContent = r.t;
+      if (r.b) span.style.fontWeight = '700';
+      if (r.c) span.style.color = r.c;
+      if (typeof r.l === 'string' && r.l) {
+        span.style.color = '#9fc3ff';
+        span.style.textDecoration = 'underline';
+      }
+      text.appendChild(span);
+    }
+  } else {
+    text.textContent = String(full.topic ?? '');
+  }
+  card.appendChild(text);
+
+  if (mediaList.length) {
+    const box = make('div', 'np-media');
+    for (const item of mediaList) {
+      if (!item || typeof item.url !== 'string' || !item.url) continue;
+      if (item.kind === 'video') {
+        const wrap = make('div', 'np-video-wrap');
+        if (interactive) wrap.title = '单击视频播放 / 暂停 · Shift+单击：用系统默认播放器打开';
+        const video = document.createElement('video');
+        video.src = item.url;
+        video.controls = interactive;
+        video.preload = 'metadata';
+        video.playsInline = true;
+        video.title = item.name || '视频';
+        const fb = make('div', 'np-video-fallback hidden');
+        fb.appendChild(document.createTextNode(`浏览器无法直接播放 ${item.name || '这个视频'}。`));
+        const a = document.createElement('a');
+        a.href = item.url;
+        a.target = '_blank';
+        a.rel = 'noopener';
+        a.textContent = '下载 / 用本地播放器打开';
+        fb.appendChild(a);
+        video.addEventListener('error', () => {
+          video.style.display = 'none';
+          fb.classList.remove('hidden');
+        });
+        if (interactive) {
+          wrap.addEventListener('click', (e) => {
+            if (!e.shiftKey) return;
+            e.preventDefault();
+            e.stopPropagation();
+            openExternally(item.url, item.name || '视频');
+          }, true);
+          wrap.addEventListener('contextmenu', (e) => {
+            e.preventDefault();
+            e.stopPropagation();
+            openGraphAssetMenu(item, e.clientX, e.clientY);
+          });
+        }
+        wrap.appendChild(video);
+        wrap.appendChild(fb);
+        box.appendChild(wrap);
+      } else if (item.kind === 'url' || /^https?:\/\//i.test(item.url)) {
+        const a = make('a', 'np-chip np-link', '▶ ' + (item.title || item.url));
+        a.href = item.url;
+        a.rel = 'noopener';
+        if (interactive) {
+          a.title = '单击：用内置播放器播放 · Shift+单击：用浏览器打开网页';
+          a.addEventListener('click', (e) => {
+            e.preventDefault();
+            e.stopPropagation();
+            if (e.shiftKey) window.open(item.url, '_blank', 'noopener');
+            else openGraphMedia(item);
+          });
+          a.addEventListener('contextmenu', (e) => {
+            e.preventDefault();
+            e.stopPropagation();
+            openGraphAssetMenu(item, e.clientX, e.clientY);
+          });
+        } else {
+          a.target = '_blank';
+          a.title = '在新标签页打开链接';
+        }
+        box.appendChild(a);
+      } else if (item.kind === 'image' || /\.(png|jpe?g|gif|webp|svg|bmp)$/i.test(item.url)) {
+        const img = document.createElement('img');
+        img.className = 'np-img';
+        img.src = item.url;
+        img.alt = item.name || '';
+        img.loading = 'lazy';
+        if (interactive) {
+          img.title = '单击：内置放大查看 · Shift+单击：用系统默认程序打开 · 右键：所在位置 / 复制路径';
+          img.addEventListener('click', (e) => {
+            e.preventDefault();
+            e.stopPropagation();
+            if (e.shiftKey) openExternally(item.url, item.name || '图片');
+            else openGraphLightbox(item.url, item.name || full.topic || '');
+          });
+          img.addEventListener('contextmenu', (e) => {
+            e.preventDefault();
+            e.stopPropagation();
+            openGraphAssetMenu({ ...item, kind: 'image', name: item.name || '图片' }, e.clientX, e.clientY);
+          });
+        }
+        box.appendChild(img);
+      } else {
+        const fn = String(item.url).split('/').pop() || '';
+        const name = item.name || (fn ? decodeURIComponent(fn) : '') || '文档';
+        const ico = item.kind === 'pdf' ? '📕' : item.kind === 'markdown' || item.kind === 'txt' ? '📝' : '📄';
+        const a = make('a', 'np-chip', `${ico} ${name}`);
+        a.href = '/api/asset-preview?file=' + encodeURIComponent(fn);
+        a.rel = 'noopener';
+        if (interactive) {
+          a.title = '单击：内置阅读 · Shift+单击：用系统默认程序打开';
+          a.addEventListener('click', (e) => {
+            e.preventDefault();
+            e.stopPropagation();
+            if (e.shiftKey) openExternally(item.url, item.name || name);
+            else openGraphDoc(item);
+          });
+          a.addEventListener('contextmenu', (e) => {
+            e.preventDefault();
+            e.stopPropagation();
+            openGraphAssetMenu(item, e.clientX, e.clientY);
+          });
+        } else {
+          a.target = '_blank';
+          a.title = '新标签页打开文档预览';
+        }
+        box.appendChild(a);
+      }
+    }
+    if (box.childNodes.length) card.appendChild(box);
+  }
+  return card;
+}
+
+function hidePreview() {
+  if (!els.preview) return;
+  els.preview.classList.add('hidden');
+  els.preview.innerHTML = '';
+}
+
+/** 右侧下方「节点内容预览」：始终显示当前选中节点的真实内容（图片 / 富文本 / 附件 / 备注 / 标签） */
+function refreshPreview() {
+  if (!els.preview) return;
+  const key = state.selectedKey;
+  if (!key || !state.byKey.has(key)) { hidePreview(); return; }
+  renderPreview(key);
+}
+
+async function renderPreview(key) {
+  if (!els.preview) return;
+  const token = ++state.previewToken;
+  const node = state.byKey.get(key);
+  if (!node || key !== state.selectedKey) { hidePreview(); return; }
+  // 只有双链节点（含外部节点）有真实的神经元内容可预览
+  if (node.kind !== 'lnode' || !node.nodeId || !node.mapId) { hidePreview(); return; }
+  els.preview.classList.remove('hidden');
+  els.preview.innerHTML = '';
+  const head = make('div', 'gp-head');
+  head.appendChild(make('span', '', '节点内容预览'));
+  head.appendChild(make('em', '', `${node.external ? '↗ ' : ''}${node.mapTitle || state.data?.map?.title || ''}`));
+  els.preview.appendChild(head);
+  const card = make('div', 'gp-card');
+  els.preview.appendChild(card);
+  card.appendChild(make('div', 'gp-empty', '读取节点内容…'));
+  try {
+    const rec = await fetchFullMap(node.mapId);
+    if (token !== state.previewToken || key !== state.selectedKey) return;
+    const full = findNodeDeep(rec?.data?.nodeData, node.nodeId);
+    card.innerHTML = '';
+    if (!full) {
+      card.appendChild(make('div', 'gp-empty', '节点内容已变化，请点顶栏「刷新」后重试'));
+      return;
+    }
+    card.appendChild(buildNodeCard(full, { interactive: true }));
+    const note = String(full.note || '').trim();
+    if (note) {
+      const box = make('div', 'gp-extra');
+      box.appendChild(make('div', 'gp-sub', '备注'));
+      box.appendChild(make('div', 'gp-note', note));
+      card.appendChild(box);
+    }
+    const tags = Array.isArray(full.tags) ? full.tags.map((t) => (typeof t === 'string' ? t : t?.text || '')).filter(Boolean) : [];
+    if (tags.length) {
+      const row = make('div', 'gp-tags');
+      for (const t of tags) row.appendChild(make('span', 'gp-tag', '#' + t));
+      card.appendChild(row);
+    }
+    if (!note && !tags.length && !full.image?.url && !(Array.isArray(full.media) && full.media.length) && !String(full.topic || '').trim()) {
+      card.appendChild(make('div', 'gp-empty', '这个节点是空的；可以在主视图里继续编辑它。'));
+    }
+    const open = make('button', 'gp-open', '在新窗口打开完整内容 ↗');
+    open.type = 'button';
+    open.addEventListener('click', () => openRefForMap(node.mapId, node.nodeId));
+    els.preview.appendChild(open);
+  } catch (err) {
+    if (token !== state.previewToken) return;
+    card.innerHTML = '';
+    card.appendChild(make('div', 'gp-empty', '预览加载失败：' + (err?.message || err)));
+  }
+}
+
+// ---------------- 鼠标跟随预览卡：悬停双链节点时显示较大的节点内容卡（图片 / 富文本 / 附件 / 备注） ----------------
+function hideHoverCard() {
+  if (!els.hover) return;
+  state.hoverToken++;
+  els.hover.classList.add('hidden');
+  els.hover.innerHTML = '';
+}
+
+function positionHoverCard(sx, sy) {
+  const el = els.hover;
+  if (!el || el.classList.contains('hidden')) return;
+  const w = el.offsetWidth || 360;
+  const h = el.offsetHeight || 200;
+  const gap = 16;
+  const maxX = Math.max(6, state.cssW - w - 8);
+  const maxY = Math.max(6, state.cssH - h - 8);
+  let x = sx + gap;
+  let y = sy + gap + 4;
+  if (x > maxX) {
+    const left = sx - w - gap;
+    x = left >= 6 ? left : maxX;
+  }
+  if (y > maxY) {
+    const up = sy - h - gap;
+    y = up >= 6 ? up : maxY;
+  }
+  el.style.left = Math.round(clamp(x, 6, Math.max(6, state.cssW - w - 6))) + 'px';
+  el.style.top = Math.round(clamp(y, 6, Math.max(6, state.cssH - h - 6))) + 'px';
+}
+
+async function showHoverCard(nodeId) {
+  if (!els.hover) return;
+  if (state.linkFrom) { hideHoverCard(); return; }
+  const node = state.byKey.get(nodeId);
+  if (!node || node.kind !== 'lnode' || !node.nodeId || !node.mapId) { hideHoverCard(); return; }
+  const token = ++state.hoverToken;
+  els.hover.classList.remove('hidden');
+  els.hover.innerHTML = '';
+  const head = make('div', 'gh-head');
+  head.appendChild(make('span', 'gh-map', `${node.external ? '↗ ' : ''}${node.external ? (node.mapTitle || '其他文件') : (state.data?.map?.title || '本文件')}`));
+  head.appendChild(make('em', 'gh-hint', '节点预览 · 单击看详情 · 双击主视图定位'));
+  els.hover.appendChild(head);
+  const body = make('div', 'gh-body');
+  els.hover.appendChild(body);
+  const quick = make('div', 'np-node');
+  quick.appendChild(make('div', 'np-text', node.mark ? `🏷 ${node.mark}` : (node.topic || '（空主题）')));
+  body.appendChild(quick);
+  els.hover.appendChild(make('div', 'gh-links', `双链：出 ${node.out} · 入 ${node.in}${node.path ? ' · ' + node.path : ''}`));
+  positionHoverCard(state.hoverSx, state.hoverSy);
+  try {
+    const rec = await fetchFullMap(node.mapId);
+    if (token !== state.hoverToken || state.hoverKey !== nodeId) return;
+    const full = findNodeDeep(rec?.data?.nodeData, node.nodeId);
+    if (!full) return;
+    body.innerHTML = '';
+    body.appendChild(buildNodeCard(full));
+    const note = String(full.note || '').trim();
+    if (note) body.appendChild(make('div', 'gh-note', note));
+    const tags = Array.isArray(full.tags) ? full.tags.map((t) => (typeof t === 'string' ? t : t?.text || '')).filter(Boolean) : [];
+    if (tags.length) {
+      const row = make('div', 'gh-tags');
+      for (const t of tags) row.appendChild(make('span', 'np-tag', '#' + t));
+      body.appendChild(row);
+    }
+    positionHoverCard(state.hoverSx, state.hoverSy);
+  } catch { /* 保留占位摘要 */ }
+}
+
+let shiftHeld = false;
+function setShiftHeld(on) {
+  if (shiftHeld === on) return;
+  shiftHeld = on;
+  document.body.classList.toggle('shift-held', on);
+}
+
+// ---------------- 建链模式：从网络图直接在两个双链节点之间建立双向双链 ----------------
+function renderLinkBar() {
+  const bar = els.linkBar;
+  if (!bar) return;
+  const from = state.linkFrom ? state.byKey.get(state.linkFrom) : null;
+  if (!from) { bar.classList.add('hidden'); bar.innerHTML = ''; return; }
+  bar.classList.remove('hidden');
+  bar.textContent = '';
+  bar.appendChild(make('b', '', '🔗 建立双向双链'));
+  bar.appendChild(make('span', '', `源：${from.mark ? '🏷 ' + from.mark : from.topic}${from.external ? '（' + (from.mapTitle || '外部文件') + '）' : ''} · 请点击另一个双链节点作为目标（Esc 取消）`));
+  const cancel = make('button', 'btn mode-exit', '取消 (Esc)');
+  cancel.type = 'button';
+  cancel.addEventListener('click', (e) => { e.stopPropagation(); cancelLinkMode(true); });
+  bar.appendChild(cancel);
+}
+
+function cancelLinkMode(showToast = false) {
+  if (!state.linkFrom) return;
+  state.linkFrom = null;
+  renderLinkBar();
+  draw();
+  if (showToast) toast('已取消建立链接');
+}
+
+function startLinkMode(key) {
+  const node = state.byKey.get(key);
+  if (!node) return;
+  if (state.linkFrom === key) { cancelLinkMode(true); return; }
+  if (node.kind !== 'lnode') {
+    toast('建链在两个双链节点之间进行：请先在「双链图谱」里选一个节点');
+    return;
+  }
+  if (state.focusMode) exitFocus(false);
+  state.linkFrom = key;
+  hideTip();
+  setSelected(key);
+  renderLinkBar();
+  draw();
+  toast('已进入建链模式：点击另一个双链节点，直接建立双向双链（两边都能互相跳转；Esc 取消）');
+}
+
+async function createLinkBetween(fromKey, toKey) {
+  if (state.linkBusy) return;
+  const from = state.byKey.get(fromKey);
+  const to = state.byKey.get(toKey);
+  if (!from || !to || fromKey === toKey) { cancelLinkMode(); return; }
+  state.linkBusy = true;
+  try {
+    const res = await fetch('/api/links', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        from: { mapId: from.mapId, nodeId: from.nodeId },
+        to: { mapId: to.mapId, nodeId: to.nodeId },
+      }),
+    });
+    let data = null;
+    try { data = await res.json(); } catch { /* ignore */ }
+    if (!res.ok) throw new Error(data?.error || `HTTP ${res.status}`);
+    const existed = data?.created === false;
+    state.linkFrom = null;
+    renderLinkBar();
+    const pair = `${truncate(from.mark || from.topic, 12)} → ${truncate(to.mark || to.topic, 12)}`;
+    toast(existed ? `这两个节点之间已经有双向双链了：${pair}` : `已建立双向双链（两边都能互相跳转）：${pair}`, 3200);
+    await loadGraph({ preserve: true, silent: true });
+  } catch (err) {
+    toast('建立链接失败：' + (err?.message || err));
+  } finally {
+    state.linkBusy = false;
+    renderLinkBar();
+  }
+}
+
+// ---------------- 聚焦 N 层：从选中节点沿双链 BFS N 层，只显示这条链条网络 ----------------
+function readFocusDepth() {
+  const rawText = String(els.depth?.value ?? '').trim();
+  const raw = Number(rawText);
+  const n = rawText !== '' && Number.isFinite(raw) ? Math.round(raw) : 2;
+  return clamp(n, 1, 6);
+}
+
+function focusNeighbors(key) {
+  const out = new Set();
+  for (const e of state.edges) {
+    if (!e.link && state.scope === 'outline') continue;
+    if (e.source === key) out.add(e.target);
+    else if (e.target === key) out.add(e.source);
+  }
+  return [...out];
+}
+
+function computeFocusSet() {
+  if (!state.focusMode || !state.focusRoot || !state.byKey.has(state.focusRoot)) return null;
+  const depth = readFocusDepth();
+  const set = new Set([state.focusRoot]);
+  let frontier = new Set([state.focusRoot]);
+  for (let d = 0; d < depth; d++) {
+    const next = new Set();
+    for (const k of frontier) {
+      for (const x of focusNeighbors(k)) {
+        if (!x || set.has(x) || !state.byKey.has(x)) continue;
+        set.add(x);
+        next.add(x);
+      }
+    }
+    if (!next.size) break;
+    frontier = next;
+  }
+  return set;
+}
+
+function updateFocusButtons() {
+  const on = Boolean(state.focusMode);
+  if (!els.focusBtn) return;
+  els.focusBtn.classList.toggle('active', on);
+  els.focusBtn.textContent = on ? '🎯 退出聚焦' : '🎯 聚焦';
+}
+
+function renderModeBar() {
+  const bar = els.modeBar;
+  if (!bar) return;
+  const root = state.focusMode && state.focusRoot ? state.byKey.get(state.focusRoot) : null;
+  if (!root) {
+    bar.classList.add('hidden');
+    bar.innerHTML = '';
+    return;
+  }
+  bar.textContent = '';
+  bar.classList.remove('hidden');
+  bar.appendChild(make('b', '', `🎯 聚焦 ${readFocusDepth()} 层`));
+  bar.appendChild(make('span', '', `根：${truncate(root.mark || root.topic, 20)} · 显示 ${state.focusSet?.size || 0} 个节点 · ${state.rerootOnClick ? '点其它节点会换根' : '点其它节点只看详情'}`));
+  const reroot = make('label', 'g-check mode-reroot');
+  reroot.title = '默认关闭：点其它节点只查看详情、焦点不跳；勾选后点其它节点会以它为新根重新展开链条（右键菜单「聚焦此节点」始终可以显式换根）';
+  const cb = document.createElement('input');
+  cb.type = 'checkbox';
+  cb.id = 'gReroot';
+  cb.checked = Boolean(state.rerootOnClick);
+  cb.addEventListener('change', () => {
+    state.rerootOnClick = cb.checked;
+    try { localStorage.setItem('mindlink.graphReroot', cb.checked ? '1' : '0'); } catch { /* ignore */ }
+    renderModeBar();
+    toast(cb.checked ? '已开启：聚焦时点其它节点会以它为新根' : '已关闭：聚焦时点其它节点只看详情，不换根');
+  });
+  reroot.appendChild(cb);
+  reroot.appendChild(document.createTextNode('允许点选换根'));
+  bar.appendChild(reroot);
+  const exit = make('button', 'btn mode-exit', '退出 (Esc)');
+  exit.type = 'button';
+  exit.addEventListener('click', (e) => { e.stopPropagation(); exitFocus(true); });
+  bar.appendChild(exit);
+}
+
+function applyFocusFilter({ fit = false } = {}) {
+  if (!state.focusMode || !state.focusRoot || !state.byKey.has(state.focusRoot)) {
+    state.focusMode = null;
+    state.focusRoot = null;
+  }
+  state.focusSet = state.focusMode ? computeFocusSet() : null;
+  updateFocusButtons();
+  renderModeBar();
+  renderStats();
+  draw();
+  if (fit) {
+    if (state.focusSet && state.focusSet.size) focusNodes([...state.focusSet], { pad: 100, maxK: 1.05, minK: 0.32 });
+    else fitView();
+  }
+}
+
+function enterFocus(rootKey = null) {
+  const key = rootKey || state.selectedKey;
+  const node = key ? state.byKey.get(key) : null;
+  if (!node) {
+    toast('先在画布上选中一个节点 / 文件，再点「🎯 聚焦」');
+    return;
+  }
+  if (state.selectedKey !== key) setSelected(key);
+  state.focusMode = 'hops';
+  state.focusRoot = key;
+  applyFocusFilter({ fit: true });
+  const count = state.focusSet?.size || 0;
+  const rel = state.scope === 'outline' ? '双链' : (state.scope === 'file' ? '跨文件双链' : '跨领域双链');
+  toast(`🎯 已聚焦：${truncate(node.mark || node.topic, 14)} 沿${rel} ${readFocusDepth()} 层 · 显示 ${count} 个节点（Esc 退出；点其它节点只看详情，勾选「允许点选换根」才会换根）`, 4200);
+}
+
+function exitFocus(showToast = false) {
+  if (!state.focusMode) return;
+  state.focusMode = null;
+  state.focusRoot = null;
+  state.focusSet = null;
+  updateFocusButtons();
+  renderModeBar();
+  renderStats();
+  draw();
+  fitView();
+  if (showToast) toast('已退出聚焦，显示全部');
+}
+
+/** 切换视图 / 重新加载前清掉聚焦状态（不弹提示、不动镜头） */
+function resetFocus() {
+  if (!state.focusMode && !state.focusSet) return;
+  state.focusMode = null;
+  state.focusRoot = null;
+  state.focusSet = null;
+  updateFocusButtons();
+  renderModeBar();
+}
+
 // ---------------- 与主窗口衔接：打开文件 / 在主视图定位节点 ----------------
 function getHost() {
   try {
@@ -258,6 +1083,30 @@ function requestOpenExistingMain(node) {
   });
 }
 
+// 跨窗口：让已经打开的主视图窗口打开某个文件（即使网络图没有 window.opener 也能找到）
+function requestOpenExistingMainMap(mapId) {
+  return new Promise((resolve) => {
+    if (!graphChannel || !mapId) { resolve(false); return; }
+    const reqId = 'gm_' + Date.now() + '_' + Math.random().toString(36).slice(2, 8);
+    const acks = [];
+    const onMsg = (ev) => {
+      const m = ev.data;
+      if (m && m.type === 'open-map-ack' && m.reqId === reqId) acks.push(m);
+    };
+    graphChannel.addEventListener('message', onMsg);
+    try { graphChannel.postMessage({ type: 'open-map-request', reqId, mapId }); } catch { /* ignore */ }
+    setTimeout(() => {
+      graphChannel.removeEventListener('message', onMsg);
+      if (!acks.length) { resolve(false); return; }
+      acks.sort((a, b) => (Number(b.lastFocusAt) || 0) - (Number(a.lastFocusAt) || 0));
+      try {
+        graphChannel.postMessage({ type: 'open-map-command', target: acks[0].clientId, reqId, mapId });
+      } catch { /* ignore */ }
+      resolve(true);
+    }, 170);
+  });
+}
+
 // 在主视图打开某个文件（已有主视图窗口就让它切换，没有才新开）
 async function openMapInMain(node) {
   if (!node?.mapId) return false;
@@ -274,6 +1123,9 @@ async function openMapInMain(node) {
       return false;
     }
   }
+  // 独立打开的网络图没有 opener 时，也用 BroadcastChannel 找到已打开的主视图窗口联动
+  const found = await requestOpenExistingMainMap(node.mapId);
+  if (found) { toast(`主视图已打开「${truncate(node.topic || node.title, 18)}」`); return true; }
   const win = openMainForNode(node);
   if (win) toast('已在新窗口打开这个文件');
   return Boolean(win);
@@ -308,11 +1160,8 @@ function indexData(data) {
   state.domainsByKey = new Map();
   state.domainGroups = new Map();
   state.relIndex = new Map();
-  state.outlineIndex = new Map();
-  state.outlineList = [];
-  state.outlineRawById = new Map();
-  state.outlineLinks = [];
-  state.outlineLinkAdj = new Map();
+  state.linkNodes = [];
+  state.linkByKey = new Map();
   if (!data) return;
   if (data.scope === 'file' || data.scope === 'outline') {
     // 面包屑始终显示完整路径：全部星系 › 领域 › 文件夹 › 文件（直接打开 / 刷新后也一样）
@@ -369,32 +1218,8 @@ function indexData(data) {
       state.domainGroups.set(dk, arr);
     }
   } else if (data.scope === 'outline') {
-    let order = 0;
-    const walk = (raw, parentId, depth) => {
-      order++;
-      const hasChildren = Array.isArray(raw.children) && raw.children.length > 0;
-      const entry = {
-        raw, parentId, depth, order, hasChildren,
-        oKind: depth === 0 ? 'root' : hasChildren ? 'branch' : 'leaf',
-        label: raw.mark || raw.topic || '（空主题）',
-      };
-      state.outlineIndex.set(raw.id, entry);
-      state.outlineRawById.set(raw.id, raw);
-      state.outlineList.push(entry);
-      for (const c of raw.children || []) walk(c, raw.id, depth + 1);
-    };
-    if (data.outline) walk(data.outline, null, 0);
-    // 文件内部知识链接：只保留两端都在树里的
-    const adj = new Map();
-    for (const l of data.links || []) {
-      if (!l || !state.outlineIndex.has(l.source) || !state.outlineIndex.has(l.target) || l.source === l.target) continue;
-      state.outlineLinks.push(l);
-      if (!adj.has(l.source)) adj.set(l.source, new Set());
-      if (!adj.has(l.target)) adj.set(l.target, new Set());
-      adj.get(l.source).add(l.target);
-      adj.get(l.target).add(l.source);
-    }
-    state.outlineLinkAdj = adj;
+    state.linkNodes = data.nodes || [];
+    state.linkByKey = new Map(state.linkNodes.map((n) => [n.key, n]));
     apiIndexDomains(data);
   }
 }
@@ -411,7 +1236,7 @@ function crumbCtxFromMeta(m) {
   };
 }
 
-// 章节结构接口本身不带领域列表；用已知领域表给文件着色的兜底（无则用 0 号星云色）
+// 双链图谱接口本身不带领域列表；用已知领域表给文件着色的兜底（无则用 0 号星云色）
 function apiIndexDomains(data) {
   if (!data?.map) return;
   if (data.map.domainIndex == null) data.map.domainIndex = 0;
@@ -453,17 +1278,13 @@ function mapNodeFrom(m, { isCenter = false, strength = 0, r = 10 } = {}) {
   };
 }
 
-function outlineBranchColor(raw) {
-  // 文件内部神经网络配色：同一顶级分支下的节点使用同一色系（更容易看出是哪一支），不同顶级分支颜色不同
-  let cur = raw?.id || '';
-  let entry = state.outlineIndex.get(cur);
-  let guard = 0;
-  while (entry && entry.depth > 1 && guard++ < 80) {
-    cur = entry.parentId;
-    entry = state.outlineIndex.get(cur);
-  }
-  if (entry && Number.isFinite(entry.order)) return colorOfIndex(entry.order * 4 + 3);
-  return colorOfIndex(0);
+/** 双链图谱配色：本文件节点按「所属一级分支」着色（同一分支同色系，只用于分组识别，不代表层级边） */
+function linkSectionColor(section) {
+  return colorOfIndex(Math.floor(hash01('sec:' + (section || '∅')) * DOMAIN_COLORS.length) % DOMAIN_COLORS.length);
+}
+/** 外部节点按所属文件着色（看得出它来自哪个文件） */
+function linkExternalColor(mapId) {
+  return colorOfIndex(Math.floor(hash01('map:' + mapId) * DOMAIN_COLORS.length) % DOMAIN_COLORS.length);
 }
 
 /** 文件关联网络里按文件夹归组的「关联文件夹」信息（用于进入组内看文件） */
@@ -489,8 +1310,6 @@ function buildView() {
   const membership = [];
   state.containerOf = new Map();
   state.orbits = [];
-  state.outlineCoreId = null;
-  state._outlineTree = null;
   state._fileFocusEdges = null;
   if (!data) { state.nodes = []; state.byKey = byKey; state.edges = []; state.membership = []; return; }
   const addNode = (n) => { nodes.push(n); byKey.set(n.id, n); return n; };
@@ -563,72 +1382,23 @@ function buildView() {
       }
     }
   } else if (data.scope === 'outline') {
-    // 当前文件内部 · 神经网络：从根节点出发，一圈一级知识点，展开节点后子节点向外一层层发散；支持折叠
-    const map = data.map;
-    state.outlineExpanded.add(data.outline.id);
-    let visOrder = 0;
-    const makeNode = (raw, { depth, parentId, isRoot = false, kidsCount, expanded = false, hiddenKids = 0 }) => {
-      const hasChildren = kidsCount > 0;
-      const marked = Boolean(raw.mark) && !isRoot;
-      const color = isRoot ? colorOfIndex(map.domainIndex ?? 0) : (marked ? MARK_COLOR : outlineBranchColor(raw));
-      const entry = state.outlineIndex.get(raw.id);
-      return {
-        id: 'o:' + raw.id, kind: 'onode',
-        oKind: isRoot ? 'root' : hasChildren ? 'branch' : 'leaf',
-        isCore: isRoot,
-        outlineId: raw.id, mapId: map.id,
-        topic: isRoot ? (map.title || raw.topic || '（空主题）') : (raw.topic || '（空主题）'),
-        mark: Boolean(raw.mark) ? raw.mark : '',
-        label: raw.mark || raw.topic || '（空主题）',
-        count: raw.count || 1,
-        kidsCount, shownKids: kidsCount, hiddenKids,
-        hasChildren, expanded, depth,
-        order: entry ? entry.order : visOrder++,
-        parentId,
-        marked,
-        color,
-        r: isRoot
-          ? 20
-          : hasChildren
-            ? clamp(6.2 + Math.log2((raw.count || 1) + 1) * 1.65, 7.6, 16)
-            : (marked ? 7.2 : 4.8),
-      };
-    };
-    const visit = (raw, depth, parentId, isRoot) => {
-      const kids = Array.isArray(raw.children) ? raw.children : [];
-      const open = isRoot || (state.outlineExpanded.has(raw.id) && kids.length > 0);
-      const limit = Math.max(INSIDE_KIDS_FIRST, state.outlineLimits.get(raw.id) || 0);
-      const shown = open ? kids.slice(0, limit) : [];
-      const hidden = kids.length - shown.length;
-      const node = addNode(makeNode(raw, { depth, parentId, isRoot, kidsCount: kids.length, expanded: open, hiddenKids: hidden }));
-      node.shownKids = open ? shown.length : 0;
-      const childTrees = [];
-      if (open) {
-        for (const c of shown) {
-          const t = visit(c, depth + 1, node.id, false);
-          membership.push({ source: node.id, target: t.node.id, tree: true });
-          childTrees.push(t);
-        }
-        if (hidden > 0) {
-          const rest = kids.length - shown.length;
-          const more = addNode({
-            id: 'o-more:' + raw.id, kind: 'more', moreKind: 'outlineKids',
-            outlineParentId: raw.id, mapId: map.id,
-            topic: `还有 ${rest} 个子节点…`, label: `还有 ${rest} 个子节点…`,
-            depth: depth + 1, order: 90000 + visOrder++, parentId: node.id,
-            color: '#9fb2d8', r: 9, count: rest, hasChildren: false, expanded: false,
-            mark: '', marked: false, kidsCount: 0, hiddenKids: rest, oKind: 'more',
-          });
-          membership.push({ source: node.id, target: more.id, tree: true });
-          childTrees.push({ node: more, children: [], weight: 1, pseudo: true });
-        }
-      }
-      const weight = childTrees.length ? childTrees.reduce((s, c) => s + c.weight, 0) : 1;
-      return { node, children: childTrees, weight, pseudo: false };
-    };
-    const tree = visit(data.outline, 0, null, true);
-    state._outlineTree = tree;
-    state.outlineCoreId = tree.node.id;
+    // 当前文件 · 双链图谱：只画参与跳转双链的节点（本文件 + 被链接的其他文件节点）；父子层级不参与连边
+    for (const ln of data.nodes || []) {
+      const ext = Boolean(ln.external);
+      const deg = ln.degree || 0;
+      addNode({
+        id: 'ln:' + ln.key, kind: 'lnode',
+        lkey: ln.key, nodeId: ln.nodeId, mapId: ln.mapId, mapTitle: ln.mapTitle || '',
+        external: ext, topic: ln.topic || '（空主题）', mark: ln.mark || '',
+        section: ln.section || '', path: ln.path || '',
+        out: ln.out || 0, in: ln.in || 0, degree: deg,
+        color: ext ? linkExternalColor(ln.mapId) : linkSectionColor(ln.section),
+        r: clamp(5.2 + Math.sqrt(deg + 1) * 2.1, 6, 15),
+        groupKey: ext ? ('x:' + ln.mapId) : ('m:' + (ln.section || '∅')),
+        groupKind: ext ? 'external' : 'local',
+        groupLabel: ext ? (ln.mapTitle || '其他文件') : (ln.section || '本文件 · 顶层 / 根'),
+      });
+    }
   } else {
     const doms = data.domains || [];
     const activeDomain = [...state.expandedDomains][0] || null;
@@ -729,12 +1499,15 @@ function buildView() {
   // 聚合连线：按范围生成可见边
   const edges = [];
   if (data.scope === 'outline') {
-    // 文件内部知识链接：只画两端当前都可见的神经元
+    // 文件双链图谱：只画双链（跨文件 / 文件内 / 行内），单向带箭头、双向带双箭头
     for (const l of data.links || []) {
-      const s = 'o:' + l.source;
-      const t = 'o:' + l.target;
+      const s = 'ln:' + l.source;
+      const t = 'ln:' + l.target;
       if (!byKey.has(s) || !byKey.has(t)) continue;
-      edges.push({ source: s, target: t, weight: 1, neuron: true, bidirectional: Boolean(l.bidirectional) });
+      edges.push({
+        source: s, target: t, weight: l.count || 1, link: true,
+        bidirectional: Boolean(l.bidirectional), inline: Boolean(l.inline), cross: Boolean(l.cross),
+      });
     }
   } else if (state._fileFocusEdges) {
     edges.push(...state._fileFocusEdges);
@@ -805,45 +1578,78 @@ function ringPack(items, { startR = 230, minArc = 96, gap = 84, cx = 0, cy = 0, 
   }
 }
 
-/** 文件内部径向树：根在中心，展开的子节点按可见子树大小为扇区向外一层层发散 */
-function layoutOutlineRadial(tree) {
-  if (!tree) return;
-  const radOf = (depth) => (depth <= 0 ? 0 : RADIAL_BASE + (depth - 1) * RADIAL_STEP);
-  const root = tree.node;
-  root.x = 0; root.y = 0; root.angle = -Math.PI / 2; root.ringR = 0;
-  const assign = (t, a0, a1) => {
-    if (!t.children.length) return;
-    const total = t.children.reduce((s, c) => s + c.weight, 0) || 1;
-    let cur = a0;
-    for (const c of t.children) {
-      const span = ((a1 - a0) * c.weight) / total;
-      const mid = cur + span / 2;
-      const rad = radOf(c.node.depth) * (c.pseudo ? 0.94 : 1);
-      c.node.x = Math.cos(mid) * rad;
-      c.node.y = Math.sin(mid) * rad;
-      c.node.angle = mid;
-      c.node.ringR = rad;
-      assign(c, cur, cur + span);
-      cur += span;
-    }
-  };
-  const kids = tree.children;
-  if (!kids.length) return;
-  const total = kids.reduce((s, c) => s + c.weight, 0) || 1;
-  const firstSpan = (TAU * kids[0].weight) / total;
-  // 让第一个子节点中心正好朝上，整圈按扇区权重绕满 360°
-  let cur = -Math.PI / 2 - firstSpan / 2;
-  for (const c of kids) {
-    const span = (TAU * c.weight) / total;
-    const mid = cur + span / 2;
-    const rad = radOf(c.node.depth);
-    c.node.x = Math.cos(mid) * rad;
-    c.node.y = Math.sin(mid) * rad;
-    c.node.angle = mid;
-    c.node.ringR = rad;
-    assign(c, cur, cur + span);
-    cur += span;
+/** 文件双链图谱布局：按「所属分支 / 外部文件」分簇（簇只用于摆位分组，不画任何父子 / 包含连线） */
+function layoutLinkGraph(nodes) {
+  const groupMap = new Map();
+  for (const n of nodes) {
+    let g = groupMap.get(n.groupKey);
+    if (!g) { g = { key: n.groupKey, kind: n.groupKind, label: n.groupLabel, items: [] }; groupMap.set(n.groupKey, g); }
+    g.items.push(n);
   }
+  const locals = [...groupMap.values()].filter((g) => g.kind === 'local')
+    .sort((a, b) => (b.items.length - a.items.length) || a.label.localeCompare(b.label, 'zh'));
+  const exts = [...groupMap.values()].filter((g) => g.kind === 'external')
+    .sort((a, b) => (b.items.length - a.items.length) || a.label.localeCompare(b.label, 'zh'));
+
+  const firstRing = (count) => Math.max(38, 34 + Math.sqrt(count) * 17);
+  const clusterRadius = (count) => {
+    if (count <= 1) return 42;
+    let rest = count - 1;
+    let r = firstRing(count);
+    let far = r;
+    while (rest > 0) {
+      const cap = Math.max(1, Math.floor((TAU * r) / 58));
+      rest -= cap;
+      far = r;
+      r += 44;
+    }
+    return Math.max(66, far + 34);
+  };
+  const packCluster = (g, cx, cy) => {
+    const items = [...g.items].sort((a, b) => (b.degree - a.degree) || a.topic.localeCompare(b.topic, 'zh') || a.id.localeCompare(b.id));
+    g.items = items;
+    if (items.length === 1) {
+      items[0].x = cx; items[0].y = cy;
+      return;
+    }
+    items[0].x = cx; items[0].y = cy;
+    ringPack(items.slice(1), { startR: firstRing(items.length), minArc: 58, gap: 44, cx, cy });
+  };
+  /** 把簇摆到一圈或多圈上（簇之间的位置只是排版，不是关系）；startR<=0 且只有 1 簇时放中心 */
+  const placeClusters = (list, startR) => {
+    if (!list.length) return 0;
+    if (list.length === 1 && startR <= 0) {
+      packCluster(list[0], 0, 0);
+      return clusterRadius(list[0].items.length);
+    }
+    const radii = list.map((g) => clusterRadius(g.items.length));
+    const maxR = Math.max(...radii);
+    let idx = 0;
+    let ringR = Math.max(startR, maxR + 100);
+    let far = 0;
+    while (idx < list.length) {
+      let ang = -Math.PI / 2;
+      let placed = 0;
+      while (idx < list.length) {
+        const g = list[idx];
+        const gr = radii[idx];
+        const need = (gr * 2 + 56) / ringR;
+        if (placed > 0 && ang + need > -Math.PI / 2 + TAU) break;
+        const mid = ang + need / 2;
+        packCluster(g, Math.cos(mid) * ringR, Math.sin(mid) * ringR);
+        ang += need;
+        placed++;
+        idx++;
+        far = Math.max(far, ringR + gr + 26);
+      }
+      ringR = Math.max(far + 170, maxR + 110);
+    }
+    return far;
+  };
+
+  let localFar = 0;
+  if (locals.length) localFar = placeClusters(locals, 0);
+  if (exts.length) placeClusters(exts, Math.max(300, localFar + 150));
 }
 
 function layoutView() {
@@ -852,7 +1658,7 @@ function layoutView() {
   if (!data || !nodes.length) return;
   for (const n of nodes) n.ringR = 0;
   if (data.scope === 'outline') {
-    layoutOutlineRadial(state._outlineTree);
+    layoutLinkGraph(nodes);
   } else if (data.scope === 'file') {
     if (state.fileFocusGroup) {
       // 关联文件夹星系内部：文件夹核居中，组内关联文件恒星围成一圈
@@ -1368,7 +2174,7 @@ function draw(now = performance.now()) {
     ctx.restore();
   }
 
-  // ---- 树状边（文件内部神经网络的父子连接；包含关系虚线保留兼容）----
+  // ---- 归属星轨 / 容器边（领域、文件夹的钻取导航，不是双链；双链图的边全部走下面 e.link 分支）----
   for (const m of state.membership) {
     if (m.orbit) continue;
     const s = byKey.get(m.source);
@@ -1409,7 +2215,9 @@ function draw(now = performance.now()) {
 
   // ---- 跨文件知识链接：发光的弧形连线，颜色取两端星系 ----
   const showAllWeights = state.edges.length <= 30 && state.nodes.length <= 26;
+  const focusSet = state.focusSet;
   for (const e of state.edges) {
+    if (focusSet && (!focusSet.has(e.source) || !focusSet.has(e.target))) continue;
     const s = byKey.get(e.source);
     const t = byKey.get(e.target);
     if (!s || !t) continue;
@@ -1417,10 +2225,57 @@ function draw(now = performance.now()) {
     const b = worldToScreen(t.x, t.y);
     const incident = Boolean(active && (e.source === active.id || e.target === active.id));
     let alpha = 1;
-    if (active && !incident) alpha = 0.14;
+    if (active && !incident) alpha = e.link ? 0.1 : 0.14;
     if (matches) {
       const onMatch = matches.has(e.source) || matches.has(e.target) || matchContainers?.has(e.source) || matchContainers?.has(e.target);
       if (!onMatch && !incident) alpha = Math.min(alpha, 0.1);
+    }
+    if (e.link) {
+      // 双链（文件双链图谱唯一的边）：发光弧线；单向 = 箭头，双向 = 两端箭头，行内链接 = 虚线
+      const baseW = clamp(1.05 + Math.log2((e.weight || 1) + 1) * 0.55, 1.2, 3.4);
+      const bend = clamp(Math.hypot(b.x - a.x, b.y - a.y) * 0.16, 14, 64) * (hash01(e.source + e.target) > 0.5 ? 1 : -1);
+      const cv = edgeCurve(a, b, bend);
+      const grad = ctx.createLinearGradient(a.x, a.y, b.x, b.y);
+      grad.addColorStop(0, hexAlpha(s.color, incident ? 0.98 : 0.72));
+      grad.addColorStop(1, hexAlpha(t.color, incident ? 0.98 : 0.72));
+      ctx.save();
+      ctx.lineCap = 'round';
+      ctx.strokeStyle = grad;
+      if (e.inline) ctx.setLineDash([4, 4]);
+      // 外发光
+      ctx.globalAlpha = alpha * lineAppear * (incident ? 0.24 : 0.12);
+      ctx.lineWidth = incident ? baseW + 6 : baseW + 3.5;
+      ctx.beginPath();
+      ctx.moveTo(a.x, a.y);
+      ctx.quadraticCurveTo(cv.mx, cv.my, b.x, b.y);
+      ctx.stroke();
+      // 主弧线
+      ctx.globalAlpha = alpha * lineAppear;
+      ctx.lineWidth = incident ? baseW + 0.9 : baseW;
+      ctx.beginPath();
+      ctx.moveTo(a.x, a.y);
+      ctx.quadraticCurveTo(cv.mx, cv.my, b.x, b.y);
+      ctx.stroke();
+      if (k >= 0.5) {
+        const arrow = (tip, ctl, color) => {
+          const ang = Math.atan2(tip.y - ctl.y, tip.x - ctl.x);
+          const size = clamp((incident ? 7.4 : 5.8) * Math.sqrt(k), 4.5, 9);
+          const px = tip.x - Math.cos(ang) * 2.5;
+          const py = tip.y - Math.sin(ang) * 2.5;
+          ctx.beginPath();
+          ctx.moveTo(px, py);
+          ctx.lineTo(px - Math.cos(ang - 0.42) * size, py - Math.sin(ang - 0.42) * size);
+          ctx.lineTo(px - Math.cos(ang + 0.42) * size, py - Math.sin(ang + 0.42) * size);
+          ctx.closePath();
+          ctx.fillStyle = hexAlpha(color, incident ? 0.98 : 0.82);
+          ctx.fill();
+        };
+        ctx.setLineDash([]);
+        arrow(b, { x: cv.mx, y: cv.my }, t.color);
+        if (e.bidirectional) arrow(a, { x: cv.mx, y: cv.my }, s.color);
+      }
+      ctx.restore();
+      continue;
     }
     const baseW = e.neuron ? 1.25 : clamp(1 + Math.log2(e.weight + 1) * 0.62, 1.1, 5.2);
     const bend = clamp(Math.hypot(b.x - a.x, b.y - a.y) * (e.neuron ? 0.22 : 0.1), e.neuron ? 18 : 10, e.neuron ? 74 : 46) * (hash01(e.source + e.target) > 0.5 ? 1 : -1);
@@ -1469,19 +2324,18 @@ function draw(now = performance.now()) {
   }
 
   // ---- 天体（星系 / 恒星）----
-  const rank = (n) => (n.kind === 'domain' ? 0 : n.kind === 'group' ? 1 : n.kind === 'onode' && (n.oKind === 'root' || n.oKind === 'branch' || n.marked) ? 1 : n.kind === 'more' ? 2 : 3)
+  const rank = (n) => (n.kind === 'domain' ? 0 : n.kind === 'group' ? 1 : n.kind === 'more' ? 2 : 3)
     + (n.id === state.selectedKey || n.id === state.hoverKey ? 20 : 0);
   const order = [...nodes].sort((a, b) => rank(a) - rank(b));
   const mapStars = nodes.filter((n) => n.kind === 'map' && !n.isCenter).length;
   const multiMap = mapStars > 12;
   const manyMaps = mapStars > 24; // 几十个文件恒星时不逐个铺标签：放大 / 悬停 / 选中才显示文件名
   const multiGroup = nodes.filter((n) => n.kind === 'group').length > 14;
-  const leafStars = nodes.filter((n) => n.kind === 'onode' && n.oKind === 'leaf').length;
-  const manyLeaves = leafStars > 30;
-  const neuronNodes = state.scope === 'outline' ? nodes.filter((n) => n.kind === 'onode' && n.oKind !== 'root').length : 0;
-  const manyNeurons = neuronNodes > 130; // 内部网络展开很多节点时，深处的小标签先隐藏，放大 / 悬停 / 选中再显示
+  const lnodeCount = nodes.filter((n) => n.kind === 'lnode').length;
+  const manyNeurons = lnodeCount > 80; // 双链图节点较多时先隐藏标签，放大 / 悬停 / 选中 / 搜索命中再显示
 
   order.forEach((n, idx) => {
+    if (focusSet && !focusSet.has(n.id)) return;
     const p = worldToScreen(n.x, n.y);
     if (p.x < -180 || p.x > w + 180 || p.y < -180 || p.y > h + 180) return;
     const app = nodeAppear(idx);
@@ -1489,14 +2343,13 @@ function draw(now = performance.now()) {
     let alpha = 1;
     if (active && !around.has(n.id)) alpha = 0.28;
     if (matches) {
-      const hitNode = matches.has(n.id) || (matchContainers && matchContainers.has(n.id) && n.kind !== 'map' && !(n.kind === 'onode' && n.oKind === 'leaf'));
+      const hitNode = matches.has(n.id) || Boolean(matchContainers && matchContainers.has(n.id));
       if (!hitNode && !(around && around.has(n.id) && active)) alpha = Math.min(alpha, 0.22);
     }
     const r = Math.max(3.2, n.r * k * (0.66 + 0.34 * app));
     const isSel = state.selectedKey === n.id;
     const isHover = state.hoverKey === n.id;
     const isGalaxy = n.kind === 'domain' || n.kind === 'group'
-      || (n.kind === 'onode' && n.oKind === 'root')
       || (n.kind === 'map' && n.isCenter)
       || (n.kind === 'more' && n.moreKind !== 'outlineKids');
     const phase = hash01(n.id) * TAU;
@@ -1513,20 +2366,36 @@ function draw(now = performance.now()) {
     if (isGalaxy) {
       const galaxyR = n.kind === 'more' ? r * 0.8 : r;
       drawGalaxy(ctx, p.x, p.y, galaxyR, n.kind === 'more' ? '#8fa3c8' : n.color, { phase });
-    } else if (n.kind === 'onode' && n.oKind === 'branch') {
-      // 内部网络的分支神经元：发光球体 + 外圈细环（展开时亮环，折叠时虚环）
-      drawStar(ctx, p.x, p.y, r, n.color, { glint: false });
+    } else if (n.kind === 'lnode' && n.external) {
+      // 外部文件节点：菱形（表示"跳转到其他文件里的神经元"）
+      ctx.save();
+      ctx.translate(p.x, p.y);
+      ctx.rotate(Math.PI / 4);
+      const rr = r * 0.9;
       ctx.beginPath();
-      ctx.arc(p.x, p.y, r + 3.2, 0, TAU);
-      ctx.strokeStyle = hexAlpha(mixHex(n.color, '#ffffff', 0.3), n.expanded ? 0.9 : 0.42);
-      ctx.lineWidth = n.expanded ? 1.7 : 1.1;
-      if (!n.expanded) ctx.setLineDash([2.5, 3]);
+      ctx.rect(-rr, -rr, rr * 2, rr * 2);
+      const g = ctx.createLinearGradient(-rr, -rr, rr, rr);
+      g.addColorStop(0, hexAlpha(mixHex(n.color, '#ffffff', 0.45), 0.96));
+      g.addColorStop(1, hexAlpha(n.color, 0.86));
+      ctx.fillStyle = g;
+      ctx.fill();
+      ctx.strokeStyle = hexAlpha('#ffffff', 0.5);
+      ctx.lineWidth = 1;
       ctx.stroke();
-      if (!n.expanded) ctx.setLineDash([]);
+      ctx.restore();
     } else {
-      drawStar(ctx, p.x, p.y, r, n.color, { glint: n.kind === 'map' || (n.kind === 'onode' && n.oKind === 'leaf' && r >= 5.5 && (isSel || isHover)) });
+      drawStar(ctx, p.x, p.y, r, n.color, { glint: n.kind === 'map' || (n.kind === 'lnode' && (isSel || isHover)) });
     }
 
+    if (state.linkFrom && (n.id === state.linkFrom || (n.id === state.hoverKey && n.id !== state.linkFrom))) {
+      ctx.beginPath();
+      ctx.arc(p.x, p.y, r + 6, 0, TAU);
+      ctx.setLineDash(n.id === state.linkFrom ? [] : [4, 4]);
+      ctx.strokeStyle = 'rgba(255,190,90,0.95)';
+      ctx.lineWidth = 2.1;
+      ctx.stroke();
+      ctx.setLineDash([]);
+    }
     if (isSel || isHover) {
       const col = n.marked ? MARK_COLOR : n.color;
       ctx.beginPath();
@@ -1545,13 +2414,13 @@ function draw(now = performance.now()) {
       }
     }
 
-    // 可钻取的星系 / 文件夹：右上角小「›」徽标；文件内部的分支节点用「+ / −」表示展开 / 收起
+    // 可钻取的星系 / 文件夹：右上角小「›」徽标；外部文件节点画「↗」标记
     const canEnter = (n.kind === 'domain' && !n.expanded)
       || (n.kind === 'group' && !n.isCore)
       || (n.kind === 'map' && n.isCenter);
     if (canEnter) drawEnterBadge(ctx, p.x + r * 0.78, p.y - r * 0.78, n.color);
-    if (n.kind === 'onode' && n.oKind === 'branch' && n.hasChildren) {
-      drawToggleBadge(ctx, p.x + r * 0.86, p.y - r * 0.86, n.color, n.expanded);
+    if (n.kind === 'lnode' && n.external) {
+      drawHaloText(ctx, '↗', p.x + r * 0.95, p.y - r * 1.25, { size: clamp(9.6 * Math.sqrt(k), 7.6, 10.4), weight: '700', color: hexAlpha(n.color, 0.95) });
     }
 
     // 标签
@@ -1568,33 +2437,20 @@ function draw(now = performance.now()) {
       if (lines[1]) { ly += size * 1.16; drawHaloText(ctx, lines[1], p.x, ly, { size, weight: '600', color }); }
       const sub = n.isCore ? `${n.fileCount} 个文件 · 当前文件夹` : (multiGroup ? `${n.fileCount} 个文件` : `${n.fileCount} 个文件 · 点击进入`);
       drawHaloText(ctx, sub, p.x, ly + size + 3, { size: clamp(9.8 * Math.sqrt(k), 8.2, 10.5), color: '#8fa3c9' });
-    } else if (n.kind === 'onode') {
-      const showLabel = !manyNeurons || isSel || isHover || n.depth <= 2 || k >= 0.95 || Boolean(matches && matches.has(n.id));
-      if (n.oKind === 'root') {
-        const size = clamp(14 * Math.sqrt(k), 10, 14.8);
-        drawHaloText(ctx, truncate(n.topic, 22), p.x, p.y + r + 6, { size, weight: '600', color: isSel ? '#b9d3ff' : '#f3f7ff' });
-        drawHaloText(ctx, `共 ${fmt(n.count)} 个节点 · ${state.edges.length} 条内部链接 · 点节点展开 / 收起`, p.x, p.y + r + 6 + size + 3, { size: clamp(9.8 * Math.sqrt(k), 8.2, 10.6), color: '#8fa3c9' });
-      } else if (n.oKind === 'branch' || n.marked) {
-        const size = clamp(11.4 * Math.sqrt(k), 8.9, 12.6);
-        const color = n.marked ? '#ffc078' : (isSel ? '#b9d3ff' : '#e2ebff');
-        const lines = wrap2(`${n.marked ? '🏷 ' : ''}${n.label}`, 12);
-        let ly = p.y + r + 6;
-        if (showLabel) {
-          drawHaloText(ctx, lines[0], p.x, ly, { size, weight: '600', color });
-          if (lines[1]) { ly += size * 1.16; drawHaloText(ctx, lines[1], p.x, ly, { size, weight: '600', color }); }
-        } else {
-          ly -= 2;
+    } else if (n.kind === 'lnode') {
+      const showLabel = !manyNeurons || isSel || isHover || n.degree >= 3 || k >= 1.05 || Boolean(matches && matches.has(n.id));
+      if (showLabel) {
+        const size = clamp((n.external ? 10.4 : 11.2) * Math.sqrt(k), 8.2, 12.4);
+        const color = isSel ? '#b9d3ff' : (n.external ? '#b6c8e8' : (n.mark ? '#ffc37a' : '#e6edff'));
+        const lines = wrap2(`${n.external ? '↗ ' : ''}${n.mark ? '🏷 ' + n.mark : n.topic}`, n.external ? 11 : 12);
+        let ly = p.y + r + (n.external ? 6 : 4.5);
+        drawHaloText(ctx, lines[0], p.x, ly, { size, weight: isSel || n.mark ? '600' : '', color });
+        if (lines[1]) { ly += size * 1.15; drawHaloText(ctx, lines[1], p.x, ly, { size, weight: isSel || n.mark ? '600' : '', color }); }
+        if (isSel || isHover) {
+          const sub = (n.external ? `外部文件：${n.mapTitle || '其他文件'}` : (n.section ? `分支：${n.section}` : '本文件 · 顶层 / 根'))
+            + ` · 出 ${n.out} / 入 ${n.in} 条双链`;
+          drawHaloText(ctx, sub, p.x, ly + size + 3, { size: clamp(9.4 * Math.sqrt(k), 8, 10.2), color: '#8fa3c9' });
         }
-        if (n.depth <= 1 || isSel || isHover) {
-          const sub = n.expanded ? `${n.kidsCount} 个子节点 · 点击收起` : `${n.kidsCount} 个子节点 · 点击展开`;
-          drawHaloText(ctx, sub, p.x, ly + size + 2.5, { size: clamp(9.4 * Math.sqrt(k), 8, 10.2), color: n.marked ? '#d9a05c' : '#8fa3c9' });
-        }
-      } else if (showLabel) {
-        const size = clamp(10.8 * Math.sqrt(k), 8.4, 12);
-        const lines = wrap2(n.topic, 11);
-        const color = isSel ? '#b9d3ff' : '#d7e2fb';
-        drawHaloText(ctx, lines[0], p.x, p.y + r + 4.5, { size, weight: isSel ? '600' : '', color });
-        if (lines[1]) drawHaloText(ctx, lines[1], p.x, p.y + r + 4.5 + size * 1.15, { size, weight: isSel ? '600' : '', color });
       }
     } else if (n.kind === 'more') {
       const size = clamp(11.2 * Math.sqrt(k), 9, 12.4);
@@ -1623,7 +2479,7 @@ function draw(now = performance.now()) {
       ctx.strokeStyle = 'rgba(255,190,90,0.95)';
       ctx.lineWidth = 2.2;
       ctx.stroke();
-    } else if (matches && matchContainers && matchContainers.has(n.id) && !(n.kind === 'onode' && n.oKind === 'leaf')) {
+    } else if (matches && matchContainers && matchContainers.has(n.id)) {
       ctx.beginPath();
       ctx.arc(p.x, p.y, r + 7, 0, TAU);
       ctx.setLineDash([4, 4]);
@@ -1687,8 +2543,10 @@ function draw(now = performance.now()) {
 // ---------------- 命中 / 提示 ----------------
 function hitTest(sx, sy) {
   const nodes = state.nodes;
+  const focusSet = state.focusSet;
   for (let i = nodes.length - 1; i >= 0; i--) {
     const n = nodes[i];
+    if (focusSet && !focusSet.has(n.id)) continue;
     const p = worldToScreen(n.x, n.y);
     const r = Math.max(8, n.r * state.tr.k + 4);
     const dx = sx - p.x;
@@ -1698,60 +2556,66 @@ function hitTest(sx, sy) {
   return null;
 }
 
+function hideTipOnly() {
+  els.tip?.classList.add('hidden');
+}
+
+/** 隐藏小提示（同时收起悬停预览卡） */
 function hideTip() {
-  els.tip.classList.add('hidden');
+  hideTipOnly();
+  hideHoverCard();
 }
 
 function showTip(node, sx, sy) {
   const lines = [];
+  const hint = (text) => lines.push({ text, small: true });
   if (node.kind === 'domain') {
     lines.push({ text: `${node.topic} · ${node.fileCount} 个文件 · ${fmt(node.nodeCount)} 个节点`, strong: true });
-    if (node.expanded) lines.push({ text: '当前所在领域星系；点上方层级回到「全部星系」' });
-    else lines.push({ text: `点击进入这个星系（${node.fileCount} 个文件）` });
+    if (node.full && node.full !== node.topic) lines.push({ text: `文件夹：${node.full}` });
+    let cross = 0;
+    for (const e of state.edges) if (e.source === node.id || e.target === node.id) cross++;
+    if (cross) lines.push({ text: `${cross} 组跨领域知识链接` });
+    if (node.expanded) { lines.push({ text: '当前所在领域星系' }); hint('单击进入 / 上方层级 ↑ 回更大星系 · 右键更多'); }
+    else { lines.push({ text: `点击进入这个星系（${node.fileCount} 个文件）` }); hint('单击进入 · 右键打开详情 / 更多'); }
   } else if (node.kind === 'group') {
     lines.push({ text: `${node.topic} · ${node.fileCount} 个文件 · ${fmt(node.nodeCount)} 个节点`, strong: true });
+    if (node.full && node.full !== node.topic) lines.push({ text: `文件夹：${node.full}` });
     if (state.scope === 'domains') {
-      lines.push({ text: node.isCore ? '当前文件夹星系；点上方层级回到领域星系' : '点击进入这个文件夹星系（更小星系）' });
+      if (node.isCore) { lines.push({ text: '当前文件夹星系' }); hint('点上方层级 ↑ 回到领域星系'); }
+      else { lines.push({ text: '单击进入这个文件夹星系；进入后右侧列出组内文件' }); hint('单击进入 · 右键更多'); }
     } else if (state.scope === 'file') {
-      if (state.fileFocusGroup === node.key) lines.push({ text: `当前关联文件夹星系（${node.fileCount} 个文件）· 点击回到上层文件星系` });
-      else lines.push({ text: `与当前文件共 ${node.weight || 0} 条链接 · 点击进入这个关联文件夹星系（${node.fileCount} 个文件）` });
+      if (state.fileFocusGroup === node.key) { lines.push({ text: `当前关联文件夹星系（${node.fileCount} 个文件）` }); hint('单击组内文件看对应神经元 · 双击进入它的星系网络'); }
+      else { lines.push({ text: `与当前文件共 ${node.weight || 0} 条链接` }); lines.push({ text: `单击进入这个关联文件夹星系（${node.fileCount} 个文件）` }); hint('进入后右侧列出组内文件 · 可继续钻到单个文件'); }
     } else {
-      lines.push({ text: `点击进入这个文件夹星系（${node.fileCount} 个文件）` });
+      lines.push({ text: '点击进入这个文件夹星系（更小星系）' }); hint('进入后右侧列出组内文件');
     }
-  } else if (node.kind === 'onode') {
-    if (node.oKind === 'root') {
-      lines.push({ text: `《${node.topic}》· 共 ${fmt(node.count)} 个节点`, strong: true });
-      lines.push({ text: '文件内部神经网络：一圈一级知识点，点节点展开下一层；顶部层级随时跳回文件 / 更大星系' });
-    } else if (node.oKind === 'branch' || node.marked) {
-      lines.push({ text: `${node.marked ? '🏷 ' : ''}${node.marked ? node.mark : node.topic} · ${fmt(node.count)} 个节点（含子节点）`, strong: true });
-      lines.push({ text: node.expanded ? `已展开 ${node.shownKids} / ${node.kidsCount} 个子节点 · 点击收起` : `点击展开 ${node.kidsCount} 个子节点（向外发散）` });
-    } else if (node.oKind === 'more') {
-      lines.push({ text: node.topic, strong: true });
-      lines.push({ text: '这一层节点较多，只画出了前一部分；可用上方搜索框或主视图定位其余节点' });
-    } else {
-      lines.push({ text: node.topic, strong: true });
-      lines.push({ text: `第 ${node.depth + 1} 层 · ${node.marked ? '🏷 已打标记 · ' : ''}单击看详情 · 双击在主视图定位` });
-    }
+  } else if (node.kind === 'lnode') {
+    lines.push({ text: `${node.mark ? '🏷 ' + node.mark : node.topic}`, strong: true });
+    if (node.external) lines.push({ text: `↗ 外部文件：${node.mapTitle || '其他文件'}${node.path ? ' › ' + node.path : ''}` });
+    else lines.push({ text: node.path ? `路径：${node.path}` : '本文件 · 顶层 / 根节点' });
+    lines.push({ text: `双链：出 ${node.out} · 入 ${node.in}（${node.degree} 条）${node.mark && node.mark !== node.topic ? ` · 原标题：${node.topic}` : ''}` });
+    hint('单击右侧看它链接到 / 被谁链接 · 双击在主视图定位这个神经元');
   } else if (node.kind === 'more') {
     lines.push({ text: node.topic, strong: true });
-    if (node.moreKind === 'outlineKids') lines.push({ text: '点击再显示下一批子节点（也可用上方搜索直达）' });
-    else lines.push({ text: node.moreKind === 'groups' ? '文件夹太多，画布只画出前 44 个；其余文件夹在右侧列表里' : '这一层太多，画布只画出前一部分；其余在右侧列表里' });
+    lines.push({ text: node.moreKind === 'groups' ? '文件夹太多，画布只画出前 44 个；其余文件夹在右侧列表里' : '这一层文件太多，画布只画出前一部分；其余在右侧列表里' });
+    hint('单击在右侧查看剩余列表');
   } else {
     const rel = state.relIndex.get(node.mapId);
     let total = 0;
     if (rel) for (const r of rel.values()) total += r.strength;
     lines.push({ text: node.topic, strong: true });
-    lines.push({ text: `${node.folder || '未分类'} · ${fmt(node.nodeCount)} 个节点 · ${rel?.size || 0} 个关联文件 / ${total} 条链接` });
+    lines.push({ text: `${node.folder || '未分类'} · ${fmt(node.nodeCount)} 个节点` });
+    lines.push({ text: `${rel?.size || 0} 个关联文件 / ${total} 条知识链接` });
     if (state.scope === 'file') {
-      if (node.isCenter) lines.push({ text: '当前文件星系（中心）· 点击进入文件内部神经网络（更小星系）' });
-      else lines.push({ text: `与当前文件 ${relStrength(state.mapId, node.mapId)} 条链接 · 单击看对应神经元 · 双击进入它的星系网络` });
+      if (node.isCenter) { lines.push({ text: '当前文件星系（中心）' }); hint('单击进入文件双链图谱（更小星系）'); }
+      else { lines.push({ text: `与当前文件 ${relStrength(state.mapId, node.mapId)} 条链接` }); hint('单击看对应神经元 · 双击进入它的星系网络 · 右键更多'); }
     } else {
-      lines.push({ text: '单击看详情 · 双击进入它的星系网络' });
+      hint('单击看详情 · 双击进入它的星系网络 · 右键更多');
     }
   }
   els.tip.innerHTML = '';
   for (const l of lines) {
-    const div = make('div', '', l.text);
+    const div = make(l.small ? 'small' : 'div', '', l.text);
     if (l.strong) div.style.fontWeight = '600';
     els.tip.appendChild(div);
   }
@@ -1768,6 +2632,9 @@ function showTip(node, sx, sy) {
 
 // ---------------- 选中 / 进入星系 / 层级路径（面包屑）与方向化钻取 ----------------
 function setSelected(key, { center = false, zoom = null } = {}) {
+  if (key && state.focusMode && state.focusSet && !state.focusSet.has(key)) {
+    resetFocus();
+  }
   if (key && !state.byKey.has(key)) key = null;
   const changed = state.selectedKey !== key;
   state.selectedKey = key;
@@ -1780,7 +2647,6 @@ function setSelected(key, { center = false, zoom = null } = {}) {
     fitSideIfOverlay();
     if (center) centerOn(key, zoom);
   }
-  if (state.scope === 'outline') renderCrumbs();
   renderDetail();
   renderStats();
   draw();
@@ -1815,7 +2681,7 @@ function currentDomainsCtx() {
   return { domainKey: dk, domainLabel: d?.label || dk, groupKey: g?.key || null, groupLabel: g?.label || null };
 }
 
-/** 面包屑：始终完整显示层级路径（全部星系 › 领域 › 文件夹 › 文件 › 内部神经网络 › 节点链…） */
+/** 面包屑：始终完整显示层级路径（全部星系 › 领域 › 文件夹 › 文件 › 双链图谱） */
 function buildCrumbs() {
   const trail = [{ kind: 'all', label: '全部星系', icon: '✦' }];
   if (!state.data) return trail;
@@ -1844,23 +2710,10 @@ function buildCrumbs() {
     }
     return trail;
   }
-  // 文件内部神经网络
+  // 文件 · 双链图谱（只表达双链关系；没有父子层级节点链）
   const map = state.data.map;
   trail.push({ kind: 'file', mapId: map?.id || state.mapId, label: map?.title || '当前文件', icon: '✦' });
-  trail.push({ kind: 'insideRoot', mapId: map?.id, label: '内部神经网络', icon: '🧠' });
-  const sel = state.selectedKey && state.selectedKey.startsWith('o:') ? state.selectedKey.slice(2) : null;
-  if (sel && state.data.outline && sel !== state.data.outline.id) {
-    const chain = [];
-    let cur = sel;
-    let guard = 0;
-    while (cur && guard++ < 80) {
-      const e = state.outlineIndex.get(cur);
-      if (!e || e.depth === 0) break;
-      chain.unshift(e);
-      cur = e.parentId;
-    }
-    for (const e of chain) trail.push({ kind: 'insideNode', mapId: map?.id, nodeId: e.raw.id, label: e.label || '节点', icon: '✦' });
-  }
+  trail.push({ kind: 'insideRoot', mapId: map?.id, label: '双链图谱', icon: '🔗' });
   return trail;
 }
 
@@ -1930,17 +2783,17 @@ function onCrumbClick(trail, idx) {
   }
   if (item.kind === 'relatedGroup') return;
   if (item.kind === 'insideRoot') {
-    toast('↑ 回到文件内部神经网络根节点');
-    focusOutlineRoot({ dir: 'out' });
-    return;
-  }
-  if (item.kind === 'insideNode') {
-    revealOutline(item.nodeId, { dir: 'out', silent: true, keepView: false });
+    // 回到双链图谱整体：取消节点选中，镜头拉远看全图
+    toast('↑ 回到文件双链图谱整体');
+    setSelected(null);
+    cancelAnim();
+    fitView({ animate: true, dir: 'out' });
   }
 }
 
 // ---------------- 领域星系：全部 → 领域 → 文件夹（点击 = 进入更小星系，层级 = 回到更大星系） ----------------
 function exitDomainsToAll(opts = {}) {
+  resetFocus();
   if (state.scope !== 'domains') return;
   const activeKey = [...state.expandedDomains][0] || '';
   const fp = opts.focus || (activeKey ? focusPointOf('domain:' + activeKey) : null);
@@ -1958,6 +2811,7 @@ function exitDomainsToAll(opts = {}) {
 }
 
 function enterDomain(key) {
+  resetFocus();
   if (state.scope !== 'domains') return;
   const fp = focusPointOf('domain:' + key);
   transitionInto(() => {
@@ -1975,6 +2829,7 @@ function enterDomain(key) {
 }
 
 function enterGroup(groupKey, { domainKey = null, focus = null } = {}) {
+  resetFocus();
   if (state.scope !== 'domains') return;
   const dk = domainKey || [...state.expandedDomains][0] || null;
   if (!dk) return;
@@ -2003,6 +2858,7 @@ function toggleDomain(key) {
 
 /** 跳到领域总览 / 某领域 / 某文件夹星系（可从任意范围的面包屑或文件详情调用）；dir = 'out' 回到更大星系，'in' 进入更小 */
 async function openDomainsAt({ domainKey = null, groupKey = null, focus = null, dir = 'out' } = {}) {
+  resetFocus();
   const needFetch = state.scope !== 'domains' || !state.data || state.data.scope !== 'domains';
   hideTip();
   closeNodeMenu();
@@ -2036,117 +2892,27 @@ async function openDomainsAt({ domainKey = null, groupKey = null, focus = null, 
   }
 }
 
-// ---------------- 文件内部神经网络：展开 / 收起节点、定位、回到根 ----------------
-function outlineKidsOf(raw) {
-  return raw && Array.isArray(raw.children) ? raw.children : [];
-}
-
-/** 收起或展开内部网络里的一个节点（点有子节点的节点 = 切换；折叠/展开镜头分别向外 / 向内） */
-function toggleOutlineNode(rawId, opts = {}) {
+// ---------------- 文件双链图谱：选中 / 定位一个双链节点（只表达双链，没有父子展开 / 折叠） ----------------
+/** 选中并聚焦双链图里的一个节点（lkey 形如 'm:nodeId' 或 'x:mapId:nodeId'）；节点不在当前图返回 false */
+function revealLinkNode(lkey, { dir = 'in', silent = false } = {}) {
   if (state.scope !== 'outline') return false;
-  const entry = state.outlineIndex.get(rawId);
-  if (!entry) return false;
-  const kids = outlineKidsOf(entry.raw);
-  if (entry.depth === 0) {
-    setSelected('o:' + rawId);
-    return false;
-  }
-  if (!kids.length) {
-    setSelected('o:' + rawId);
-    return false;
-  }
-  const willExpand = !state.outlineExpanded.has(rawId);
-  const fp = state.byKey.has('o:' + rawId) ? focusPointOf('o:' + rawId) : null;
-  transitionInto(() => {
-    if (willExpand) state.outlineExpanded.add(rawId);
-    else state.outlineExpanded.delete(rawId);
-    state.pos.clear();
-    clearSearch();
-    state.selectedKey = 'o:' + rawId;
-    state.pairToken++;
-    els.app.classList.toggle('has-sel', true);
-    buildView();
-  }, { focus: fp, dir: willExpand ? 'in' : 'out' });
-  if (!opts.silent) {
-    toast(willExpand
-      ? `↓ 展开下一层：「${truncate(entry.label, 14)}」的 ${Math.min(kids.length, Math.max(INSIDE_KIDS_FIRST, state.outlineLimits.get(rawId) || 0))} 个子节点`
-      : `↑ 收起：「${truncate(entry.label, 14)}」（镜头向外回到整体）`);
-  }
-  return willExpand;
-}
-
-/** 旧接口名：点分支 = 展开 / 收起（保留给外部脚本） */
-function enterOutlineBranch(rawId, opts = {}) {
-  return toggleOutlineNode(rawId, opts);
-}
-
-/** 「还有 N 个子节点…」：再显示一批 */
-function expandOutlineMore(parentRawId, opts = {}) {
-  const entry = state.outlineIndex.get(parentRawId);
-  if (!entry) return;
-  const kids = outlineKidsOf(entry.raw);
-  const cur = Math.max(INSIDE_KIDS_FIRST, state.outlineLimits.get(parentRawId) || 0);
-  const next = Math.min(kids.length, cur + INSIDE_KIDS_STEP);
-  const fp = state.byKey.has('o-more:' + parentRawId) ? focusPointOf('o-more:' + parentRawId) : null;
-  transitionInto(() => {
-    state.outlineLimits.set(parentRawId, next);
-    state.outlineExpanded.add(parentRawId);
-    state.selectedKey = 'o:' + parentRawId;
-    state.pairToken++;
-    els.app.classList.toggle('has-sel', true);
-    buildView();
-  }, { focus: fp, dir: 'in' });
-  if (!opts.silent) toast(`↓ 已再显示 ${Math.min(INSIDE_KIDS_STEP, kids.length - cur)} 个子节点（共显示 ${next} / ${kids.length}）`);
-}
-
-/** 选中 / 定位某个节点：自动展开它的全部祖先（以及可选自身），再聚焦高亮 */
-function revealOutline(rawId, { dir = null, silent = false, keepView = false } = {}) {
-  const entry = state.outlineIndex.get(rawId);
-  if (!entry) return;
-  if (rawId === state.data?.outline?.id) { focusOutlineRoot({ dir: dir || 'out' }); return; }
-  const ancestors = [];
-  let cur = entry.parentId;
-  let guard = 0;
-  while (cur && guard++ < 100) {
-    ancestors.unshift(cur);
-    cur = state.outlineIndex.get(cur)?.parentId || null;
-  }
-  const fp = { x: state.cssW / 2, y: 40 };
-  const doIt = () => {
-    for (const id of ancestors) {
-      const e = state.outlineIndex.get(id);
-      if (e && e.depth > 0) state.outlineExpanded.add(id);
-    }
-    clearSearch();
-    state.selectedKey = 'o:' + rawId;
-    state.pairToken++;
-    els.app.classList.toggle('has-sel', true);
-    state.pos.clear();
-    buildView();
-  };
-  if (keepView) { doIt(); draw(); }
-  else transitionInto(doIt, { focus: fp, focusKey: 'o:' + rawId, dir: dir || 'in' });
-  if (!silent) toast(`已展开到「${truncate(entry.label, 16)}」${entry.depth ? `（第 ${entry.depth + 1} 层）` : ''}`);
-}
-
-/** 回到内部网络的根视图（仍保留已展开的分支，只取消选中并整体适配） */
-function focusOutlineRoot({ dir = 'out' } = {}) {
-  if (state.scope !== 'outline' || !state.data?.outline) return;
-  const rootKey = 'o:' + state.data.outline.id;
-  state.selectedKey = rootKey;
+  const key = String(lkey || '');
+  const id = 'ln:' + key;
+  if (!state.byKey.has(id)) return false;
+  clearSearch();
+  state.selectedKey = id;
   state.pairToken++;
   els.app.classList.toggle('has-sel', true);
   renderCrumbs();
   renderDetail();
   renderStats();
   draw();
-  if (state.byKey.has(rootKey)) {
-    fitView({ animate: true, dir, focus: focusPointOf(rootKey) });
-  }
-  toast('↑ 已定位到文件内部神经网络根节点（分支展开状态保留；再点节点可收起）');
+  centerOn(id, Math.max(1.15, state.tr.k));
+  if (!silent) toast(`已定位双链节点「${truncate(state.byKey.get(id).topic, 16)}」`);
+  return true;
 }
 
-// ---------------- 文件星系网络：进入文件 / 进入内部神经网络 / 关联文件夹钻取 / 返回 ----------------
+// ---------------- 文件星系网络：进入文件 / 进入双链图谱 / 关联文件夹钻取 / 返回 ----------------
 function enterFileNetwork(mapId, { push = true, ctx = null, dir = 'in', focus = null } = {}) {
   if (!mapId) return;
   closeNodeMenu();
@@ -2173,7 +2939,7 @@ function enterFileNetwork(mapId, { push = true, ctx = null, dir = 'in', focus = 
   loadGraph({ preserve: false, animate: true, dir, focus: fp });
 }
 
-/** 从文件星系进入文件内部神经网络（更小星系 / 下一层） */
+/** 从文件星系进入文件双链图谱（更小星系 / 下一层）：只显示跳转双链（本文件节点 ↔ 其他文件节点） */
 async function enterInsideFile(mapId = state.mapId, { dir = 'in', focus = null, silent = false } = {}) {
   if (!mapId) return;
   closeNodeMenu();
@@ -2186,20 +2952,22 @@ async function enterInsideFile(mapId = state.mapId, { dir = 'in', focus = null, 
   state.selectedKey = null;
   state.hoverKey = null;
   state.pos.clear();
-  state.outlineExpanded = new Set();
-  state.outlineLimits = new Map();
   clearSearch();
   syncUrl();
   updateScopeControls();
   await loadGraph({ preserve: false, animate: true, dir, focus });
   if (!silent) {
     const title = state.data?.map?.title || '';
-    toast(`↓ 进入更小星系：《${truncate(title, 16)}》内部神经网络 · 从根节点出发，点节点展开下一层`);
+    const c = state.data?.counts || {};
+    toast(c.links
+      ? `↓ 进入更小星系：《${truncate(title, 16)}》双链图谱 · ${c.linkedNodes} 个节点 · ${c.links} 条双链`
+      : `↓ 进入更小星系：《${truncate(title, 16)}》双链图谱 · 这个文件还没有双链`);
   }
 }
 
 /** 进入文件关联网络里的「关联文件夹星系」（关联文件 > 20 被归组时） */
 function enterRelatedGroup(groupKey, { focus = null } = {}) {
+  resetFocus();
   if (state.scope !== 'file') return;
   const fg = relatedGroupMeta(groupKey);
   if (!fg) return;
@@ -2217,6 +2985,7 @@ function enterRelatedGroup(groupKey, { focus = null } = {}) {
 
 /** 从关联文件夹星系回到上层文件星系（更大星系） */
 function exitRelatedGroup({ focus = null, silent = false } = {}) {
+  resetFocus();
   if (state.scope !== 'file' || !state.fileFocusGroup) return;
   const fp = focus || { x: state.cssW / 2, y: 40 };
   transitionInto(() => {
@@ -2231,6 +3000,7 @@ function exitRelatedGroup({ focus = null, silent = false } = {}) {
 }
 
 function goBack() {
+  resetFocus();
   const entry = state.navBack.pop();
   if (!entry) return;
   closeNodeMenu();
@@ -2301,12 +3071,14 @@ function searchSource() {
   if (!state.data) return [];
   if (state.scope === 'domains') return state.data.maps || [];
   if (state.scope === 'file') return [state.data.map, ...(state.data.maps || [])];
-  return state.outlineList.map((e) => ({
-    id: e.raw.id,
-    title: (e.raw.mark || e.raw.topic || '（空主题）'),
-    folder: e.raw.mark ? `🏷 已标记 · 原标题：${e.raw.topic || ''}` : '',
-    domainLabel: '章节节点',
-    _outline: e,
+  return state.linkNodes.map((n) => ({
+    id: n.key,
+    title: n.topic || '（空主题）',
+    folder: `${n.mark ? '🏷 ' + n.mark + ' · ' : ''}${n.external
+      ? '↗ 外部文件：' + (n.mapTitle || '其他文件') + (n.path ? ' › ' + n.path : '')
+      : (n.path ? '路径：' + n.path : '本文件 · 顶层 / 根')}`,
+    domainLabel: '双链节点',
+    _ln: n,
   }));
 }
 
@@ -2337,7 +3109,7 @@ function recomputeMatches(render = true) {
       const sa = String(a.title || '').toLowerCase().startsWith(terms[0]) ? 0 : 1;
       const sb = String(b.title || '').toLowerCase().startsWith(terms[0]) ? 0 : 1;
       if (sa !== sb) return sa - sb;
-      return (b._outline.raw.count || 0) - (a._outline.raw.count || 0);
+      return (b._ln.degree || 0) - (a._ln.degree || 0);
     });
   } else {
     hits.sort((a, b) => {
@@ -2352,15 +3124,7 @@ function recomputeMatches(render = true) {
   state.matchContainers = new Set();
   for (const m of hits) {
     if (state.scope === 'outline') {
-      state.matches.add('o:' + m.id);
-      // 命中节点被折叠时，找到最近的可见祖先气泡标虚线
-      if (!state.byKey.has('o:' + m.id)) {
-        let cur = state.outlineIndex.get(m.id)?.parentId || null;
-        while (cur) {
-          if (state.byKey.has('o:' + cur)) { state.matchContainers.add('o:' + cur); break; }
-          cur = state.outlineIndex.get(cur)?.parentId || null;
-        }
-      }
+      state.matches.add('ln:' + m.id);
     } else {
       state.matches.add('map:' + m.id);
       const c = state.containerOf.get(m.id);
@@ -2372,7 +3136,7 @@ function recomputeMatches(render = true) {
 
 function onSearchPick(m) {
   if (!m) return;
-  if (state.scope === 'outline') { revealOutline(m.id); return; }
+  if (state.scope === 'outline') { revealLinkNode(m.id); return; }
   if (state.scope === 'domains') {
     enterFileNetwork(m.id, { push: true, ctx: domainCtxOf(m.id) });
     return;
@@ -2410,49 +3174,140 @@ function detailHead(label, color, onClose = null) {
   return head;
 }
 
+/** 信息预览卡的头部（不需要关闭按钮：未选中时展示当前星系信息，而不是空白说明） */
+function homeHead(label, color) {
+  const head = make('div', 'gd-head');
+  const dot = make('i');
+  dot.style.background = color || '#7db0ff';
+  head.appendChild(dot);
+  head.appendChild(make('span', '', label));
+  return head;
+}
+
+/**
+ * 未选中任何对象时的右侧「信息预览」：
+ * - 全部星系总览：统计 + 领域列表（悬停高亮画布，单击在右侧预览详情，双击进入）
+ * - 文件星系：当前文件信息 + 常用操作
+ * - 文件双链图谱：统计 + 双链列表；没有任何双链时显示空态（不回退成父子树）
+ */
 function renderPlaceholder() {
-  const box = make('div', 'gd-placeholder');
   const scope = state.scope;
-  box.appendChild(make('b', '', scope === 'file' ? '当前文件的星系网络（文件层级）' : scope === 'outline' ? '文件内部神经网络（更小星系 · 节点层级）' : '全部星系总览'));
-  const ul = document.createElement('ul');
-  const lines = scope === 'file'
-    ? [
-      '中心大星系是当前文件；周围是与它有跨文件知识链接的文件恒星，发光弧线上的数字是链接条数（双向去重）',
-      '↓ 继续往里面跳：点中心文件星系（或下面的按钮）进入文件内部神经网络，看到根节点向外发散的神经元树',
-      '单击关联文件恒星：右侧列出「哪些神经元在对应」，点神经元可在主视图定位',
-      '关联文件 > 20 个时自动按文件夹归成「关联文件夹星系」：点文件夹星系拉近进入，里面是组内文件恒星，再点 / 双击单个文件进入它的星系网络',
-      '↑ 回到更大星系：点画布上方层级路径里的任意一项（全部星系 / 领域 / 文件夹 / 文件）',
-      '滚轮缩放 · 拖动空白平移 · 拖动天体可手动摆位 · F 适应视野 · 搜索框回车定位',
-    ]
-    : scope === 'outline'
-      ? [
-        '从根节点出发：中心是根，一圈是一级知识点，点有子节点的节点就会向外一层展开它的子节点（径向树）',
-        '再点已展开的节点（或右上角 − 圈）即可收起这一支，旁边的分支自动重新排布；支持一层层反复展开 / 收起',
-        '虚线发光曲线是文件内部的知识链接（只在两端都可见时画出）；节点颜色按所属顶级分支区分，🏷 标记节点为琥珀色',
-        '点任意节点：右侧显示它属于哪一层、子节点数、内部链接；可「在主视图定位这个神经元」或新窗口打开参考窗',
-        '层级路径（全部星系 › 领域 › 文件夹 › 文件 › 内部神经网络 › 节点链）可随时点回任意上层；↑ 是更大星系 / 上层，↓ 是进入更小星系 / 展开下一层',
-        '搜索框输入节点标题或标记名：回车自动展开到它并高亮；滚轮缩放 · 拖动空白平移 · F 适应 · Esc 取消选中 / ↑ 回上层',
-      ]
-      : [
-        '每个发光星系是一个领域（按你的文件夹归类），星系之间的连线是跨领域知识链接，数字是链接条数',
-        '↓ 点击领域星系拉近进入：中心是领域核，周围一圈是文件夹小星系（文件少的领域直接是文件恒星）',
-        '↓ 再点文件夹星系进入它的内部看文件；点文件进入它的星系网络（文件层级），还能继续点中心星系进入文件内部神经网络',
-        '↑ 画布上方层级路径（全部星系 › 领域 › 文件夹 › 文件 › 内部）里带 ↑ 的项都可以点回更大星系',
-        '搜索框输入文件名：回车进入它的星系网络；匹配的领域 / 文件夹会用琥珀色虚线圈标出',
-        '滚轮缩放 · 拖动空白平移 · 拖动天体可手动摆位 · F 适应视野',
-      ];
-  for (const line of lines) ul.appendChild(make('li', '', line));
-  box.appendChild(ul);
-  els.detail.appendChild(box);
-  if (scope === 'file' && state.mapId) {
-    const actions = make('div', 'gd-actions');
-    const inside = make('button', 'btn primary', '↓ 进入内部神经网络（文件内部 · 更小星系）');
-    inside.type = 'button';
-    inside.title = '以当前文件为根节点，向外一层层展开神经元树（可折叠）';
-    inside.addEventListener('click', () => enterInsideFile(state.mapId));
-    actions.appendChild(inside);
-    els.detail.appendChild(actions);
+  const data = state.data;
+  if (!data) return;
+  if (scope === 'domains') {
+    els.detail.appendChild(homeHead('全部星系 · 信息预览', '#7db0ff'));
+    const c = data.counts || {};
+    const doms = [...(data.domains || [])].sort((a, b) => (b.fileCount || 0) - (a.fileCount || 0));
+    els.detail.appendChild(make('div', 'gd-topic', `全部 ${data.maps?.length || 0} 个文件 · ${doms.length} 个领域`));
+    const meta = make('div', 'gd-meta');
+    meta.appendChild(make('span', '', `${fmt((data.maps || []).reduce((s, m) => s + (m.nodeCount || 0), 0))} 个节点`));
+    meta.appendChild(make('span', '', `${c.mapLinks ?? 0} 组文件间双链`));
+    meta.appendChild(make('span', '', `画布 ${state.edges.length} 组跨领域连线`));
+    els.detail.appendChild(meta);
+    els.detail.appendChild(make('div', 'gd-hint', '领域只是文件分组（归属）；发光弧线才是双链：跨领域文件之间的跳转链接。悬停下方领域可在画布上高亮它；单击在右侧预览该领域详情（再点「进入这个星系」）；双击领域行或点击画布星系进入。'));
+    els.detail.appendChild(make('div', 'gd-section', `领域（${doms.length} 个 · 单击预览，双击进入）`));
+    const list = make('div', 'gd-rel');
+    for (const d of doms) {
+      const row = make('button', 'gd-rel-row');
+      row.type = 'button';
+      row.appendChild(make('span', 'dir', '✦'));
+      row.appendChild(make('span', 'txt', d.label || d.key));
+      row.appendChild(make('span', 'mp', `${d.fileCount || 0} 文件`));
+      row.title = `${d.title || d.key} · ${d.fileCount || 0} 个文件 · ${fmt(d.nodeCount || 0)} 个节点 · 单击预览 · 双击进入`;
+      row.addEventListener('mouseenter', () => { if (state.byKey.has('domain:' + d.key)) { state.hoverKey = 'domain:' + d.key; draw(); } });
+      row.addEventListener('mouseleave', () => { if (state.hoverKey === 'domain:' + d.key) { state.hoverKey = null; draw(); } });
+      row.addEventListener('click', () => setSelected('domain:' + d.key));
+      row.addEventListener('dblclick', () => enterDomain(d.key));
+      list.appendChild(row);
+    }
+    els.detail.appendChild(list);
+    els.detail.appendChild(make('div', 'gd-hint', '滚轮缩放 · 拖动空白平移 · 拖天体可摆位 · F 适应视野 · Ctrl+K 搜索文件；右键任意星系 / 文件有更多操作（在主视图打开、参考窗、进入等）。'));
+    return;
   }
+  if (scope === 'file') {
+    const m = state.mapsById.get(state.mapId) || data.map;
+    if (!m) return;
+    const rel = state.relIndex.get(m.id) || new Map();
+    let total = 0;
+    for (const r of rel.values()) total += r.strength;
+    els.detail.appendChild(homeHead('当前文件 · 信息预览', '#7db0ff'));
+    els.detail.appendChild(make('div', 'gd-topic', m.title || '（未命名文件）'));
+    els.detail.appendChild(make('div', 'gd-path', m.folder || '未分类'));
+    const meta = make('div', 'gd-meta');
+    meta.appendChild(make('span', '', `${fmt(m.nodeCount || 0)} 个节点`));
+    meta.appendChild(make('span', '', `${rel.size} 个关联文件`));
+    meta.appendChild(make('span', '', `${total} 条跨文件双链`));
+    els.detail.appendChild(meta);
+    const actions = make('div', 'gd-actions');
+    const inside = make('button', 'btn primary', '↓ 进入文件双链图谱（更小星系）');
+    inside.type = 'button';
+    inside.title = '只显示跳转双链：本文件节点 ↔ 被链接到的其他文件节点';
+    inside.addEventListener('click', () => enterInsideFile(m.id));
+    actions.appendChild(inside);
+    const open = make('button', 'btn', '↗ 在主视图打开这个文件（整理视图）');
+    open.type = 'button';
+    open.addEventListener('click', () => openMapInMain({ mapId: m.id, topic: m.title || '', kind: 'map' }));
+    actions.appendChild(open);
+    const ref = make('button', 'btn', '🪟 在新窗口打开参考窗');
+    ref.type = 'button';
+    ref.addEventListener('click', () => openRefForMap(m.id));
+    actions.appendChild(ref);
+    els.detail.appendChild(actions);
+    els.detail.appendChild(make('div', 'gd-hint', '发光弧线和数字是跨文件双链的条数；单击关联文件在右侧看对应神经元，双击进入它的星系网络。点画布中心或上方按钮继续进入文件双链图谱（文件内部节点级双链）。'));
+    return;
+  }
+  // 文件双链图谱 · 信息预览 / 空态
+  const map = data.map || {};
+  const c = data.counts || {};
+  els.detail.appendChild(homeHead('文件双链图谱 · 信息预览', '#7db0ff'));
+  els.detail.appendChild(make('div', 'gd-topic', map.title || '（未命名文件）'));
+  els.detail.appendChild(make('div', 'gd-path', (map.folder || '未分类') + ' · 只显示跳转双链，不显示脑图父子层级'));
+  const meta = make('div', 'gd-meta');
+  meta.appendChild(make('span', '', `${c.linkedNodes ?? 0} 个双链节点（本文件 ${c.localNodes ?? 0} · 外部 ${c.externalNodes ?? 0}）`));
+  meta.appendChild(make('span', '', `${c.links ?? 0} 条双链（跨文件 ${c.crossLinks ?? 0} · 文件内 ${c.internalLinks ?? 0}）`));
+  if (c.bidirectionalLinks) meta.appendChild(make('span', '', `${c.bidirectionalLinks} 条双向`));
+  if (c.inlineLinks) meta.appendChild(make('span', '', `${c.inlineLinks} 条行内链接`));
+  if (c.truncated) meta.appendChild(make('span', '', `全量 ${c.totalNodes} 节点 / ${c.totalLinks} 条，显示双链最密集部分`));
+  els.detail.appendChild(meta);
+  const actions = make('div', 'gd-actions');
+  const open = make('button', 'btn', '↗ 在主视图打开这个文件（整理视图）');
+  open.type = 'button';
+  open.addEventListener('click', () => openMapInMain({ mapId: map.id || state.mapId, topic: map.title || '', kind: 'map' }));
+  actions.appendChild(open);
+  const ref = make('button', 'btn', '🪟 在新窗口打开参考窗');
+  ref.type = 'button';
+  ref.addEventListener('click', () => openRefForMap(map.id || state.mapId));
+  actions.appendChild(ref);
+  const up = make('button', 'btn', '↑ 回到文件星系网络（更大星系）');
+  up.type = 'button';
+  up.addEventListener('click', () => enterFileNetwork(map.id || state.mapId, { push: false, ctx: state.fileCrumbCtx, dir: 'out', focus: { x: state.cssW / 2, y: 40 } }));
+  actions.appendChild(up);
+  els.detail.appendChild(actions);
+  if (!(c.links > 0)) {
+    els.detail.appendChild(make('div', 'gd-rel-empty', `这个文件（共 ${fmt(c.neurons || 0)} 个神经元）还没有建立任何「跳转双链」：没有节点链接、没有行内 mindlink:// 链接，也没有其他文件链接到它。去主视图给节点加上链接后，这里就会出现双链关系图。`));
+    els.detail.appendChild(make('div', 'gd-hint', '脑图主视图侧重整理（父子层级），网络图侧重关联（只画双链）；两者互补，这里不会用父子树凑数。'));
+    return;
+  }
+  els.detail.appendChild(make('div', 'gd-hint', '圆点 = 本文件节点（按所属分支着色）；菱形 ↗ = 被链接到的其他文件节点。弧线只表示双链：单向带箭头、双向两端箭头、行内链接为虚线。单击节点在右侧看它的出链 / 入链，双击在主视图定位这个神经元。'));
+  const allLinks = data.links || [];
+  els.detail.appendChild(make('div', 'gd-section', `双链（${Math.min(60, allLinks.length)} / ${allLinks.length} 条 · 单击选中起点）`));
+  const list = make('div', 'gd-rel');
+  const label = (n) => (n.external ? `↗${n.mapTitle || '外部'} · ` : '') + (n.mark ? '🏷 ' + n.mark : n.topic);
+  for (const l of allLinks.slice(0, 60)) {
+    const s = state.linkByKey.get(l.source);
+    const t = state.linkByKey.get(l.target);
+    if (!s || !t) continue;
+    const row = make('button', 'gd-rel-row');
+    row.type = 'button';
+    row.appendChild(make('span', 'dir', l.bidirectional ? '⇄' : (l.inline ? '⇢' : '→')));
+    row.appendChild(make('span', 'txt', `${label(s)} ${l.bidirectional ? '↔' : '→'} ${label(t)}`));
+    row.appendChild(make('span', 'mp', `${l.count || 1} 条${l.inline ? ' · 行内' : ''}`));
+    row.title = `${s.topic} ${l.bidirectional ? '⇄' : '→'} ${t.topic}${l.inline ? ' · 行内链接' : ''} · 单击选中起点节点`;
+    row.addEventListener('click', () => setSelected('ln:' + l.source, { center: true }));
+    list.appendChild(row);
+  }
+  els.detail.appendChild(list);
+  if (allLinks.length > 60) els.detail.appendChild(make('div', 'gd-hint', `还有 ${allLinks.length - 60} 条没列出：用上方搜索框搜节点，或点任意节点在右侧看它的完整出链 / 入链。`));
 }
 
 function renderSearchPanel() {
@@ -2472,10 +3327,12 @@ function renderSearchPanel() {
   els.detail.appendChild(make('div', 'gd-hint', state.scope === 'domains'
     ? '点结果进入它的星系网络（或按回车进入第一个）。'
     : state.scope === 'outline'
-      ? '点结果自动进入它所在的层级并定位（或按回车定位第一个）。'
+      ? '在双链图谱里定位这个节点并选中（或按回车定位第一个）。'
       : '点结果在图中定位；在文件夹分组里会选中分组并在下方列出成员。'));
   if (!hits.length) {
-    els.detail.appendChild(make('div', 'gd-rel-empty', '没有标题、文件夹或领域包含这些关键词的文件。'));
+    els.detail.appendChild(make('div', 'gd-rel-empty', state.scope === 'outline'
+      ? '当前双链图谱里没有匹配的节点（可以搜节点标题、标记名、分支名或外部文件名）。'
+      : '没有标题、文件夹或领域包含这些关键词的文件。'));
     return;
   }
   els.detail.appendChild(make('div', 'gd-section', hits.length > SEARCH_LIMIT ? `匹配（列出前 ${SEARCH_LIMIT} 个）` : '匹配'));
@@ -2483,13 +3340,13 @@ function renderSearchPanel() {
   for (const m of hits.slice(0, SEARCH_LIMIT)) {
     const row = make('button', 'gd-rel-row gd-hit');
     row.type = 'button';
-    row.appendChild(make('span', 'gd-hit-title', state.scope === 'outline' ? (m._outline.label || m.title) : (m.title || '（未命名文件）')));
+    row.appendChild(make('span', 'gd-hit-title', state.scope === 'outline' ? ((m._ln.mark ? '🏷 ' : '') + (m._ln.mark || m.title)) : (m.title || '（未命名文件）')));
     let sub = '';
-    if (state.scope === 'outline') sub = `第 ${m._outline.depth + 1} 层 · ${m._outline.raw.count || 1} 个节点` + (m._outline.raw.mark ? ' · 🏷 已标记' : '');
+    if (state.scope === 'outline') sub = m._ln.external ? `↗ ${m._ln.mapTitle || '其他文件'} · 出 ${m._ln.out} / 入 ${m._ln.in}` : `${m._ln.section ? m._ln.section + ' · ' : ''}出 ${m._ln.out} / 入 ${m._ln.in}`;
     else sub = m.folder || '未分类';
     row.appendChild(make('span', 'gd-hit-path', sub));
     if (state.scope === 'file' && m.id !== state.mapId) row.title = `${m.folder || '未分类'} · 与当前文件 ${relStrength(state.mapId, m.id)} 条链接`;
-    else row.title = state.scope === 'outline' ? `${m._outline.label || m.title}（第 ${m._outline.depth + 1} 层）` : (m.folder || '未分类');
+    else row.title = state.scope === 'outline' ? `${m._ln.topic}${m._ln.external ? '（外部文件：' + (m._ln.mapTitle || '') + '）' : ''} · ${m._ln.degree} 条双链` : (m.folder || '未分类');
     row.addEventListener('click', () => onSearchPick(m));
     list.appendChild(row);
   }
@@ -2759,9 +3616,9 @@ function renderFileDetail(node) {
 
   const actions = make('div', 'gd-actions');
   if (isCenter) {
-    const inside = make('button', 'btn primary', '↓ 进入内部神经网络（文件内部 · 更小星系）');
+    const inside = make('button', 'btn primary', '↓ 进入文件双链图谱（文件内部 · 更小星系）');
     inside.type = 'button';
-    inside.title = '以当前文件为根节点，向外一层层展开神经元树（支持折叠）；点画布中心文件星系也可以进入';
+    inside.title = '只显示跳转双链：本文件参与双链的节点 ↔ 被链接到的其他文件节点；不显示脑图父子层级';
     inside.addEventListener('click', () => enterInsideFile(m.id));
     actions.appendChild(inside);
     actions.appendChild(make('div', 'gd-current', '正在看这个文件的星系网络 · 点中心星系继续往里跳'));
@@ -2826,176 +3683,99 @@ function renderFileDetail(node) {
   } else if (inFileScope && isCenter && (state.data?.maps || []).length) {
     const grouped = (state.data?.maps || []).length > RELATED_DIRECT_MAX;
     els.detail.appendChild(make('div', 'gd-hint', grouped
-      ? '关联文件较多，已按文件夹归成「关联文件夹星系」：点画布上的文件夹星系拉近进入，里面是组内文件恒星；再点 / 双击单个文件进入它的星系网络。单击某个文件恒星仍可在右侧看它与当前文件的神经元对应。点中心文件星系进入文件内部神经网络。'
-      : '点一个关联文件（画布上的恒星，或上面的「关联文件」列表）看它与当前文件具体哪些神经元在对应；双击或右侧按钮进入它的星系网络。点中心文件星系进入文件内部神经网络。'));
+      ? '关联文件较多，已按文件夹归成「关联文件夹星系」：点画布上的文件夹星系拉近进入，里面是组内文件恒星；再点 / 双击单个文件进入它的星系网络。单击某个文件恒星仍可在右侧看它与当前文件的神经元对应。点中心文件星系进入文件双链图谱。'
+      : '点一个关联文件（画布上的恒星，或上面的「关联文件」列表）看它与当前文件具体哪些神经元在对应；双击或右侧按钮进入它的星系网络。点中心文件星系进入文件双链图谱。'));
   }
 }
 
-function appendOutlineLinks(rawId) {
-  const set = state.outlineLinkAdj.get(rawId);
-  if (!set || !set.size) return;
-  els.detail.appendChild(make('div', 'gd-section', `知识链接（${set.size} 条 · 点一下定位到对方）`));
-  const list = make('div', 'gd-rel');
-  let n = 0;
-  for (const other of set) {
-    const e = state.outlineIndex.get(other);
-    if (!e) continue;
-    if (n++ >= 40) break;
-    const row = make('button', 'gd-rel-row');
-    row.type = 'button';
-    row.appendChild(make('span', 'dir', '↔'));
-    row.appendChild(make('span', 'txt', `${e.raw.mark ? '🏷 ' : ''}${e.label || e.raw.topic || '节点'}`));
-    row.appendChild(make('span', 'mp', `第 ${e.depth + 1} 层`));
-    row.title = '点击展开到它并定位';
-    row.addEventListener('click', () => revealOutline(other));
-    list.appendChild(row);
-  }
-  els.detail.appendChild(list);
-  if (set.size > 40) els.detail.appendChild(make('div', 'gd-hint', `还有 ${set.size - 40} 条链接没列出；在画布上放大或悬停节点可看到高亮连线。`));
-}
-
-function appendOutlineKids(kids, limit = 100) {
-  const list = make('div', 'gd-rel');
-  for (const c of kids.slice(0, limit)) {
-    const ce = state.outlineIndex.get(c.id);
-    const row = make('button', 'gd-rel-row');
-    row.type = 'button';
-    const has = Boolean(ce?.hasChildren);
-    row.appendChild(make('span', 'dir', has ? '＋' : '·'));
-    row.appendChild(make('span', 'txt', `${c.mark ? '🏷 ' : ''}${c.mark || c.topic || '（空主题）'}`));
-    row.appendChild(make('span', 'mp', has ? `${c.count || 1} 节点` : '神经元'));
-    row.title = has ? '点击定位（再点画布节点可展开 / 收起）' : '点击定位这个神经元';
-    row.addEventListener('click', () => revealOutline(c.id));
-    list.appendChild(row);
-  }
-  els.detail.appendChild(list);
-  if (kids.length > limit) els.detail.appendChild(make('div', 'gd-hint', `还有 ${kids.length - limit} 个直接子节点没列出，用上方搜索框可直达。`));
-}
-
-function renderOutlineDetail(node) {
-  const map = state.data.map;
-  const raw = state.outlineRawById.get(node.outlineId);
-  const kids = outlineKidsOf(raw);
-  if (node.oKind === 'root') {
-    els.detail.appendChild(detailHead('文件内部神经网络 · 根节点', node.color));
-    els.detail.appendChild(make('div', 'gd-topic', map.title || '（未命名文件）'));
-    els.detail.appendChild(make('div', 'gd-path', map.folder || '未分类'));
-    const meta = make('div', 'gd-meta');
-    meta.appendChild(make('span', '', `共 ${fmt(node.count)} 个节点`));
-    meta.appendChild(make('span', '', `已展开 ${Math.max(0, state.outlineExpanded.size - 1)} 个分支`));
-    meta.appendChild(make('span', '', `当前显示 ${state.nodes.length} 个节点`));
-    meta.appendChild(make('span', '', `${state.outlineLinks.length} 条内部知识链接`));
-    if (state.data.counts?.marked) meta.appendChild(make('span', '', `${state.data.counts.marked} 个 🏷 标记`));
-    els.detail.appendChild(meta);
-    const actions = make('div', 'gd-actions');
-    const up = make('button', 'btn primary', '↑ 回到文件星系网络（更大星系）');
-    up.type = 'button';
-    up.addEventListener('click', () => enterFileNetwork(map.id, { push: false, ctx: state.fileCrumbCtx, dir: 'out', focus: { x: state.cssW / 2, y: 40 } }));
-    actions.appendChild(up);
-    const open = make('button', 'btn', '↗ 在主视图打开这个文件');
-    open.type = 'button';
-    open.addEventListener('click', () => openMapInMain({ mapId: map.id, topic: map.title || '', kind: 'map' }));
-    actions.appendChild(open);
-    const ref = make('button', 'btn', '🪟 在新窗口打开参考窗');
-    ref.type = 'button';
-    ref.addEventListener('click', () => openRefForMap(map.id));
-    actions.appendChild(ref);
-    if (state.outlineExpanded.size > 1 || state.outlineLimits.size > 0) {
-      const collapse = make('button', 'btn', '↺ 收起所有已展开的分支');
-      collapse.type = 'button';
-      collapse.title = '只保留根节点和一级知识点（再点节点可重新逐层展开）';
-      collapse.addEventListener('click', () => {
-        const fp = { x: state.cssW / 2, y: state.cssH / 2 };
-        transitionInto(() => {
-          state.outlineExpanded = new Set([state.data.outline.id]);
-          state.outlineLimits = new Map();
-          state.selectedKey = 'o:' + state.data.outline.id;
-          state.pairToken++;
-          els.app.classList.toggle('has-sel', true);
-          buildView();
-        }, { dir: 'out', focus: fp });
-        toast('↑ 已收起所有分支：只显示根节点和一圈一级知识点');
-      });
-      actions.appendChild(collapse);
-    }
-    els.detail.appendChild(actions);
-    els.detail.appendChild(make('div', 'gd-hint', '从根节点出发，一圈是一级知识点，向外一层层发散。点有子节点的节点：展开它的下一层；再点已展开的节点：收起这一支。每个分支节点右上角的「＋ / −」也可以切换。虚线发光弧线是文件内部知识链接；节点标题下方的数字是这一支的节点总数。'));
-    els.detail.appendChild(make('div', 'gd-section', `一级知识点（${kids.length} 个）`));
-    appendOutlineKids(kids, 80);
-    return;
-  }
-  if (node.hasChildren) {
-    els.detail.appendChild(detailHead(node.marked ? '🏷 已标记分支神经元' : `分支神经元 · ${node.expanded ? '已展开' : '已收起'}`, node.color));
-    els.detail.appendChild(make('div', 'gd-topic', node.marked ? `🏷 ${node.mark}` : node.topic));
-    if (node.marked && node.topic !== node.mark) els.detail.appendChild(make('div', 'gd-path', '原标题：' + node.topic));
-    const meta = make('div', 'gd-meta');
-    meta.appendChild(make('span', '', `第 ${node.depth + 1} 层`));
-    meta.appendChild(make('span', '', `${fmt(node.count)} 个节点（含全部子节点）`));
-    meta.appendChild(make('span', '', `${node.kidsCount} 个直接子节点`));
-    if (node.expanded) meta.appendChild(make('span', '', `当前显示 ${node.shownKids} 个${node.hiddenKids ? ` · 还有 ${node.hiddenKids} 个未显示` : ''}`));
-    if (node.marked) meta.appendChild(make('span', '', '🏷 已打标记'));
-    els.detail.appendChild(meta);
-    const actions = make('div', 'gd-actions');
-    const toggle = make('button', 'btn primary', node.expanded
-      ? `↑ 收起这一支（${node.shownKids} 个子节点）`
-      : `↓ 展开下一层（${Math.min(node.kidsCount, Math.max(INSIDE_KIDS_FIRST, state.outlineLimits.get(node.outlineId) || 0))} 个子节点，向外发散）`);
-    toggle.type = 'button';
-    toggle.addEventListener('click', () => toggleOutlineNode(node.outlineId));
-    actions.appendChild(toggle);
-    const loc = make('button', 'btn', '🎯 在主视图定位这个神经元');
-    loc.type = 'button';
-    loc.addEventListener('click', () => showNodeInMainView({ mapId: node.mapId, nodeId: node.outlineId, topic: node.topic }));
-    actions.appendChild(loc);
-    const ref = make('button', 'btn', '🪟 在新窗口打开参考窗');
-    ref.type = 'button';
-    ref.addEventListener('click', () => openRefForMap(node.mapId, node.outlineId));
-    actions.appendChild(ref);
-    els.detail.appendChild(actions);
-    els.detail.appendChild(make('div', 'gd-hint', node.expanded
-      ? '这一支已展开：子节点在画布外圈发散排布。点节点本身或按钮可收起；点子节点继续向外展开下一层。'
-      : '这一支目前收起：点节点本身或按钮，把它的直接子节点向外一层展开；更深层可继续逐层点开。'));
-    appendOutlineLinks(node.outlineId);
-    els.detail.appendChild(make('div', 'gd-section', `直接子节点（${kids.length} 个 · 点一下定位）`));
-    appendOutlineKids(kids, 100);
-    return;
-  }
-  // 叶子神经元
-  els.detail.appendChild(detailHead(node.marked ? '🏷 已标记神经元' : '神经元', node.color));
-  els.detail.appendChild(make('div', 'gd-topic', node.marked ? `🏷 ${node.mark}` : node.topic));
-  if (node.marked && node.topic !== node.mark) els.detail.appendChild(make('div', 'gd-path', '原标题：' + node.topic));
+/** 双链节点详情：只列出链 / 入链（不列父子）；可主视图定位、打开文件 / 参考窗 */
+function renderLinkNodeDetail(node) {
+  const data = state.data;
+  const map = data.map || {};
+  const isExt = Boolean(node.external);
+  const where = isExt
+    ? `外部文件：${node.mapTitle || '其他文件'}${node.path ? ' › ' + node.path : ''}`
+    : (node.path ? `路径：${node.path}` : '本文件 · 顶层 / 根节点');
+  els.detail.appendChild(detailHead(isExt ? '双链节点 · 外部文件' : '双链节点 · 本文件', node.color));
+  els.detail.appendChild(make('div', 'gd-topic', node.mark ? `🏷 ${node.mark}` : node.topic));
+  if (node.mark && node.mark !== node.topic) els.detail.appendChild(make('div', 'gd-path', '原标题：' + node.topic));
+  els.detail.appendChild(make('div', 'gd-path', where));
   const meta = make('div', 'gd-meta');
-  meta.appendChild(make('span', '', `第 ${node.depth + 1} 层`));
-  meta.appendChild(make('span', '', `属于《${map.title}》`));
-  if (node.marked) meta.appendChild(make('span', '', '🏷 已打标记'));
+  meta.appendChild(make('span', '', `出链 ${node.out}`));
+  meta.appendChild(make('span', '', `入链 ${node.in}`));
+  meta.appendChild(make('span', '', `共 ${node.degree} 条双链`));
+  if (node.mark) meta.appendChild(make('span', '', '🏷 已打标记'));
+  meta.appendChild(make('span', '', isExt ? '↗ 属于其他文件' : `属于《${map.title || ''}》`));
   els.detail.appendChild(meta);
   const actions = make('div', 'gd-actions');
   const go = make('button', 'btn primary', '🎯 在主视图定位这个神经元');
   go.type = 'button';
-  go.addEventListener('click', () => showNodeInMainView({ mapId: map.id, nodeId: node.outlineId, topic: node.topic }));
+  go.title = isExt ? `打开《${node.mapTitle || '目标文件'}》并跳到这个节点` : '让主视图跳到当前文件并聚焦这个节点';
+  go.addEventListener('click', () => showNodeInMainView({ mapId: node.mapId, nodeId: node.nodeId, topic: node.topic }));
   actions.appendChild(go);
+  const open = make('button', 'btn', isExt ? `↗ 在主视图打开「${truncate(node.mapTitle || '外部文件', 12)}」` : '↗ 在主视图打开这个文件');
+  open.type = 'button';
+  open.addEventListener('click', () => openMapInMain({ mapId: node.mapId, topic: node.mapTitle || node.topic, kind: 'map' }));
+  actions.appendChild(open);
   const ref = make('button', 'btn', '🪟 在新窗口打开参考窗');
   ref.type = 'button';
-  ref.addEventListener('click', () => openRefForMap(map.id, node.outlineId));
+  ref.addEventListener('click', () => openRefForMap(node.mapId, node.nodeId));
   actions.appendChild(ref);
   els.detail.appendChild(actions);
-  els.detail.appendChild(make('div', 'gd-hint', '这是最末端的知识点（没有子节点）。在主视图里右键这个节点可以打 / 取消 🏷 标记；点上方层级路径里的文件 / 内部网络 / 分支可回到上层。'));
-  appendOutlineLinks(node.outlineId);
+  els.detail.appendChild(make('div', 'gd-hint', '双链有方向：→ 是这个节点指向对方，← 是对方指向它，⇄ 是双向；行内 mindlink:// 链接用虚线 / ⇢。点下面任意一行可选中并居中那个节点；双击节点或在主视图定位。'));
+
+  // 从可见双链边汇总该节点的出链 / 入链
+  const outRows = [];
+  const inRows = [];
+  for (const e of state.edges) {
+    if (!e.link) continue;
+    const otherId = e.source === node.id ? e.target : (e.target === node.id ? e.source : null);
+    if (!otherId) continue;
+    const other = state.byKey.get(otherId);
+    if (!other) continue;
+    const outgoing = e.source === node.id;
+    let dir;
+    if (e.bidirectional) dir = '⇄';
+    else if (e.inline) dir = outgoing ? '⇢' : '⇠';
+    else dir = outgoing ? '→' : '←';
+    const row = { other, e, dir };
+    if (e.bidirectional) { outRows.push(row); inRows.push(row); }
+    else if (outgoing) outRows.push(row);
+    else inRows.push(row);
+  }
+  const uniq = (rows) => {
+    const seen = new Set();
+    const out = [];
+    for (const r of rows) {
+      if (seen.has(r.other.lkey)) continue;
+      seen.add(r.other.lkey);
+      out.push(r);
+    }
+    return out;
+  };
+  const addList = (title, rows, emptyText) => {
+    els.detail.appendChild(make('div', 'gd-section', `${title}（${rows.length} 条）`));
+    if (!rows.length) { els.detail.appendChild(make('div', 'gd-rel-empty', emptyText)); return; }
+    const list = make('div', 'gd-rel');
+    for (const r of rows.slice(0, 60)) {
+      const o = r.other;
+      const row = make('button', 'gd-rel-row');
+      row.type = 'button';
+      row.appendChild(make('span', 'dir', r.dir));
+      row.appendChild(make('span', 'txt', `${o.external ? '↗ ' : ''}${o.mark ? '🏷 ' + o.mark : o.topic}`));
+      row.appendChild(make('span', 'mp', `${r.e.weight > 1 ? '×' + r.e.weight + ' · ' : ''}${o.external ? (o.mapTitle || '外部文件') : (o.section || '本文件')}`));
+      row.title = `${o.topic}${o.external ? '（外部文件：' + (o.mapTitle || '') + '）' : ''}${r.e.inline ? ' · 行内链接' : ''} · 单击在图中选中并居中它`;
+      row.addEventListener('click', () => { revealLinkNode(o.lkey, { silent: true }); toast(`已选中「${truncate(o.topic, 16)}」`); });
+      list.appendChild(row);
+    }
+    els.detail.appendChild(list);
+    if (rows.length > 60) els.detail.appendChild(make('div', 'gd-hint', `还有 ${rows.length - 60} 条没列出。`));
+  };
+  addList('链接到（出链）', uniq(outRows), '这个节点没有指向其他节点的双链。');
+  addList('被链接（入链）', uniq(inRows), '没有其他节点链接到这个节点。');
 }
 
 function renderMoreDetail(node) {
-  if (node.moreKind === 'outlineKids') {
-    els.detail.appendChild(detailHead('还有更多子节点', node.color || '#8fa3c8'));
-    els.detail.appendChild(make('div', 'gd-topic', node.topic));
-    const parent = state.outlineIndex.get(node.outlineParentId);
-    els.detail.appendChild(make('div', 'gd-hint', `「${truncate(parent?.label || parent?.raw?.topic || '', 16)}」的直接子节点较多（共 ${parent?.raw?.children?.length || 0} 个），画布分批显示：点下面的按钮再显示下一批；也可以直接用上方搜索框直达某个节点。`));
-    const actions = make('div', 'gd-actions');
-    const more = make('button', 'btn primary', `↓ 再显示 ${Math.min(INSIDE_KIDS_STEP, node.hiddenKids || INSIDE_KIDS_STEP)} 个子节点`);
-    more.type = 'button';
-    more.addEventListener('click', () => expandOutlineMore(node.outlineParentId));
-    actions.appendChild(more);
-    els.detail.appendChild(actions);
-    return;
-  }
   els.detail.appendChild(detailHead('更多', node.color || '#8fa3c8'));
   els.detail.appendChild(make('div', 'gd-topic', node.topic));
   if (node.moreKind === 'groups') {
@@ -3028,14 +3808,15 @@ function renderMoreDetail(node) {
 
 function renderDetail() {
   els.detail.innerHTML = '';
-  if (state.search) { renderSearchPanel(); return; }
+  if (state.search) { renderSearchPanel(); refreshPreview(); return; }
   const node = state.selectedKey ? state.byKey.get(state.selectedKey) : null;
-  if (!node) { renderPlaceholder(); return; }
+  if (!node) { renderPlaceholder(); refreshPreview(); return; }
   if (node.kind === 'more') renderMoreDetail(node);
   else if (node.kind === 'domain') renderDomainDetail(node);
   else if (node.kind === 'group') renderGroupDetail(node);
-  else if (node.kind === 'onode') renderOutlineDetail(node);
+  else if (node.kind === 'lnode') renderLinkNodeDetail(node);
   else renderFileDetail(node);
+  refreshPreview();
 }
 
 // ---------------- 统计行 ----------------
@@ -3053,24 +3834,27 @@ function renderStats() {
       const fg = relatedGroupMeta(state.fileFocusGroup);
       text = `《${c.title}》· 关联文件夹星系「${fg?.label || ''}」· ${fg?.files.length || 0} 个文件 · 点单个文件进入它的星系网络 · 点上方「文件」↑ 回上层`;
     } else {
-      text = `《${c.title}》· ${related.length} 个关联文件 · 共 ${total} 条知识链接`;
+      text = `《${c.title}》· ${related.length} 个关联文件 · 共 ${total} 条跨文件双链`;
       if (related.length > RELATED_DIRECT_MAX) {
         const groups = new Set(related.map((m) => m.group)).size;
         text += ` · 已按文件夹归成 ${groups} 个关联文件夹星系（↓ 点文件夹进入看文件，直到单个文件）`;
       } else if (!related.length) {
-        text += ' · 这个文件暂时没有跨文件知识链接 · 点中心星系 ↓ 进入内部神经网络';
+        text += ' · 这个文件暂时没有跨文件双链 · 点中心星系 ↓ 进入文件双链图谱';
       } else {
-        text += ' · 点中心星系 ↓ 进入内部神经网络 · 单击关联文件看对应 · 双击进入它的网络';
+        text += ' · 点中心星系 ↓ 进入文件双链图谱 · 单击关联文件看对应 · 双击进入它的网络';
       }
     }
   } else if (data.scope === 'outline') {
     const c = data.counts || {};
-    const expandedBranches = Math.max(0, state.outlineExpanded.size - 1);
-    let maxDepth = 0;
-    for (const n of state.nodes) if ((n.depth || 0) > maxDepth) maxDepth = n.depth;
-    text = `《${data.map.title}》· 共 ${fmt(c.neurons || 0)} 个节点 · 内部神经网络 · 已展开 ${expandedBranches} 个分支 · 显示 ${state.nodes.length} 个节点 / 最深第 ${maxDepth + 1} 层`;
-    if (c.knowledgeLinks) text += ` · ${c.knowledgeLinks} 条内部知识链接`;
-    if (c.marked) text += ` · ${c.marked} 个 🏷 标记`;
+    if (!c.links) {
+      text = `《${data.map.title}》· 双链图谱 · 共 ${fmt(c.neurons || 0)} 个神经元 · 还没有任何跳转双链（不显示脑图父子层级）`;
+    } else {
+      text = `《${data.map.title}》· 双链图谱 · ${c.linkedNodes} 个节点（本文件 ${c.localNodes} · 外部 ${c.externalNodes}）· ${c.links} 条双链（跨文件 ${c.crossLinks} · 文件内 ${c.internalLinks}）`;
+      if (c.bidirectionalLinks) text += ` · ${c.bidirectionalLinks} 条双向`;
+      if (c.inlineLinks) text += ` · ${c.inlineLinks} 条行内`;
+      if (c.truncated) text += ` · 全量 ${c.totalNodes} 节点 / ${c.totalLinks} 条，显示双链最密集部分`;
+      if (c.marked) text += ` · ${c.marked} 个 🏷 标记`;
+    }
   } else {
     const c = data.counts || {};
     const dk = [...state.expandedDomains][0] || null;
@@ -3084,6 +3868,7 @@ function renderStats() {
       text = `领域星系「${d?.label || dk}」· ${d?.fileCount || 0} 个文件 · 点文件夹 / 文件继续进入`;
     }
   }
+  if (state.focusMode && state.focusSet) text += ` · 🎯 聚焦 ${readFocusDepth()} 层（显示 ${state.focusSet.size} 个节点）`;
   if (state.search && state.searchHits) {
     text += state.searchHits.length
       ? ` · 搜索「${state.search}」匹配 ${state.searchHits.length} 个`
@@ -3121,7 +3906,7 @@ function openNodeMenu(node, x, y) {
   if (node.kind === 'map') {
     const isCenter = state.scope === 'file' && state.mapId === node.mapId && !state.fileFocusGroup;
     if (isCenter) {
-      add('↓ 进入内部神经网络（文件内部 · 更小星系）', () => enterInsideFile(node.mapId), '从根节点出发向外逐层展开神经元树，可折叠');
+      add('↓ 进入文件双链图谱（文件内部 · 更小星系）', () => enterInsideFile(node.mapId), '只显示跳转双链：本文件节点 ↔ 被链接到的其他文件节点');
       add('↗ 在主视图打开这个文件', () => openMapInMain(node), '让已打开的主视图跳到这个文件，不新开窗口');
       add('🪟 在新窗口打开参考窗', () => openRefForMap(node.mapId), '用独立的完整窗口打开这个文件');
     } else {
@@ -3146,24 +3931,18 @@ function openNodeMenu(node, x, y) {
     } else {
       add('📂 打开详情', () => setSelected(node.id), '在右侧看节点详情');
     }
-  } else if (node.kind === 'onode') {
-    if (node.oKind === 'root') {
-      add('↑ 回到文件星系网络（更大星系）', () => enterFileNetwork(node.mapId, { push: false, ctx: state.fileCrumbCtx, dir: 'out', focus: { x: state.cssW / 2, y: 40 } }));
-      add('↗ 在主视图打开这个文件', () => openMapInMain({ mapId: node.mapId, topic: node.topic, kind: 'map' }));
-      add('🪟 在新窗口打开参考窗', () => openRefForMap(node.mapId));
-    } else if (node.hasChildren) {
-      add(node.expanded ? `↑ 收起这一支（${node.shownKids} 个子节点）` : `↓ 展开下一层（${node.kidsCount} 个子节点，向外发散）`, () => toggleOutlineNode(node.outlineId), node.expanded ? '镜头向外收回到整体，隐藏子节点' : '镜头拉近，子节点在外圈按扇区发散排布');
-      add('🎯 在主视图定位这个节点', () => showNodeInMainView({ mapId: node.mapId, nodeId: node.outlineId, topic: node.topic }), '让已打开的主视图跳到这个节点并聚焦');
-      add('🪟 在新窗口打开参考窗', () => openRefForMap(node.mapId, node.outlineId));
-    } else {
-      add('🎯 在主视图定位这个神经元', () => showNodeInMainView({ mapId: node.mapId, nodeId: node.outlineId, topic: node.topic }), '让已打开的主视图跳到这个节点并聚焦');
-      add('🪟 在新窗口打开参考窗', () => openRefForMap(node.mapId, node.outlineId));
-    }
+  } else if (node.kind === 'lnode') {
+    add('🎯 在主视图定位这个神经元', () => showNodeInMainView({ mapId: node.mapId, nodeId: node.nodeId, topic: node.topic }), node.external ? `打开《${node.mapTitle || '目标文件'}》并聚焦这个节点` : '让已打开的主视图跳到这个节点并聚焦');
+    add(node.external ? `↗ 在主视图打开「${truncate(node.mapTitle || '外部文件', 12)}」` : '↗ 在主视图打开这个文件', () => openMapInMain({ mapId: node.mapId, topic: node.mapTitle || node.topic, kind: 'map' }), '让已打开的主视图跳到这个文件');
+    add('🪟 在新窗口打开参考窗', () => openRefForMap(node.mapId, node.nodeId));
+    add('📂 打开详情（出链 / 入链）', () => setSelected(node.id), '在右侧看它链接到谁 / 被谁链接');
+    add(state.linkFrom === node.id ? '✖ 取消建链' : '🔗 链接到另一个节点（双向）…', () => (state.linkFrom === node.id ? cancelLinkMode(true) : startLinkMode(node.id)), '再点另一个双链节点，直接建立双向双链（两边都能互相跳转）');
   } else if (node.kind === 'more') {
-    if (node.moreKind === 'outlineKids') {
-      add('↓ 再显示下一批子节点', () => expandOutlineMore(node.outlineParentId), '分批显示这个节点其余的子节点');
-    }
-    add('📂 打开详情', () => setSelected(node.id), '查看其余没有画出来的文件夹 / 文件 / 子节点');
+    add('📂 打开详情', () => setSelected(node.id), '查看其余没有画出来的文件夹 / 文件');
+  }
+  if (['lnode', 'map', 'domain', 'group'].includes(node.kind)) {
+    add(`🎯 聚焦此节点（沿双链 ${readFocusDepth()} 层）`, () => { setSelected(node.id); enterFocus(node.id); }, '只显示从它出发沿双链 N 层能到达的链条网络');
+    if (state.focusMode) add('↩ 退出聚焦（显示全部）', () => exitFocus(true), '取消聚焦，恢复显示全部节点');
   }
   menu.classList.remove('hidden');
   const rect = menu.getBoundingClientRect();
@@ -3254,10 +4033,22 @@ function onPointerMove(e) {
   if (nextHover !== state.hoverKey) {
     state.hoverKey = nextHover;
     els.canvas.classList.toggle('on-node', Boolean(node));
+    if (node && node.kind === 'lnode' && !state.linkFrom) { hideTipOnly(); showHoverCard(node.id); }
+    else hideHoverCard();
     draw();
   }
-  if (node) showTip(node, sx, sy);
-  else hideTip();
+  if (node) {
+    if (node.kind === 'lnode' && !state.linkFrom) {
+      // 双链节点：显示鼠标跟随的内容预览卡（图片 / 富文本 / 附件 / 备注），不再叠加小提示
+      hideTipOnly();
+      positionHoverCard(sx, sy);
+    } else {
+      hideHoverCard();
+      showTip(node, sx, sy);
+    }
+  } else {
+    hideTip();
+  }
 }
 
 const clickGuard = { key: '', at: 0 };
@@ -3269,11 +4060,13 @@ function handleNodeClick(key) {
   if (key === clickGuard.key && now - clickGuard.at < 300) return;
   clickGuard.key = key;
   clickGuard.at = now;
-  if (node.kind === 'more') {
-    if (node.moreKind === 'outlineKids') expandOutlineMore(node.outlineParentId);
-    else setSelected(key);
+  if (state.linkFrom) {
+    if (key === state.linkFrom) { cancelLinkMode(true); return; }
+    if (node.kind !== 'lnode') { toast('请点击另一个双链节点（双链只在节点之间建立）'); return; }
+    createLinkBetween(state.linkFrom, key);
     return;
   }
+  if (node.kind === 'more') { setSelected(key); return; }
   if (node.kind === 'domain') { toggleDomain(node.key); return; }
   if (node.kind === 'group') {
     if (state.scope === 'domains') {
@@ -3289,14 +4082,13 @@ function handleNodeClick(key) {
     setSelected(key);
     return;
   }
-  if (node.kind === 'onode') {
-    if (node.oKind === 'root') { setSelected(key); return; }
-    if (node.hasChildren) { toggleOutlineNode(node.outlineId); return; }
+  if (node.kind === 'lnode') {
+    if (state.focusMode && state.focusRoot !== key && state.rerootOnClick) { setSelected(key); enterFocus(key); return; }
     setSelected(key);
     return;
   }
   if (node.kind === 'map' && state.scope === 'file' && !state.fileFocusGroup && state.mapId === node.mapId && node.isCenter) {
-    // 文件星系中心：点它继续往里面跳一层 → 文件内部神经网络
+    // 文件星系中心：点它继续往里面跳一层 → 文件双链图谱（只画双链）
     enterInsideFile(node.mapId);
     return;
   }
@@ -3315,7 +4107,8 @@ function bindEvents() {
     if (drag.kind === 'node') {
       if (!drag.moved) handleNodeClick(drag.key);
     } else if (drag.kind === 'pan' && !drag.moved) {
-      setSelected(null);
+      if (state.linkFrom) cancelLinkMode(true);
+      else setSelected(null);
     }
   });
   els.canvas.addEventListener('pointercancel', () => { state.drag = null; els.canvas.classList.remove('dragging'); });
@@ -3329,14 +4122,16 @@ function bindEvents() {
     const rect = els.canvas.getBoundingClientRect();
     const node = hitTest(e.clientX - rect.left, e.clientY - rect.top);
     if (!node) return;
+    // 单击若已经切换了图（如点中心星系进入双链图谱），双击的第二次命中在另一张图上：忽略
+    if (clickGuard.key && node.id !== clickGuard.key && performance.now() - clickGuard.at < 600) return;
     if (node.kind === 'map') {
       if (state.scope === 'file' && state.mapId === node.mapId && !state.fileFocusGroup) return;
       enterFileNetwork(node.mapId, { push: true, dir: 'in' });
-    } else if (node.kind === 'onode') {
-      if (node.hasChildren) return; // 单击已经展开 / 收起
-      if (node.oKind !== 'root') showNodeInMainView({ mapId: node.mapId, nodeId: node.outlineId, topic: node.topic });
-    } else if (node.kind === 'more' && node.moreKind === 'outlineKids') {
-      expandOutlineMore(node.outlineParentId);
+    } else if (node.kind === 'lnode') {
+      // 双击双链节点：在主视图定位这个神经元（外部节点会同时打开它的文件）
+      showNodeInMainView({ mapId: node.mapId, nodeId: node.nodeId, topic: node.topic });
+    } else if (node.kind === 'more') {
+      setSelected(node.id);
     }
   });
   els.canvas.addEventListener('contextmenu', (e) => {
@@ -3369,6 +4164,47 @@ function bindEvents() {
 
   document.addEventListener('mousedown', (e) => {
     if (!e.target.closest?.('#gNodeMenu')) closeNodeMenu();
+    if (!e.target.closest?.('#gAssetMenu')) closeGraphAssetMenu();
+  });
+  els.assetMenu?.addEventListener('mousedown', (e) => { e.preventDefault(); e.stopPropagation(); });
+
+  // ---------- 预览卡 / 灯箱 / 视频与文档查看器（恢复旧版：单击内置打开，Shift+单击用系统默认程序） ----------
+  window.addEventListener('keydown', (e) => { if (e.key === 'Shift') setShiftHeld(true); }, true);
+  window.addEventListener('keyup', (e) => { if (e.key === 'Shift') setShiftHeld(false); }, true);
+  window.addEventListener('blur', () => setShiftHeld(false));
+  els.lbClose?.addEventListener('click', (e) => { e.stopPropagation(); closeGraphLightbox(); });
+  els.lbOpen?.addEventListener('click', (e) => {
+    e.stopPropagation();
+    if (state.lightboxSrc) openExternally(state.lightboxSrc, els.lbCaption?.textContent || '图片');
+  });
+  els.lightbox?.addEventListener('click', (e) => {
+    if (e.target === els.lightbox) { closeGraphLightbox(); return; }
+    if (e.shiftKey && state.lightboxSrc) openExternally(state.lightboxSrc, els.lbCaption?.textContent || '图片');
+  });
+  els.mediaModalClose?.addEventListener('click', closeGraphModal);
+  els.mediaModalExternal?.addEventListener('click', () => {
+    const item = state.mediaModalItem;
+    if (!item) return;
+    if (item.kind === 'url') window.open(item.url, '_blank', 'noopener');
+    else openExternally(item.url, item.name || item.title || els.mediaModalTitle?.textContent || '附件');
+  });
+  els.mediaModal?.addEventListener('mousedown', (e) => { if (e.target === els.mediaModal) closeGraphModal(); });
+
+  // 聚焦层数 / 勾选状态记忆
+  try {
+    const saved = Number(localStorage.getItem('mindlink.graphFocusDepth'));
+    if (Number.isFinite(saved) && saved >= 1 && saved <= 6 && els.depth) els.depth.value = String(Math.round(saved));
+    state.rerootOnClick = localStorage.getItem('mindlink.graphReroot') === '1';
+  } catch { /* ignore */ }
+  els.depth?.addEventListener('change', () => {
+    const v = readFocusDepth();
+    if (els.depth) els.depth.value = String(v);
+    try { localStorage.setItem('mindlink.graphFocusDepth', String(v)); } catch { /* ignore */ }
+    if (state.focusMode) applyFocusFilter({ fit: true });
+  });
+  els.focusBtn?.addEventListener('click', () => {
+    if (state.focusMode) exitFocus(true);
+    else enterFocus();
   });
 
   els.search.addEventListener('input', () => {
@@ -3401,16 +4237,17 @@ function bindEvents() {
       return;
     }
     closeNodeMenu();
+    closeGraphAssetMenu();
     hideTip();
     cancelAnim();
+    resetFocus();
+    cancelLinkMode();
     state.selectedKey = null;
     state.hoverKey = null;
     state.navBack = [];
     state.pos.clear();
     state.fileCrumbCtx = null;
     state.fileFocusGroup = null;
-    state.outlineExpanded = new Set();
-    state.outlineLimits = new Map();
     clearSearch();
     if (next !== 'domains') {
       const id = state.mapId || state.lastFileMapId;
@@ -3429,9 +4266,9 @@ function bindEvents() {
     updateScopeControls();
     loadGraph({ preserve: false, animate: true, dir });
     toast(next === 'file'
-      ? '当前文件 · 星系网络（点中心星系 ↓ 进入内部神经网络）'
+      ? '当前文件 · 星系网络（点中心星系 ↓ 进入文件双链图谱）'
       : next === 'outline'
-        ? '↓ 当前文件 · 内部神经网络（根 → 一圈知识点 → 点节点逐层展开 / 收起）'
+        ? '↓ 当前文件 · 双链图谱（只画跳转双链：本文件节点 ↔ 被链接到的其他文件节点）'
         : '全部文件 · 星系总览（点击星系 ↓ 进入更小星系，顶部层级 ↑ 返回）');
   });
 
@@ -3457,8 +4294,13 @@ function bindEvents() {
       return;
     }
     if (e.key === 'Escape') {
+      if (els.lightbox && !els.lightbox.classList.contains('hidden')) { closeGraphLightbox(); return; }
+      if (els.mediaModal && !els.mediaModal.classList.contains('hidden')) { closeGraphModal(); return; }
+      if (els.assetMenu && !els.assetMenu.classList.contains('hidden')) { closeGraphAssetMenu(); return; }
       if (els.nodeMenu && !els.nodeMenu.classList.contains('hidden')) { closeNodeMenu(); return; }
       if (typing) return;
+      if (state.linkFrom) { cancelLinkMode(true); return; }
+      if (state.focusMode) { exitFocus(true); return; }
       hideTip();
       const trail = buildCrumbs();
       const selected = state.selectedKey ? state.byKey.get(state.selectedKey) : null;
@@ -3466,7 +4308,7 @@ function bindEvents() {
         if (!selected) return false;
         if (state.scope === 'domains') return (selected.kind === 'domain' && selected.expanded) || (Boolean(state.focusGroupKey) && selected.kind === 'group' && selected.isCore);
         if (state.scope === 'file') return (selected.kind === 'map' && selected.isCenter) || Boolean(selected.isCore);
-        if (state.scope === 'outline') return selected.oKind === 'root';
+        if (state.scope === 'outline') return false; // 双链节点都不是"中心"，Esc 先取消选中
         return false;
       })();
       if (selected && !isCore) { setSelected(null); return; }
@@ -3517,8 +4359,7 @@ function updateNavUI() {
   if (has) {
     const prev = state.navBack[state.navBack.length - 1];
     const title = prev.scope === 'file' && prev.mapId ? (state.mapsById.get(prev.mapId)?.title || '上一个文件')
-      : prev.scope === 'outline' ? '上一个文件的章节结构' : '领域总览';
-    els.back.title = `返回：${title}`;
+      : prev.scope === 'outline' ? '上一个文件的双链图谱' : '领域总览';    els.back.title = `返回：${title}`;
   }
 }
 
@@ -3559,6 +4400,7 @@ async function loadGraph({ preserve = false, notify = false, silent = false, ani
     state.scope = data.scope === 'file' ? 'file' : data.scope === 'outline' ? 'outline' : 'domains';
     if (state.scope === 'file' || state.scope === 'outline') state.lastFileMapId = state.mapId;
     indexData(data);
+    state.mapCache.clear(); // 内容预览缓存随每次同步刷新重建，避免显示旧内容
     if (state.scope === 'domains') {
       const keys = new Set((data.domains || []).map((d) => d.key));
       state.expandedDomains = new Set([...state.expandedDomains].filter((k) => keys.has(k)));
@@ -3568,37 +4410,40 @@ async function loadGraph({ preserve = false, notify = false, silent = false, ani
       state.fileFocusGroup = null;
     } else if (state.scope === 'outline') {
       state.fileFocusGroup = null;
-      if (!preserve) {
-        state.outlineExpanded = new Set([data.outline.id]);
-        state.outlineLimits = new Map();
-        state.selectedKey = null;
-      } else {
-        const valid = new Set();
-        for (const id of state.outlineExpanded) if ((state.outlineIndex.get(id)?.depth || 0) > 0) valid.add(id);
-        valid.add(data.outline.id);
-        state.outlineExpanded = valid;
-        if (state.outlineLimits.size) {
-          const lim = new Map();
-          for (const [id, v] of state.outlineLimits) if (state.outlineIndex.has(id)) lim.set(id, v);
-          state.outlineLimits = lim;
-        }
-        if (state.selectedKey && state.selectedKey.startsWith('o:') && !state.outlineIndex.has(state.selectedKey.slice(2))) state.selectedKey = null;
-      }
+      if (!preserve) state.selectedKey = null;
+      else if (state.selectedKey && state.selectedKey.startsWith('ln:') && !(data.nodes || []).some((n) => n.key === state.selectedKey.slice(3))) state.selectedKey = null;
     } else {
       // 文件范围：保留（或清空）关联文件夹钻取状态
       if (!preserve) state.fileFocusGroup = null;
       else if (state.fileFocusGroup && !relatedGroupMeta(state.fileFocusGroup)) state.fileFocusGroup = null;
     }
-    if (!preserve) state.pos.clear();
+    if (!preserve) { state.pos.clear(); resetFocus(); }
     resizeCanvas();
     buildView();
     updateScopeControls();
+    // 右侧「信息预览」：进入星系后若没选中任何对象，自动选中当前星系中心（当前文件 / 领域核 / 文件夹核）
+    if (!state.selectedKey || !state.byKey.has(state.selectedKey)) {
+      let core = null;
+      if (state.scope === 'file') core = state.fileFocusGroup ? 'group:' + state.fileFocusGroup : (state.mapId ? 'map:' + state.mapId : null);
+      else if (state.scope === 'domains' && state.expandedDomains.size) core = state.focusGroupKey ? 'group:' + state.focusGroupKey : 'domain:' + [...state.expandedDomains][0];
+      if (core && state.byKey.has(core)) {
+        state.selectedKey = core;
+        els.app.classList.add('has-sel');
+      } else {
+        state.selectedKey = null;
+        els.app.classList.remove('has-sel');
+      }
+      state.pairToken++;
+      renderCrumbs();
+      renderDetail();
+    }
     if (animate) fitView({ animate: true, dir, focus });
     else if (!preserve) fitView();
     else draw();
+    renderModeBar();
     if (notify) {
       if (data.scope === 'file') toast(`已刷新：《${data.map.title}》· ${(data.maps || []).length} 个关联文件`);
-      else if (data.scope === 'outline') toast(`已刷新：《${data.map.title}》· ${fmt(data.counts?.neurons || 0)} 个节点`);
+      else if (data.scope === 'outline') toast(`已刷新：《${data.map.title}》· ${data.counts?.links || 0} 条双链 / ${data.counts?.linkedNodes || 0} 个节点`);
       else toast(`已刷新：${data.maps.length} 个文件 · ${data.domains.length} 个领域`);
     }
   } catch (err) {
@@ -3644,20 +4489,13 @@ function boot() {
     enterDomain(key) { enterDomain(key); },
     enterGroup(key, opts) { enterGroup(key, opts); },
     exitDomains() { exitDomainsToAll(); },
-    // 文件内部神经网络
-    toggleOutline(rawId, opts) { return toggleOutlineNode(rawId, opts); },
-    expandNode(rawId, opts) {
-      const e = state.outlineIndex.get(rawId);
-      if (e && (e.raw.children || []).length && !state.outlineExpanded.has(rawId)) return toggleOutlineNode(rawId, opts);
-      return false;
-    },
-    collapseNode(rawId, opts) {
-      if (state.outlineExpanded.has(rawId) && state.data?.outline?.id !== rawId) return toggleOutlineNode(rawId, opts);
-      return false;
-    },
-    revealNode(rawId, opts) { revealOutline(rawId, opts); },
-    expandMore(parentRawId, opts) { expandOutlineMore(parentRawId, opts); },
-    focusRoot(opts) { focusOutlineRoot(opts); },
+    // 文件双链图谱（只画跳转双链；没有父子展开 / 折叠）
+    revealLink(lkey, opts) { return revealLinkNode(lkey, opts); },
+    selectLink(lkey, opts) { const id = 'ln:' + lkey; if (!state.byKey.has(id)) return false; setSelected(id, opts); return true; },
+    linkInfo() { return { nodes: state.nodes.filter((n) => n.kind === 'lnode').length, links: state.edges.filter((e) => e.link).length, counts: state.data?.counts || {} }; },
+    enterFocus(key) { enterFocus(key); },
+    exitFocus(showToast = true) { exitFocus(Boolean(showToast)); },
+    focusState() { return { on: Boolean(state.focusMode), root: state.focusRoot, size: state.focusSet?.size || 0, depth: readFocusDepth() }; },
     // 文件星系 / 关联文件夹
     openFile(id, ctx = null, opts = {}) { enterFileNetwork(id, { push: true, ctx, ...opts }); },
     enterInside(id, opts = {}) { return enterInsideFile(id, opts); },
