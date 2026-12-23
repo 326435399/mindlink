@@ -35,6 +35,7 @@ npm test           # 仓库层 + HTTP 接口 + 网络图 + SSE 同步测试
 | 库条目（左侧 Neuron 列表） | 单击在当前窗口打开；**Shift+单击**在新参考窗口打开（不改变当前窗口） |
 | 资料（图片 / 视频 / 文档 / 视频链接…） | **统一规则（`public/materials.js` 注册表，所有现有与未来新增类型通用）**：**单击 = 用内嵌方式打开**（视频在节点内直接播放；图片 / GIF 在脑图原位放大；文档 / 视频链接在资料窗口内嵌查看）；**`Shift+单击` = 在资料窗口打开**（视频 / 图片升级到资料窗口）；**右键才有「用系统默认程序打开」**（链接用浏览器）；**「拖到资料窗口打开」已取消**（资料不可拖动）。新增类型在注册表登记一次即可获得识别、标签图标、策略与资料窗口回退；视频 / 图片 / 文档 / 链接 / 右侧附件行全部走同一策略 |
 | 顶栏「文件 ▾」 | 文件相关集中在一个下拉菜单：`fm-new` 新建脑图 / `fm-open` 打开（`.lcyx` / `.mlpack` / 旧 `.neuron`，`Ctrl+O`）/ `fm-import` 导入 XMind / `fm-save` 保存（`Ctrl+S`）/ `fm-saveas` 另存为 `.lcyx` 单文件（`Ctrl+Shift+S`）/ `fm-trash` **回收站…**；「保存」按钮（`#btnSave`）常驻顶栏右侧，立即保存当前脑图（编辑节点文字时会拦下提示，未改动提示已是最新）；打开 / 导入也支持把文件拖进窗口 |
+| 保存失败重试与关闭保护 | 保存请求**串行**（同一时间只有一个 `PUT` 在飞；后到的等前一个落盘再按最新内容写，切图 / 刷新链接前 `flushSave` 也会等在飞保存落盘）；遇到临时故障（磁盘 / 同步盘 / 杀毒短暂占用文件、服务 500、连接中断）状态栏显示「保存失败，稍后自动重试…」并按 2s → 4s → 8s → 15s 退避自动重试直到成功（成功 toast「已自动重新保存成功」；4xx 不重试；切换文件 / 删除 / 成功即停；正在输入节点文字时顺延）；有未保存修改或保存请求在飞时关闭 / 刷新窗口会先确认（浏览器原生「离开此页？」；Windows 桌面版原生对话框「继续编辑 / 仍然关闭」）。服务端写盘统一走 `atomicWriteFileSync`（同目录临时文件 + rename），Windows 上 rename 被短暂占用（`EPERM` / `EBUSY` / `EACCES`）退避重试 4 次（最多多等 450ms），失败清理临时文件、`vault.save` 回滚内存字段、`PUT /api/maps/:id` 返回 500（非 400） |
 | 删除与回收站（软删除） | 删除 Neuron（左栏条目 `×`）不再直接删文件：`vault.delete` 先把 `.mind.json` 移进 `vault/.trash/`（`<时间戳>-<原文件名>`，最多保留最近 200 条，不进列表 / 搜索 / 备份），再清理其它图里指向它的链接；`GET /api/trash` 列出、`POST /api/trash/restore { entry }` 放回库并重新加载（保留节点 / 备注 / 书签 / 文件夹，原 ID 冲突返回 409、损坏条目 400 / 不存在 404、拒绝路径穿越）。界面：`文件 ▾ → 🗑 回收站…` 弹窗列出标题·文件夹·节点数·大小·删除时间，点「恢复」即回库；恢复后原先指向它的跨图链接不会自动恢复 |
 | 离线知识点导出（HTML） | **节点右键 →「📦 导出离线知识点（HTML）」** 只导出该节点分支；**左侧库文件右键 →「📦 导出离线知识点（HTML）…」** 导出整张文件。生成**单个自包含 HTML**（零外部依赖，手机 / 电脑浏览器直接离线打开）：内嵌节点富文本 / 备注 / 标记 / 标签、图片（base64，点击全屏放大）、Markdown / TXT / Word 正文、小视频（base64 可播）、PDF 原件、包内节点锚点跳转；跨文件 / 分支外节点降级为不可点引用；自带移动端搜索框、折叠子节点、节点图片放大与回到顶部；超过内嵌预算（单视频 12MB / 总量约 32MB）的较大附件跳过并明确标注；桌面版走原生「另存为」对话框 |
 | 拆分为新脑图（保留链接） | 节点右键 →「🗂 拆分为新脑图（保留链接）」：当前节点及全部子节点移入同文件夹的新脑图（标题取节点首行，含备注 / 图片 / 附件 / 多行文字）；原位置留下链接节点（首行标题 + `hyperLink` 指向新图根，单击跳转），与新图根双向互链；书签随子树迁移；内部 / 外部链接自动改指新图；根节点不可拆分 |
@@ -146,7 +147,7 @@ npm test           # 仓库层 + HTTP 接口 + 网络图 + SSE 同步测试
 - 备份导出能力保留在服务端 `GET /api/export`（.mlpack：全部 Neuron + 全部附件），「打开」可整包恢复；顶栏「导出全部」按钮已移除
 
 ### 数据与存储
-- 每张图一个文件：`vault/<标题>-<4位ID>.mind.json`，UTF-8、缩进 JSON；原子写入（tmp + rename），0.5s 防抖自动保存
+- 每张图一个文件：`vault/<标题>-<4位ID>.mind.json`，UTF-8、缩进 JSON；原子写入（`atomicWriteFileSync`：同目录临时文件 + rename，Windows 目标被短暂占用时退避重试，失败清理临时文件且原文件不变），0.5s 防抖自动保存；保存失败自动退避重试并在关闭窗口前确认
 - 附件存 `vault/assets/<sha256前20位>.<ext>`（按内容去重）
 - 导入 `.xmind`（新版 zip + content.json）：保留标题 / 备注 / 标签 / 超链接 / 内部图片，多画布拆成多张图；**命名优先用导入的文件名**（单画布 = 文件名；多画布 = `文件名 - 画布名`，画布名是「画布 1 / Canvas 1 / Sheet 1 / 未命名」等默认值时用 `文件名`、`文件名 2`…；没有文件名时默认画布名退回根主题）
 - 附件上传：视频等大文件由服务端**流式写入临时文件**再按内容哈希移入 `assets/`（不整块读入内存，默认单个附件上限 20GB，`MINDLINK_MAX_UPLOAD_MB` 可调）；图片 / 文档照常即时处理
@@ -244,7 +245,7 @@ docs/台账.md             踩坑与正确做法台账
 | GET | `/api/maps` | Neuron 列表（按更新时间倒序） |
 | POST | `/api/maps` | 新建 `{title}` |
 | GET | `/api/maps/:id` | 取完整 Neuron + `resolvedLinks` + `incomingLinks`（指向本图各节点的入链聚合，供角标 / 右键菜单） |
-| PUT | `/api/maps/:id` | 保存 `{title, data, links}`；请求头 `X-MindLink-Client` 用于跳过自身广播 |
+| PUT | `/api/maps/:id` | 保存 `{title, data, links, bookmarks}`；请求头 `X-MindLink-Client` 用于跳过自身广播；写盘失败（磁盘被占用 / 无权限 / 空间不足）返回 **500** 且内存与磁盘都保持旧版本（回滚），前端据此自动重试 |
 | DELETE | `/api/maps/:id` | 删除并清理引用 |
 | GET | `/api/search?q=` | 全库搜索 |
 | GET | `/api/backlinks?mapId=&nodeId=` | 反向链接 |
@@ -267,6 +268,13 @@ docs/台账.md             踩坑与正确做法台账
 - **自写确定式环形 / 扇形布局 + Canvas 星系绘制**：网络图不需要引入 d3 或物理模拟；每个星系层只排当前这一层的节点，层级切换用镜头平滑缩放转场
 
 ## 验证记录（2026-12-23，最新）
+
+- **夜间第 4 轮（2026-12-24 02:00，保存链路防丢加固 · 夜间自主改进）**：
+  - **保存请求串行化**：`public/app.js` 的 `saveNow()` 走 `saveQueue` 串行队列（同一时间只允许一个 `PUT` 在飞，后到的保存等前一个结束后再按最新内容写），`doSaveNow(mapId)` 落盘响应只在仍停留同一脑图时才覆盖 `links / resolvedLinks / incomingLinks`；`flushSave()` 在没有脏数据时也 `await saveQueue`，切图 / 刷新链接前不再读到旧内容。
+  - **保存失败自动退避重试**：`doSaveNow` 失败时保持 `dirty`，若为临时故障（网络中断 / 5xx / 408 / 429，`api()` 抛出的错误带 `status`）则状态栏显示「保存失败，稍后自动重试…」并按 2s → 4s → 8s → 15s（封顶）自动重试；成功提示「已自动重新保存成功（之前保存失败的内容已落盘）」，切图 / 远程删除 / 成功即停，正在输入节点文字时顺延；4xx 不重试（只显示「保存失败」）。
+  - **关闭 / 刷新前确认**：有未保存修改或保存请求在飞时，主窗口触发 `beforeunload`（浏览器版弹原生「离开此页？」；嵌入 iframe 不拦截）；`desktop/main.cjs` 用 `app.on('browser-window-created')` 监听 `will-prevent-unload`，Electron 下弹原生对话框「还有修改没有保存成功 / 继续编辑 / 仍然关闭」，选「仍然关闭」才 `event.preventDefault()` 放行。
+  - **服务端写盘加固**：`server/vault.js` 抽取 `atomicWriteFileSync(file, data, {encoding})`（同目录临时文件 + rename；失败清理临时文件）统一 `write / writeFolders / _flushIndex / _flushSearchIndex / saveAsset / importBackupBuffer` 6 处；Windows 上 rename 抛 `EPERM / EBUSY / EACCES` 时退避重试 4 次（30/60/120/240ms）；`vault.save()` 写盘失败回滚内存字段（标题 / data / links / bookmarks / updatedAt），保证内存与磁盘旧版本一致；`PUT /api/maps/:id` 写盘失败返回 500（非 400）。
+  - 测试：`npm test` **79/79**（新增原子写重试 / 耗尽 / 非临时错误 1 项、HTTP 保存失败 500 且旧版本不变 / 恢复后可保存 1 项）；`node tools/e2e-full.mjs --out kb/nightly/e2e-2026-12-24-02.md` **60/60**（新增 **C34**：首次保存 500 → 状态栏「保存失败，稍后自动重试…」/ toast 说明 → 不点任何按钮 2s 后自动重试落盘并提示；`beforeunload` 脏时拦截 / 干净时放行；并发两次 `saveNow()` 时 `maxConcurrent = 1`）。
 
 - **第 32 轮（0.3.7，XMind 多行标题粘贴修复 + 节点右键拆分新脑图保留链接）：**
   - **XMind 粘贴多行标题错位修复**：根因两处——① XMind 纯文本大纲格式是「前导 Tab 表层级 + 节点标题原样拼接」，多行标题换行后的后续行没有 Tab 前缀，被误判成同级 / 错位节点；② 新版 XMind 把剪贴板缓存写在 IndexedDB LevelDB（`*.indexeddb.leveldb/000123.log` 的 WriteBatch），旧实现只扫 blob 文件 → 缓存未命中而降级纯文本。修复：`server/xmind-clipboard.js` 增加 LevelDB 日志解析（32KB 块 / 跨块重组 / WriteBatch 提取 / `.ldb` 兜底）并保留 blob 兼容；`parseClipboardOutline` 改为**优先 HTML 大纲**（`<p>` 内换行与嵌套层级完整）再退回纯文本；`test/xmind-clipboard.test.js` 增 LevelDB 用例、`e2e C9b`（LevelDB 缓存命中 + 缓存失配 HTML 回退：多行节点保持 1 个节点、层级正确、图片还原）
