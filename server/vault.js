@@ -575,6 +575,14 @@ function noteSnippet(text, terms, max = 72) {
   return (start > 0 ? '…' : '') + clean.slice(start, end) + (end < clean.length ? '…' : '');
 }
 
+// XMind 图片引用 → 给用户看的短名（data: 内嵌图没有文件名；xap:resources/a/b.png 取文件名）
+function xmindImageLabel(src) {
+  const s = String(src || '');
+  if (/^data:/i.test(s)) return '内嵌图片';
+  const tail = s.replace(/^xap:/i, '').split(/[\\/]/).filter(Boolean).pop();
+  return tail || s.slice(0, 60) || '未知图片';
+}
+
 function extractXmindNote(t) {
   const n = t?.notes;
   if (!n) return '';
@@ -3057,13 +3065,37 @@ export class Vault {
   importXmindBuffer(buffer, opts = {}) {
     const filename = typeof opts === 'string' ? opts : String(opts?.filename || '');
     const folder = typeof opts === 'object' ? normalizeFolderPath(opts?.folder || '') : '';
+    // 可选出参：调用方传 opts.report = {} 时，把导入明细（目前是图片缺失 / 失败）写回 report.images
+    const report = typeof opts === 'object' && opts?.report && typeof opts.report === 'object' ? opts.report : null;
     let zipEntries = null;
     try {
       zipEntries = unzipSync(new Uint8Array(buffer));
     } catch {
       zipEntries = null;
     }
-    const sheets = parseXmindBuffer(buffer, (src) => (zipEntries ? this.resolveXmindImage(src, zipEntries) : null));
+    // 图片引用了却不在 .xmind 包里 / 读取保存失败：不再只打 console.warn 静默丢图，计入导入明细交给调用方提示用户
+    const images = { total: 0, imported: 0, missing: [], failed: [] };
+    const resolveImage = zipEntries
+      ? (src) => {
+          if (typeof src !== 'string' || !src) return null;
+          images.total++;
+          try {
+            const resolved = this.resolveXmindImage(src, zipEntries);
+            if (resolved) {
+              images.imported++;
+              return resolved;
+            }
+            images.missing.push(xmindImageLabel(src));
+            return null;
+          } catch (err) {
+            const image = xmindImageLabel(src);
+            console.warn('[vault] 读取 xmind 图片失败:', src, err?.message || err);
+            images.failed.push({ image, error: String(err?.message || err) });
+            return null;
+          }
+        }
+      : null;
+    const sheets = parseXmindBuffer(buffer, resolveImage);
     const fileBase = importFileBase(filename);
     const total = sheets.length;
     const created = [];
@@ -3073,6 +3105,7 @@ export class Vault {
       const rec = this.createRecord(title, sheet.rootNode, { folder });
       created.push(this.summary(rec));
     });
+    if (report) report.images = images;
     return created;
   }
 
@@ -3080,7 +3113,8 @@ export class Vault {
     const full = path.resolve(String(filePath || ''));
     if (!fs.existsSync(full)) throw new Error(`文件不存在：${full}`);
     const folder = typeof opts === 'object' ? opts.folder : opts;
-    return this.importXmindBuffer(fs.readFileSync(full), { filename: path.basename(full), folder });
+    const report = typeof opts === 'object' ? opts.report : undefined;
+    return this.importXmindBuffer(fs.readFileSync(full), { filename: path.basename(full), folder, report });
   }
 
   /** 导出备份包（.mlpack = zip）：全部或单张脑图 + 所需附件，换电脑可完整恢复 */

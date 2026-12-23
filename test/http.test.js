@@ -387,6 +387,43 @@ test('HTTP API：导入 .xmind 用上传文件名命名（X-MindLink-Filename）
   }
 });
 
+test('HTTP API：导入 .xmind 响应带图片明细（缺失 / 失败不再静默）', async () => {
+  const { base, stop } = await startServer();
+  try {
+    const sheets = [
+      {
+        id: 's1',
+        title: '带缺失图片',
+        rootTopic: {
+          id: 'r',
+          title: '根',
+          children: { attached: [{ id: 'c1', title: '有图节点', image: { src: 'xap:resources/ghost.png' } }] },
+        },
+      },
+    ];
+    const zipBuf = Buffer.from(zipSync({ 'content.json': strToU8(JSON.stringify(sheets)) }));
+    const res = await fetch(`${base}/api/import/xmind`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/octet-stream' },
+      body: zipBuf,
+    });
+    assert.equal(res.status, 201);
+    const data = await res.json();
+    assert.equal(data.created.length, 1);
+    assert.equal(data.images.total, 1);
+    assert.equal(data.images.imported, 0);
+    assert.deepEqual(data.images.missing, ['ghost.png']);
+    assert.deepEqual(data.images.failed, []);
+    // 没有图片的 .xmind 也返回同样形状的明细
+    const plain = Buffer.from(zipSync({ 'content.json': strToU8(JSON.stringify([{ id: 's2', title: '无图', rootTopic: { id: 'r2', title: '根2' } }])) }));
+    const res2 = await fetch(`${base}/api/import/xmind`, { method: 'POST', headers: { 'Content-Type': 'application/octet-stream' }, body: plain });
+    const data2 = await res2.json();
+    assert.deepEqual(data2.images, { total: 0, imported: 0, missing: [], failed: [] });
+  } finally {
+    await stop();
+  }
+});
+
 test('HTTP API：单文件另存（.lcyx）、重新打开、库文件夹信息与定位接口', async () => {
   const { base, stop } = await startServer();
   const other = await startServer();

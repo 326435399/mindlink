@@ -405,6 +405,61 @@ test('导入带图片与 GIF 的 xmind：资源落到 assets，节点 image 带�
   assert.equal(results.length, 1);
 });
 
+test('导入 xmind 图片缺失 / 读取失败：计入导入明细，其余内容照常导入', () => {
+  const { vault } = tempVault();
+  const content = [
+    {
+      id: 'sheet-report',
+      title: '图片异常',
+      rootTopic: {
+        id: 'root',
+        title: '根主题',
+        children: {
+          attached: [
+            { id: 'ok', title: '正常图片', image: { src: 'xap:resources/pic.png' } },
+            { id: 'missing', title: '缺失图片', image: { src: 'xap:resources/not-in-zip.png' } },
+            { id: 'bad', title: '坏内嵌图', image: { src: 'data:image/png,%E0%A4%A' } },
+            { id: 'plain', title: '普通节点' },
+          ],
+        },
+      },
+    },
+  ];
+  const zipBuf = Buffer.from(
+    zipSync({
+      'content.json': strToU8(JSON.stringify(content)),
+      'resources/pic.png': fakePng(40, 20),
+    })
+  );
+  const report = {};
+  const created = vault.importXmindBuffer(zipBuf, { filename: '图片异常.xmind', report });
+  assert.equal(created.length, 1);
+  // 3 个带图引用：1 成功 / 1 包里缺资源 / 1 内嵌 data URI 解码失败
+  assert.equal(report.images.total, 3);
+  assert.equal(report.images.imported, 1);
+  assert.deepEqual(report.images.missing, ['not-in-zip.png']);
+  assert.equal(report.images.failed.length, 1);
+  assert.equal(report.images.failed[0].image, '内嵌图片');
+  assert.ok(report.images.failed[0].error);
+  // 图片异常不影响文字与正常图片
+  const map = vault.get(created[0].id);
+  const [okNode, missNode, badNode, plainNode] = map.data.nodeData.children;
+  assert.match(okNode.image.url, /^\/assets\/.+\.png$/);
+  assert.equal(missNode.image, undefined);
+  assert.equal(missNode.topic, '缺失图片');
+  assert.equal(badNode.image, undefined);
+  assert.equal(badNode.topic, '坏内嵌图');
+  assert.equal(plainNode.topic, '普通节点');
+
+  // importXmindPath 也要把 report 透传下去
+  const file = path.join(tempVault().dir, '图片异常.xmind');
+  fs.writeFileSync(file, zipBuf);
+  const report2 = {};
+  vault.importXmindPath(file, { folder: '导入/异常', report: report2 });
+  assert.equal(report2.images.total, 3);
+  assert.deepEqual(report2.images.missing, ['not-in-zip.png']);
+});
+
 function backupManifest(zipBuf) {
   const zip = unzipSync(new Uint8Array(zipBuf));
   return { zip, manifest: JSON.parse(Buffer.from(zip['mindlink-backup.json']).toString('utf8')) };

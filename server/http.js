@@ -819,10 +819,12 @@ export function createHttpServer(vault) {
       if (method === 'POST' && pathname === '/api/import/xmind') {
         const type = String(req.headers['content-type'] || '');
         let created;
+        // 导入明细（图片缺失 / 失败）随响应返回：前端据此在 toast 里提示，不再悄悄丢图
+        const importReport = {};
         if (type.includes('application/json')) {
           const body = await readJson(req);
           if (!body.path) return sendJson(res, 400, { error: '缺少 path' });
-          created = vault.importXmindPath(body.path, { folder: body.folder || '' });
+          created = vault.importXmindPath(body.path, { folder: body.folder || '', report: importReport });
         } else {
           const buf = await readBody(req);
           if (!buf.length) return sendJson(res, 400, { error: '空文件' });
@@ -832,11 +834,12 @@ export function createHttpServer(vault) {
           if (rawName) {
             try { filename = decodeURIComponent(String(rawName)); } catch { filename = String(rawName); }
           }
-          created = vault.importXmindBuffer(buf, { filename });
+          created = vault.importXmindBuffer(buf, { filename, report: importReport });
         }
         const source = clientOf(req);
         for (const m of created) broadcast({ type: 'map-created', id: m.id, title: m.title }, source);
-        return sendJson(res, 201, { created });
+        const images = importReport.images || { total: 0, imported: 0, missing: [], failed: [] };
+        return sendJson(res, 201, { created, images });
       }
 
       return sendJson(res, 404, { error: 'Not Found' });
