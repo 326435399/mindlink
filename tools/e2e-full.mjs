@@ -2200,7 +2200,7 @@ async function main() {
     }
   });
 
-  await step('C26', '顶栏「文件 ▾」文件菜单（新建 / 打开 / 导入 XMind / 保存 / 另存为 .lcyx，无导出全部）+ 「保存」按钮 + 菜单互斥 / Esc 关闭', async () => {
+  await step('C26', '顶栏「文件 ▾」文件菜单（新建 / 打开 / 导入 XMind / 保存 / 另存为 .lcyx / 回收站，无导出全部）+ 「保存」按钮 + 菜单互斥 / Esc 关闭', async () => {
     const created = await mutApi('/api/maps', jsonOpt('POST', { title: '文件菜单测试', folder: '' }));
     const data = { nodeData: { id: 'fr', topic: '文件根', children: [{ id: 'f1', topic: '文件节点一' }, { id: 'f2', topic: '文件节点二' }] }, direction: 1 };
     await mutApi('/api/maps/' + created.id, jsonOpt('PUT', { title: '文件菜单测试', data, links: {} }));
@@ -2224,7 +2224,7 @@ async function main() {
         sep: document.querySelectorAll('.file-menu .dm-sep').length,
         text: document.querySelector('.file-menu')?.textContent || '',
       }));
-      assert(fm.open && fm.items.map((i) => i.id).join(',') === 'new,open,import,save,saveas' && fm.sep >= 1 && fm.items.every((i) => i.desc), 'File 菜单项不完整（应为 新建 / 打开 / 导入 XMind / 保存 / 另存为）：' + JSON.stringify(fm));
+      assert(fm.open && fm.items.map((i) => i.id).join(',') === 'new,open,import,save,saveas,trash' && fm.sep >= 2 && fm.items.every((i) => i.desc), 'File 菜单项不完整（应为 新建 / 打开 / 导入 XMind / 保存 / 另存为 / 回收站）：' + JSON.stringify(fm));
       assert(!/导出全部|export/i.test(fm.text) && !fm.items.some((i) => i.id === 'export'), '「导出全部」已移除，不应出现在 File 菜单：' + fm.text);
       assert(fm.items.find((i) => i.id === 'open').key === 'Ctrl+O' && fm.items.find((i) => i.id === 'save').key === 'Ctrl+S' && fm.items.find((i) => i.id === 'saveas').key === 'Ctrl+Shift+S', 'File 菜单快捷键标注缺失：' + JSON.stringify(fm.items.map((i) => [i.id, i.key])));
       // Esc 关闭菜单；点外面关闭菜单
@@ -2284,7 +2284,7 @@ async function main() {
       await p.click('#libModalCancel'); await sleep(250);
       await p.evaluate(() => window.__dock.reset());
       await mutApi('/api/maps/' + created.id, { method: 'DELETE' }).catch(() => {});
-      return '文件 ▾ 菜单 5 项（新建/打开·Ctrl+O/导入 XMind/保存·Ctrl+S/另存为·Ctrl+Shift+S，无导出全部）+ 保存按钮立即保存 / 无改动 / 编辑中拦下 + 互斥与关闭 OK';
+      return '文件 ▾ 菜单 6 项（新建/打开·Ctrl+O/导入 XMind/保存·Ctrl+S/另存为·Ctrl+Shift+S/回收站，无导出全部）+ 保存按钮立即保存 / 无改动 / 编辑中拦下 + 互斥与关闭 OK';
     } finally {
       await mutApi('/api/maps/' + created.id, { method: 'DELETE' }).catch(() => {});
       for (const q of await browser.pages()) if (q !== page && q.url().includes('127.0.0.1:5241')) await q.close().catch(() => {});
@@ -2812,6 +2812,65 @@ async function main() {
     } finally {
       for (const q of await browser.pages()) if (q !== page && q.url().includes('127.0.0.1:5241')) await q.close().catch(() => {});
       for (const id of [srcMeta.id, otherMeta.id, newMapId].filter(Boolean)) await mutApi('/api/maps/' + id, { method: 'DELETE' }).catch(() => {});
+    }
+  });
+
+  await step('C31', '回收站：库条目删除 → 移入 .trash（库列表消失）→ 文件 ▾ → 回收站… 弹窗列出并一键恢复 → 节点内容回来 / 条目从回收站消失 / Esc 关闭', async () => {
+    const meta = await mutApi('/api/maps', jsonOpt('POST', { title: '回收站界面测试', folder: '' }));
+    await mutApi('/api/maps/' + meta.id, jsonOpt('PUT', {
+      title: '回收站界面测试',
+      data: { nodeData: { id: 'tr-root', topic: '回收站界面测试', children: [{ id: 'tr-c1', topic: '回收站子节点', note: '恢复后备注还在' }] }, direction: 1 },
+      links: {},
+    }));
+    const p = await newPage(`${mutBase}/?mapId=${ids.zhishi}`);
+    try {
+      await p.waitForFunction(() => window.__mindlink && document.querySelectorAll('#map .me-tpc').length > 0, { timeout: 15000 });
+      await sleep(400);
+      // 库回到根目录并刷新，找到刚建的脑图条目
+      await p.evaluate(() => document.getElementById('libCrumb')?.querySelector('.lc-home')?.click());
+      await p.click('#btnRefresh');
+      await p.waitForFunction((id) => !!document.querySelector(`#mapList .map-item[data-map-id="${id}"]`), { timeout: 8000 }, meta.id);
+      // 点条目上的 × 删除（confirm 自动接受）
+      await p.evaluate((id) => document.querySelector(`#mapList .map-item[data-map-id="${id}"] .mi-del`)?.click(), meta.id);
+      await p.waitForFunction((id) => !document.querySelector(`#mapList .map-item[data-map-id="${id}"]`), { timeout: 8000 }, meta.id);
+      const trashAfterDel = await mutApi('/api/trash');
+      const item = trashAfterDel.items.find((it) => it.id === meta.id);
+      assert(item && item.title === '回收站界面测试' && item.nodeCount === 2, '删除后回收站里应有该脑图：' + JSON.stringify(trashAfterDel.items.map((i) => [i.id, i.title, i.nodeCount])));
+      // 文件 ▾ 菜单 → 回收站… 打开弹窗
+      await p.click('#btnFile'); await sleep(220);
+      await p.waitForFunction(() => !!document.getElementById('fm-trash'), { timeout: 4000 });
+      await p.click('#fm-trash');
+      await p.waitForFunction(() => !!document.getElementById('trashModal') && document.querySelectorAll('#trashModal .trash-row').length >= 1, { timeout: 6000 });
+      const modalInfo = await p.evaluate(() => ({
+        head: document.querySelector('#trashModal .modal-head span')?.textContent || '',
+        rows: [...document.querySelectorAll('#trashModal .trash-row')].map((r) => ({ title: r.querySelector('.trash-title')?.textContent || '', meta: r.querySelector('.trash-meta')?.textContent || '' })),
+        hint: document.querySelector('#trashModal .trash-hint')?.textContent || '',
+      }));
+      const row = modalInfo.rows.find((r) => r.title.startsWith('回收站界面测试'));
+      assert(row && /2 个节点/.test(row.meta) && /删除于 \d{4}-\d{2}-\d{2}/.test(row.meta) && /\.trash/.test(modalInfo.hint), '回收站弹窗内容不对：' + JSON.stringify(modalInfo));
+      // 点「恢复」：弹窗关闭、库列表重新出现该脑图、节点与备注完整
+      await p.evaluate(() => {
+        const rowEl = [...document.querySelectorAll('#trashModal .trash-row')].find((r) => (r.querySelector('.trash-title')?.textContent || '').startsWith('回收站界面测试'));
+        rowEl?.querySelector('.trash-restore')?.click();
+      });
+      await p.waitForFunction(() => /已恢复/.test(document.getElementById('toast')?.textContent || '') && !document.getElementById('trashModal'), { timeout: 8000 });
+      await p.waitForFunction((id) => !!document.querySelector(`#mapList .map-item[data-map-id="${id}"]`), { timeout: 8000 }, meta.id);
+      const back = await apiMap(mutApi, meta.id);
+      const child = back.data.nodeData.children?.find((c) => c.id === 'tr-c1');
+      assert(child && child.topic === '回收站子节点' && child.note === '恢复后备注还在', '恢复后节点 / 备注丢失：' + JSON.stringify(back.data.nodeData));
+      assert(!(await mutApi('/api/trash')).items.some((it) => it.id === meta.id), '恢复后回收站里不应再有该脑图');
+      // 再打开：刚恢复的条目已不在列表里；Esc 关闭弹窗
+      await p.click('#btnFile'); await sleep(220);
+      await p.click('#fm-trash');
+      await p.waitForFunction(() => !!document.getElementById('trashModal'), { timeout: 5000 });
+      const stillListed = await p.evaluate(() => [...document.querySelectorAll('#trashModal .trash-title')].some((e) => (e.textContent || '').startsWith('回收站界面测试')));
+      assert(!stillListed, '已恢复的脑图不应再出现在回收站列表里');
+      await p.keyboard.press('Escape'); await sleep(200);
+      assert(await p.evaluate(() => !document.getElementById('trashModal')), 'Esc 未关闭回收站弹窗');
+      return `删除 → .trash → 弹窗列出「${row.title}」（${row.meta}）→ 恢复后节点 / 备注完整、库列表刷新、条目从回收站消失、Esc 关闭 OK`;
+    } finally {
+      await p.close().catch(() => {});
+      await mutApi('/api/maps/' + meta.id, { method: 'DELETE' }).catch(() => {});
     }
   });
 

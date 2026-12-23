@@ -792,7 +792,7 @@ function startRenameMap(meta, item) {
 }
 
 async function deleteMap(meta) {
-  if (!confirm(`删除「${meta.title}」？文件会从磁盘移除，不能撤销。`)) return;
+  if (!confirm(`删除「${meta.title}」？\n会移到回收站（「文件 ▾ → 回收站」可恢复，最多保留最近 200 张）。`)) return;
   try {
     await flushSave();
     await api(`/api/maps/${meta.id}`, { method: 'DELETE' });
@@ -4556,7 +4556,105 @@ function fileMenuItems() {
     { sep: true },
     { id: 'save', icon: '💾', label: '保存', desc: '把当前 Neuron 保存到本地 vault（平时也会自动保存）', key: 'Ctrl+S', run: () => manualSave() },
     { id: 'saveas', icon: '📄', label: '另存为 .lcyx 单文件…', desc: '导出自包含单文件（含图片 / 视频 / 文档附件）', key: 'Ctrl+Shift+S', run: () => saveMapAsFile() },
+    { sep: true },
+    { id: 'trash', icon: '🗑', label: '回收站…', desc: '查看最近删除的 Neuron，可一键恢复回库', run: () => openTrashDialog() },
   ];
+}
+
+// ---------------- 回收站（软删除恢复） ----------------
+let trashDialogEl = null;
+let trashKeyHandler = null;
+
+function closeTrashDialog() {
+  if (trashDialogEl) { trashDialogEl.remove(); trashDialogEl = null; }
+  if (trashKeyHandler) { document.removeEventListener('keydown', trashKeyHandler, true); trashKeyHandler = null; }
+}
+
+function trashDeletedLabel(iso) {
+  const t = new Date(iso);
+  if (Number.isNaN(t.getTime())) return '未知时间';
+  const p = (n) => String(n).padStart(2, '0');
+  return `${t.getFullYear()}-${p(t.getMonth() + 1)}-${p(t.getDate())} ${p(t.getHours())}:${p(t.getMinutes())}`;
+}
+
+function trashSizeLabel(bytes) {
+  const n = Number(bytes) || 0;
+  if (n >= 1024 * 1024) return `${(n / 1024 / 1024).toFixed(1)} MB`;
+  if (n >= 1024) return `${Math.round(n / 1024)} KB`;
+  return `${n} B`;
+}
+
+/** 打开回收站弹窗：列出已删除的 Neuron，可逐条恢复回库 */
+async function openTrashDialog() {
+  closeTrashDialog();
+  let items = [];
+  let loadError = '';
+  try {
+    const data = await api('/api/trash');
+    items = Array.isArray(data?.items) ? data.items : [];
+  } catch (err) {
+    loadError = err?.message || String(err);
+  }
+  const modal = make('div', 'modal trash-modal');
+  modal.id = 'trashModal';
+  modal.setAttribute('role', 'dialog');
+  modal.setAttribute('aria-label', '回收站');
+  const box = make('div', 'modal-box trash-box');
+  const head = make('div', 'modal-head');
+  head.appendChild(make('span', '', `回收站（${items.length}）`));
+  const closeBtn = make('button', 'icon-btn', '×');
+  closeBtn.type = 'button';
+  closeBtn.title = '关闭';
+  closeBtn.addEventListener('click', closeTrashDialog);
+  head.appendChild(closeBtn);
+  box.appendChild(head);
+  box.appendChild(make('div', 'trash-hint', '删除的 Neuron 会先放进库目录的 .trash 文件夹（最多保留最近 200 张）。恢复后回到库里，但原先指向它的跨图链接不会自动恢复。'));
+  const list = make('div', 'trash-list');
+  if (loadError) {
+    list.appendChild(make('div', 'trash-empty', '读取回收站失败：' + loadError));
+  } else if (!items.length) {
+    list.appendChild(make('div', 'trash-empty', '回收站是空的'));
+  } else {
+    for (const it of items) {
+      const row = make('div', 'trash-row');
+      const info = make('div', 'trash-info');
+      info.appendChild(make('div', 'trash-title', it.title + (it.folder ? ` · ${it.folder}` : '')));
+      info.appendChild(make('div', 'trash-meta', `${it.nodeCount} 个节点 · ${trashSizeLabel(it.size)} · 删除于 ${trashDeletedLabel(it.deletedAt)}`));
+      row.appendChild(info);
+      const btn = make('button', 'btn trash-restore', '恢复');
+      btn.type = 'button';
+      btn.dataset.entry = it.entry;
+      btn.addEventListener('click', async () => {
+        btn.disabled = true;
+        try {
+          const r = await api('/api/trash/restore', jsonOptions('POST', { entry: it.entry }));
+          toast(`已恢复「${r?.map?.title || it.title}」`);
+          await loadMaps();
+          closeTrashDialog();
+        } catch (err) {
+          btn.disabled = false;
+          toast('恢复失败：' + (err?.message || err));
+        }
+      });
+      row.appendChild(btn);
+      list.appendChild(row);
+    }
+  }
+  box.appendChild(list);
+  const actions = make('div', 'url-actions');
+  const closeBottom = make('button', 'btn primary', '关闭');
+  closeBottom.type = 'button';
+  closeBottom.addEventListener('click', closeTrashDialog);
+  actions.appendChild(closeBottom);
+  box.appendChild(actions);
+  modal.appendChild(box);
+  modal.addEventListener('pointerdown', (e) => { if (e.target === modal) closeTrashDialog(); });
+  trashKeyHandler = (e) => {
+    if (e.key === 'Escape') { e.preventDefault(); e.stopPropagation(); closeTrashDialog(); }
+  };
+  document.addEventListener('keydown', trashKeyHandler, true);
+  document.body.appendChild(modal);
+  trashDialogEl = modal;
 }
 function pickXmindFile() {
   if (!els.fileImport) return;
