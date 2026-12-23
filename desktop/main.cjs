@@ -265,6 +265,24 @@ if (!gotLock) {
     }
   });
 
+  // 页面 beforeunload 判定「还有修改未保存」时，Electron 不会自己弹确认框，只静默取消关闭；
+  // 这里所有窗口统一弹原生对话框，让用户选「继续编辑（等自动重试保存）」或「仍然关闭」。
+  app.on('browser-window-created', (_event, win) => {
+    win.webContents.on('will-prevent-unload', (event) => {
+      const choice = dialog.showMessageBoxSync(win, {
+        type: 'warning',
+        title: 'Neuron',
+        message: '还有修改没有保存成功',
+        detail: '现在关闭窗口会丢失这些修改。可以点「继续编辑」保持窗口打开（Neuron 会在后台自动重试保存），或点「仍然关闭」放弃这些修改。',
+        buttons: ['继续编辑', '仍然关闭'],
+        defaultId: 0,
+        cancelId: 0,
+        noLink: true,
+      });
+      if (choice === 1) event.preventDefault(); // 允许本次卸载 / 关闭
+    });
+  });
+
   ipcMain.handle('neuron:pick-save-path', async (_e, defaultName) => {
     const safeName = String(defaultName || '未命名.lcyx').replace(/[\\/:*?"<>|]+/g, ' ').trim() || '未命名.lcyx';
     const name = /\.lcyx$/i.test(safeName) ? safeName : safeName + '.lcyx';

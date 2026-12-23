@@ -1735,6 +1735,16 @@ function saveNow() {
   return run;
 }
 
+/** 关闭 / 刷新窗口前：还有没落盘的修改（防抖等待中 / 保存失败等待重试 / 请求在飞）时先确认，避免白改 */
+function setupUnsavedGuard() {
+  if (IS_EMBED) return; // 停靠面板 iframe 不单独拦截（主窗口保存状态自己负责）
+  window.addEventListener('beforeunload', (e) => {
+    if (!state.dirty && saveInFlight === 0) return;
+    e.preventDefault();
+    e.returnValue = ''; // Chrome / Edge 需要设置 returnValue 才会弹出「离开此页？」确认；Electron 由主进程弹原生对话框
+  });
+}
+
 async function doSaveNow(mapId) {
   if (!mind || state.currentMapId !== mapId) return null;
   state.dirty = false;
@@ -7518,6 +7528,7 @@ function setupSync() {
 async function boot() {
   initRefModeUI();
   bindEvents();
+  setupUnsavedGuard();
   applyEditModeUI();
   setupHostBridge();
   initDock();
