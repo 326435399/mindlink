@@ -2254,7 +2254,7 @@ async function main() {
     }
   });
 
-  await step('C26', '顶栏「文件 ▾」文件菜单（新建 / 打开 / 导入 XMind / 保存 / 另存为 .lcyx / 回收站，无导出全部）+ 「保存」按钮 + 菜单互斥 / Esc 关闭', async () => {
+  await step('C26', '顶栏「文件 ▾」文件菜单（新建 / 打开 / 导入 XMind / 保存 / 另存为 .lcyx / 历史版本 / 回收站，无导出全部）+ 「保存」按钮 + 菜单互斥 / Esc 关闭', async () => {
     const created = await mutApi('/api/maps', jsonOpt('POST', { title: '文件菜单测试', folder: '' }));
     const data = { nodeData: { id: 'fr', topic: '文件根', children: [{ id: 'f1', topic: '文件节点一' }, { id: 'f2', topic: '文件节点二' }] }, direction: 1 };
     await mutApi('/api/maps/' + created.id, jsonOpt('PUT', { title: '文件菜单测试', data, links: {} }));
@@ -2278,7 +2278,7 @@ async function main() {
         sep: document.querySelectorAll('.file-menu .dm-sep').length,
         text: document.querySelector('.file-menu')?.textContent || '',
       }));
-      assert(fm.open && fm.items.map((i) => i.id).join(',') === 'new,open,import,save,saveas,trash' && fm.sep >= 2 && fm.items.every((i) => i.desc), 'File 菜单项不完整（应为 新建 / 打开 / 导入 XMind / 保存 / 另存为 / 回收站）：' + JSON.stringify(fm));
+      assert(fm.open && fm.items.map((i) => i.id).join(',') === 'new,open,import,save,saveas,history,trash' && fm.sep >= 2 && fm.items.every((i) => i.desc), 'File 菜单项不完整（应为 新建 / 打开 / 导入 XMind / 保存 / 另存为 / 历史版本 / 回收站）：' + JSON.stringify(fm));
       assert(!/导出全部|export/i.test(fm.text) && !fm.items.some((i) => i.id === 'export'), '「导出全部」已移除，不应出现在 File 菜单：' + fm.text);
       assert(fm.items.find((i) => i.id === 'open').key === 'Ctrl+O' && fm.items.find((i) => i.id === 'save').key === 'Ctrl+S' && fm.items.find((i) => i.id === 'saveas').key === 'Ctrl+Shift+S', 'File 菜单快捷键标注缺失：' + JSON.stringify(fm.items.map((i) => [i.id, i.key])));
       // Esc 关闭菜单；点外面关闭菜单
@@ -2338,7 +2338,7 @@ async function main() {
       await p.click('#libModalCancel'); await sleep(250);
       await p.evaluate(() => window.__dock.reset());
       await mutApi('/api/maps/' + created.id, { method: 'DELETE' }).catch(() => {});
-      return '文件 ▾ 菜单 6 项（新建/打开·Ctrl+O/导入 XMind/保存·Ctrl+S/另存为·Ctrl+Shift+S/回收站，无导出全部）+ 保存按钮立即保存 / 无改动 / 编辑中拦下 + 互斥与关闭 OK';
+      return '文件 ▾ 菜单 7 项（新建/打开·Ctrl+O/导入 XMind/保存·Ctrl+S/另存为·Ctrl+Shift+S/历史版本/回收站，无导出全部）+ 保存按钮立即保存 / 无改动 / 编辑中拦下 + 互斥与关闭 OK';
     } finally {
       await mutApi('/api/maps/' + created.id, { method: 'DELETE' }).catch(() => {});
       for (const q of await browser.pages()) if (q !== page && q.url().includes('127.0.0.1:5241')) await q.close().catch(() => {});
@@ -3150,6 +3150,63 @@ async function main() {
       await p.close().catch(() => {});
       await mutApi('/api/maps/' + a.id, { method: 'DELETE' }).catch(() => {});
       await mutApi('/api/maps/' + b.id, { method: 'DELETE' }).catch(() => {});
+    }
+  });
+
+  await step('C36', '历史版本：文件 ▾ → 历史版本… 列出保存前自动保留的旧版 → 一键恢复 → 当前版本也被存进历史可再恢复回来 → Esc 关闭', async () => {
+    const meta = await mutApi('/api/maps', jsonOpt('POST', { title: '历史版本界面测试', folder: '' }));
+    // 第一次保存：覆盖创建时的初始文件 → .history 里留下「创建时的版本」（只有根节点）
+    await mutApi('/api/maps/' + meta.id, jsonOpt('PUT', {
+      title: '历史版本界面测试',
+      data: { nodeData: { id: 'hs-root', topic: '历史版本界面测试', children: [{ id: 'hs-c1', topic: 'v1节点', note: 'v1备注' }] }, direction: 1 },
+      links: {},
+    }));
+    const p = await newPage(`${mutBase}/?mapId=${meta.id}`);
+    try {
+      await p.waitForFunction(() => window.__mindlink && document.querySelectorAll('#map .me-tpc').length >= 2, { timeout: 15000 });
+      await sleep(400);
+      // 文件 ▾ → 历史版本…：弹窗列出 1 条旧版（创建时的版本：1 个节点）
+      await p.click('#btnFile'); await sleep(220);
+      await p.waitForFunction(() => !!document.getElementById('fm-history'), { timeout: 4000 });
+      await p.click('#fm-history');
+      await p.waitForFunction(() => !!document.getElementById('historyModal') && document.querySelectorAll('#historyModal .trash-row').length >= 1, { timeout: 6000 });
+      const m1 = await p.evaluate(() => ({
+        head: document.querySelector('#historyModal .modal-head span')?.textContent || '',
+        rows: [...document.querySelectorAll('#historyModal .trash-row')].map((r) => ({ title: r.querySelector('.trash-title')?.textContent || '', meta: r.querySelector('.trash-meta')?.textContent || '' })),
+        hint: document.querySelector('#historyModal .trash-hint')?.textContent || '',
+      }));
+      assert(/历史版本 · 历史版本界面测试（1）/.test(m1.head) && /1 个节点/.test(m1.rows[0].meta) && /\d{4}-\d{2}-\d{2} \d{2}:\d{2}/.test(m1.rows[0].meta) && /\.history/.test(m1.hint), '历史版本弹窗内容不对：' + JSON.stringify(m1));
+      // 点「恢复」：当前内容回到创建时的版本（子节点消失），弹窗关闭并提示；恢复前的 v1 版本已存入历史
+      await p.evaluate(() => document.querySelector('#historyModal .trash-row .trash-restore')?.click());
+      await p.waitForFunction(() => /已恢复到/.test(document.getElementById('toast')?.textContent || '') && !document.getElementById('historyModal'), { timeout: 10000 });
+      const afterRestore = await p.evaluate(() => ({ nodes: document.querySelectorAll('#map .me-tpc').length, toast: document.getElementById('toast')?.textContent || '', status: document.getElementById('saveStatus')?.textContent || '', dirty: window.__mindlink.state.dirty }));
+      const rec1 = await apiMap(mutApi, meta.id);
+      assert(afterRestore.nodes === 1 && !(rec1.data.nodeData.children || []).length && !afterRestore.dirty && /已存入历史版本/.test(afterRestore.toast), '恢复到旧版后内容 / 提示不对：' + JSON.stringify({ afterRestore, children: rec1.data.nodeData.children }));
+      // 再打开：列表变 2 条（新的在前 = 刚恢复前拍下的 v1 版本：2 个节点），点第一条恢复 → v1 内容回来
+      await p.click('#btnFile'); await sleep(220);
+      await p.click('#fm-history');
+      await p.waitForFunction(() => !!document.getElementById('historyModal') && document.querySelectorAll('#historyModal .trash-row').length >= 2, { timeout: 6000 });
+      const m2 = await p.evaluate(() => ({
+        head: document.querySelector('#historyModal .modal-head span')?.textContent || '',
+        metas: [...document.querySelectorAll('#historyModal .trash-row .trash-meta')].map((e) => e.textContent || ''),
+      }));
+      assert(/（2）/.test(m2.head) && /2 个节点/.test(m2.metas[0]) && /1 个节点/.test(m2.metas[1]), '恢复后历史列表应按新→旧变成 2 条且最新的是恢复前的版本：' + JSON.stringify(m2));
+      await p.evaluate(() => document.querySelector('#historyModal .trash-row .trash-restore')?.click());
+      await p.waitForFunction(() => /已恢复到/.test(document.getElementById('toast')?.textContent || '') && !document.getElementById('historyModal'), { timeout: 10000 });
+      await p.waitForFunction(() => document.querySelectorAll('#map .me-tpc').length >= 2, { timeout: 8000 });
+      const rec2 = await apiMap(mutApi, meta.id);
+      const childBack = (rec2.data.nodeData.children || []).find((c) => c.id === 'hs-c1');
+      assert(childBack && childBack.topic === 'v1节点' && childBack.note === 'v1备注', '再次恢复后 v1 节点 / 备注应回来：' + JSON.stringify(rec2.data.nodeData));
+      // Esc 关闭历史版本弹窗
+      await p.click('#btnFile'); await sleep(220);
+      await p.click('#fm-history');
+      await p.waitForFunction(() => !!document.getElementById('historyModal'), { timeout: 5000 });
+      await p.keyboard.press('Escape'); await sleep(200);
+      assert(await p.evaluate(() => !document.getElementById('historyModal')), 'Esc 未关闭历史版本弹窗');
+      return `弹窗「${m1.head}」→ 恢复后子节点消失 · 列表变 2 条（${m2.metas[0]} / ${m2.metas[1]}）→ 再恢复 v1 节点 / 备注回来 · Esc 关闭 OK`;
+    } finally {
+      await p.close().catch(() => {});
+      await mutApi('/api/maps/' + meta.id, { method: 'DELETE' }).catch(() => {});
     }
   });
 
