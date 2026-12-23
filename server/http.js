@@ -525,10 +525,15 @@ export function createHttpServer(vault) {
           return map ? sendJson(res, 200, map) : sendJson(res, 404, { error: '脑图不存在' });
         }
         if (method === 'PUT') {
-          const body = await readJson(req);
-          const saved = vault.save(id, body);
-          if (saved) broadcast({ type: 'map-saved', id, updatedAt: saved.updatedAt, nodeCount: saved.nodeCount }, clientOf(req));
-          return saved ? sendJson(res, 200, saved) : sendJson(res, 404, { error: '脑图不存在' });
+          try {
+            const body = await readJson(req);
+            const saved = vault.save(id, body);
+            if (saved) broadcast({ type: 'map-saved', id, updatedAt: saved.updatedAt, nodeCount: saved.nodeCount }, clientOf(req));
+            return saved ? sendJson(res, 200, saved) : sendJson(res, 404, { error: '脑图不存在' });
+          } catch (err) {
+            // 磁盘写失败（被占用 / 无权限 / 空间不足）是服务端故障：返回 500（非 400），前端据此自动退避重试
+            return sendJson(res, err.status || 500, { error: err.message || '保存失败' });
+          }
         }
         if (method === 'DELETE') {
           try {

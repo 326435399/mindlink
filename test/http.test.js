@@ -814,3 +814,53 @@ test('HTTP API：/api/health 暴露损坏的 .mind.json（corruptCount / corrupt
     await stop();
   }
 });
+
+test('HTTP API：保存时磁盘写失败返回 500（非 400）、内存与磁盘都保持旧版本、无临时文件残留，恢复后可再保存', async () => {
+  const { dir, base, stop } = await startServer();
+  const origRename = fs.renameSync;
+  try {
+    const created = await fetch(`${base}/api/maps`, {
+      method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ title: '保存失败测试' }),
+    }).then((r) => r.json());
+    const filePath = path.join(dir, created.fileName);
+    const before = fs.readFileSync(filePath, 'utf8');
+    const initial = await fetch(`${base}/api/maps/${created.id}`).then((r) => r.json());
+    // 模拟 Windows 上目标文件一直被占用：rename 抛 EBUSY（服务端重试耗尽后失败）
+    fs.renameSync = (from, to) => {
+      if (String(to) === filePath) {
+        const err = new Error('EBUSY: resource busy, rename');
+        err.code = 'EBUSY';
+        throw err;
+      }
+      return origRename(from, to);
+    };
+    const putNew = () => fetch(`${base}/api/maps/${created.id}`, {
+      method: 'PUT', headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ title: '保存失败测试-新标题', data: { nodeData: { id: 'r2', topic: '新根', children: [{ id: 'c2', topic: '子' }] }, direction: 1 }, links: {} }),
+    });
+    const res = await putNew();
+    assert.equal(res.status, 500, '磁盘写失败应返回 500 而非 400（前端据此自动重试）');
+    const body = await res.json();
+    assert.match(body.error, /EBUSY/);
+    assert.equal(fs.readFileSync(filePath, 'utf8'), before, '写失败后磁盘旧文件必须保持完整');
+    assert.deepEqual(fs.readdirSync(dir).filter((n) => n.includes('.tmp-')), [], '写失败后不应残留临时文件');
+    // 内存状态同样保持旧版本（不与磁盘分裂）
+    const afterFail = await fetch(`${base}/api/maps/${created.id}`).then((r) => r.json());
+    assert.equal(afterFail.title, '保存失败测试');
+    assert.equal(afterFail.data.nodeData.id, initial.data.nodeData.id);
+    assert.equal(afterFail.data.nodeData.topic, '保存失败测试');
+    // 占用解除后可正常保存
+    fs.renameSync = origRename;
+    const ok = await putNew();
+    assert.equal(ok.status, 200);
+    const saved = await ok.json();
+    assert.equal(saved.title, '保存失败测试-新标题');
+    assert.equal(saved.data.nodeData.topic, '新根');
+    const reloaded = new Vault(dir).get(created.id);
+    assert.equal(reloaded.title, '保存失败测试-新标题');
+    assert.equal(reloaded.data.nodeData.topic, '新根');
+  } finally {
+    fs.renameSync = origRename;
+    await stop();
+  }
+});
