@@ -3053,6 +3053,106 @@ async function main() {
     }
   });
 
+  await step('C35', '切图保护：保存失败（临时故障）时切换文件先留在原文件并提示、自动重试成功后放行；再次点击才明确放弃未保存修改', async () => {
+    const rootData = (t) => ({ nodeData: { id: 'root', topic: t, children: [{ id: 'c1', topic: '子节点' }] }, direction: 1 });
+    const a = await mutApi('/api/maps', jsonOpt('POST', { title: '切图保护A', folder: '' }));
+    const b = await mutApi('/api/maps', jsonOpt('POST', { title: '切图保护B', folder: '' }));
+    await mutApi('/api/maps/' + a.id, jsonOpt('PUT', { title: '切图保护A', data: rootData('切图保护A根'), links: {} }));
+    await mutApi('/api/maps/' + b.id, jsonOpt('PUT', { title: '切图保护B', data: rootData('切图保护B根'), links: {} }));
+    const p = await newPage(`${mutBase}/?mapId=${a.id}`);
+    try {
+      await p.waitForFunction(() => window.__mindlink && document.querySelectorAll('#map .me-tpc').length >= 2, { timeout: 15000 });
+      await sleep(500);
+      // 只拦截 PUT /api/maps/:id 注入 500（不产生 console error）；统计 PUT 次数与失败次数
+      await p.evaluate(() => {
+        const probe = window.__leaveProbe = { puts: 0, fails: 0, failNext: 0 };
+        const orig = window.fetch.bind(window);
+        window.fetch = async (url, opts = {}) => {
+          const method = String(opts.method || 'GET').toUpperCase();
+          if (method === 'PUT' && /\/api\/maps\/[\w-]+$/.test(String(url))) {
+            probe.puts++;
+            if (probe.failNext > 0) {
+              probe.failNext--;
+              probe.fails++;
+              return new Response(JSON.stringify({ error: '模拟磁盘忙（测试）' }), { status: 500, headers: { 'Content-Type': 'application/json' } });
+            }
+          }
+          return orig(url, opts);
+        };
+      });
+      // 用左栏筛选定位目标文件再点条目（避免分页 / 文件夹折叠影响）
+      const clickMap = async (meta, title) => {
+        await p.evaluate((t) => {
+          const input = document.getElementById('libFilter');
+          input.value = t;
+          input.dispatchEvent(new Event('input', { bubbles: true }));
+        }, title);
+        await p.waitForFunction((id) => !!document.querySelector(`#mapList .map-item[data-map-id="${id}"]`), { timeout: 5000 }, meta.id);
+        await p.evaluate((id) => document.querySelector(`#mapList .map-item[data-map-id="${id}"]`)?.click(), meta.id);
+      };
+      // 1) 临时故障：有未保存修改时点另一个文件 → PUT 500 → 留在原文件、提示、dirty 保持
+      await p.evaluate(() => {
+        window.__leaveProbe.failNext = 1;
+        window.__mindlink.state.selectedNodeId = 'root'; // 加书签需要先选中节点
+        window.__mindlink.addBookmarkAtCurrentView('切图-未保存书签');
+        clearTimeout(window.__mindlink.state.saveTimer); // 不让 500ms 防抖先发出去，确保失败发生在切图时的 flushSave
+      });
+      assert(await p.evaluate(() => window.__mindlink.state.dirty), '加书签后未进入未保存状态');
+      await clickMap(b, '切图保护B');
+      await p.waitForFunction(() => /已留在原文件/.test(document.getElementById('toast')?.textContent || ''), { timeout: 5000 });
+      const blocked = await p.evaluate(() => ({
+        mapId: window.__mindlink.state.currentMapId,
+        dirty: window.__mindlink.state.dirty,
+        toast: document.getElementById('toast')?.textContent || '',
+        status: document.getElementById('saveStatus')?.textContent || '',
+        probe: { ...window.__leaveProbe },
+      }));
+      assert(blocked.mapId === a.id, '保存失败时仍切走了文件：' + blocked.mapId);
+      assert(blocked.dirty && blocked.probe.fails === 1 && blocked.probe.puts === 1, '被拦下后应保持未保存状态：' + JSON.stringify(blocked));
+      assert(/还没保存成功/.test(blocked.toast) && /自动重试/.test(blocked.toast) && /再点一次/.test(blocked.toast), '拦下提示不清晰：' + blocked.toast);
+      assert(/稍后自动重试/.test(blocked.status), '状态栏未显示自动重试：' + blocked.status);
+      // 不点任何按钮：约 2s 后自动重试成功落盘
+      let saved = null;
+      for (let i = 0; i < 40; i++) {
+        const r = await p.evaluate(() => ({ mapId: window.__mindlink.state.currentMapId, dirty: window.__mindlink.state.dirty, probe: { ...window.__leaveProbe } }));
+        if (!r.dirty && r.probe.puts >= 2) { saved = r; break; }
+        await sleep(250);
+      }
+      assert(saved && saved.mapId === a.id, '保存重试未成功：' + JSON.stringify(saved));
+      const recA1 = await apiMap(mutApi, a.id);
+      assert((recA1.bookmarks || []).some((bk) => bk.name === '切图-未保存书签'), '自动重试成功后书签未落盘：' + JSON.stringify(recA1.bookmarks));
+      const recB0 = await apiMap(mutApi, b.id);
+      assert(!(recB0.bookmarks || []).some((bk) => bk.name === '切图-未保存书签'), '未保存书签串到了目标文件');
+      // 保存成功后正常切图放行
+      await clickMap(b, '切图保护B');
+      await p.waitForFunction((id) => window.__mindlink.state.currentMapId === id, { timeout: 8000 }, b.id);
+      await sleep(300);
+      // 2) 持续故障：左侧 B 有未保存修改，点 A 被拦下；再点一次 A → 明确放弃未保存修改并打开 A
+      await p.evaluate(() => {
+        window.__leaveProbe.failNext = 50;
+        window.__mindlink.state.selectedNodeId = 'root';
+        window.__mindlink.addBookmarkAtCurrentView('切图-放弃书签');
+        clearTimeout(window.__mindlink.state.saveTimer);
+      });
+      await clickMap(a, '切图保护A');
+      await p.waitForFunction(() => /已留在原文件/.test(document.getElementById('toast')?.textContent || ''), { timeout: 5000 });
+      const blocked2 = await p.evaluate(() => ({ mapId: window.__mindlink.state.currentMapId, dirty: window.__mindlink.state.dirty, toast: document.getElementById('toast')?.textContent || '' }));
+      assert(blocked2.mapId === b.id && blocked2.dirty, '持续故障首次点击应留在原文件 B：' + JSON.stringify(blocked2));
+      await clickMap(a, '切图保护A');
+      await p.waitForFunction((id) => window.__mindlink.state.currentMapId === id, { timeout: 8000 }, a.id);
+      const after2 = await p.evaluate(() => ({ mapId: window.__mindlink.state.currentMapId, dirty: window.__mindlink.state.dirty, toast: document.getElementById('toast')?.textContent || '' }));
+      assert(after2.mapId === a.id && !after2.dirty, '再次点击应放弃未保存修改并打开新文件：' + JSON.stringify(after2));
+      assert(/已放弃/.test(after2.toast), '放弃未保存修改未提示：' + after2.toast);
+      const recB = await apiMap(mutApi, b.id);
+      assert(!(recB.bookmarks || []).some((bk) => bk.name === '切图-放弃书签'), '已放弃的修改不应落盘到 B');
+      return `临时故障：留在原文件「${blocked.toast.slice(0, 24)}…」→ 2s 自动重试落盘后切图放行 · 持续故障：首次拦下 / 再点一次放弃并打开（B 未落盘放弃书签）`;
+    } finally {
+      await p.close().catch(() => {});
+      await mutApi('/api/maps/' + a.id, { method: 'DELETE' }).catch(() => {});
+      await mutApi('/api/maps/' + b.id, { method: 'DELETE' }).catch(() => {});
+    }
+  });
+
   // ============================================================
   beginGroup('D. 真实库只读：Maya汇总 媒体卡片与文档预览（浏览器）');
   await step('D1', '真实 Maya汇总：文档单元格 / 视频卡片 / 图片节点渲染', async () => {
