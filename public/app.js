@@ -169,6 +169,9 @@ const state = {
   saveRetryTimer: null, // 保存失败后的自动重试定时器
   saveRetryCount: 0, // 连续重试次数（指数退避 2s → 4s → 8s → 15s 封顶）
   saveRetryMapId: null, // 重试针对的脑图（切图后不再重试旧图）
+  saveLeaveArmed: false, // 切图被「保存失败」拦下后：用户再次切换即明确放弃这次未保存的修改
+  saveFailures: 0, // 保存失败累计次数（flushSave 据此判断在飞保存是否刚失败）
+  lastSaveError: null, // 最近一次保存失败的错误（供 flushSave 返回给调用方判断临时 / 永久故障）
   dirty: false,
   silent: false,
   applying: false,
@@ -1502,7 +1505,23 @@ function expandPath(node, targetId) {
 // ---------------- 打开 / 跳转 / 历史 ----------------
 async function openMap(mapId, { nodeId = null, pushHistory = true, focus = false, syncLibFolder = true } = {}) {
   try {
-    await flushSave();
+    const flushed = await flushSave();
+    if (!flushed.ok) {
+      if (isRetryableSaveError(flushed.err) && !state.saveLeaveArmed) {
+        // 临时故障（网络 / 5xx / 磁盘短暂被占用）：自动重试很可能马上成功，先留在原文件，避免切走后未保存的修改丢失
+        state.saveLeaveArmed = true;
+        toast('当前文件的修改还没保存成功，已留在原文件（稍后会自动重试）。若确定放弃这次修改，请再点一次要打开的文件', 6000);
+        return false;
+      }
+      // 非临时故障（4xx，重试无意义）或用户被提醒后再次切换：明确放弃未保存修改，并清掉脏标记 / 重试，避免旧修改被保存到新打开的文件里
+      clearTimeout(state.saveTimer);
+      clearSaveRetry();
+      state.dirty = false;
+      state.saveLeaveArmed = false;
+      toast('原文件的修改未能保存，已放弃并继续打开所选文件', 3600);
+    } else {
+      state.saveLeaveArmed = false;
+    }
     const rec = await api(`/api/maps/${mapId}`);
     state.currentMapId = rec.id;
     state.title = rec.title;
@@ -1551,8 +1570,10 @@ async function openMap(mapId, { nodeId = null, pushHistory = true, focus = false
     try { dock?.setTitle('map', state.title ? '脑图 · ' + state.title : '脑图'); } catch { /* ignore */ }
     syncDockedGraphs(rec.id);
     renderBookmarks();
+    return true;
   } catch (err) {
     toast(err.message || '打开失败');
+    return false;
   }
 }
 
@@ -1599,8 +1620,8 @@ async function jumpTo(mapId, nodeId) {
   if (!mapId || !nodeId) return false;
   syncHistoryCurrent();
   if (mapId !== state.currentMapId) {
-    await openMap(mapId, { nodeId, pushHistory: true, focus: true });
-    return true;
+    const ok = await openMap(mapId, { nodeId, pushHistory: true, focus: true });
+    return ok !== false;
   }
   // 同一张图：目标可能在折叠的分支里，先展开再定位
   const data = serializeCurrentData();
@@ -1715,14 +1736,27 @@ function scheduleSave() {
   }, 500);
 }
 
+/**
+ * 落盘当前窗口的未保存修改。返回 { ok, err? }：
+ * ok=false 表示当前文件有修改没能保存成功（调用方据此决定是否继续切图 / 刷新），err 用于区分临时故障与 4xx。
+ */
 async function flushSave() {
   clearTimeout(state.saveTimer);
+  const failuresBefore = state.saveFailures;
   if (state.dirty) {
-    try { await saveNow(); } catch (err) { toast('保存失败：' + err.message); }
-    return;
+    try {
+      await saveNow();
+    } catch (err) {
+      toast('保存失败：' + err.message);
+      return { ok: false, err };
+    }
+  } else {
+    // 没有本地脏数据，但可能还有一个保存请求在飞：等它落盘再继续（切图 / 刷新链接前必须读到最新内容）
+    await saveQueue;
   }
-  // 没有本地脏数据，但可能还有一个保存请求在飞：等它落盘再继续（切图 / 刷新链接前必须读到最新内容）
-  await saveQueue;
+  // 在飞保存刚失败时 catch 会把 dirty 重新置回 true（并计数）→ 同样按失败返回
+  if (state.dirty && state.saveFailures > failuresBefore) return { ok: false, err: state.lastSaveError || new Error('保存失败') };
+  return { ok: true };
 }
 
 function saveNow() {
@@ -1755,6 +1789,8 @@ async function doSaveNow(mapId) {
     const saved = await api(`/api/maps/${mapId}`, jsonOptions('PUT', payload));
     const recovered = state.saveRetryCount > 0 && state.saveRetryMapId === mapId;
     clearSaveRetry();
+    state.lastSaveError = null;
+    state.saveLeaveArmed = false;
     if (state.currentMapId === mapId) {
       state.links = saved.links || {};
       state.resolvedLinks = saved.resolvedLinks || {};
@@ -1781,6 +1817,8 @@ async function doSaveNow(mapId) {
   } catch (err) {
     if (state.currentMapId === mapId) {
       state.dirty = true;
+      state.saveFailures += 1;
+      state.lastSaveError = err;
       if (isRetryableSaveError(err)) {
         setSaveStatus('保存失败，稍后自动重试…');
         scheduleSaveRetry(mapId);
@@ -4637,7 +4675,8 @@ function setupHostBridge() {
       if (!mapId) return { ok: false, error: '目标文件无效' };
       try { window.focus(); } catch { /* ignore */ }
       try {
-        await openMap(mapId, { pushHistory: true });
+        const ok = await openMap(mapId, { pushHistory: true });
+        if (ok === false) return { ok: false, error: '当前文件的修改尚未保存成功，暂时无法切换' };
         return { ok: true };
       } catch (err) {
         return { ok: false, error: '目标文件可能已被删除：' + (err.message || err) };
