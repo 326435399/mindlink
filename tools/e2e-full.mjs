@@ -3210,6 +3210,106 @@ async function main() {
     }
   });
 
+  await step('C37', '保存状态真实性：保存请求在飞期间继续编辑 → 本次响应不显示「已保存」/ 不弹「已重新保存成功」，下一轮保存落盘才显示已保存', async () => {
+    const meta = await mutApi('/api/maps', jsonOpt('POST', { title: '保存状态真实性测试', folder: '' }));
+    await mutApi('/api/maps/' + meta.id, jsonOpt('PUT', {
+      title: '保存状态真实性测试',
+      data: { nodeData: { id: 'ss-root', topic: '保存状态根', children: [{ id: 'ss-c1', topic: '子节点' }] }, direction: 1 },
+      links: {},
+    }));
+    const p = await newPage(`${mutBase}/?mapId=${meta.id}`);
+    try {
+      await p.waitForFunction(() => window.__mindlink && document.querySelectorAll('#map .me-tpc').length >= 2, { timeout: 15000 });
+      await sleep(500);
+      // 包装页面 fetch：只处理 PUT /api/maps/:id —— 可在「闸门」上拦住（模拟慢盘 / 同步盘），也可注入一次 500；不产生真实网络失败所以无 console error
+      const ready = await p.evaluate(() => {
+        window.__mindlink.state.selectedNodeId = 'ss-root';
+        const probe = window.__saveGate = { puts: 0, held: [], hold: false, failNext: 0, firstSave: null };
+        const orig = window.fetch.bind(window);
+        window.fetch = async (url, opts = {}) => {
+          const method = String(opts.method || 'GET').toUpperCase();
+          if (method === 'PUT' && /\/api\/maps\/[\w-]+$/.test(String(url))) {
+            probe.puts++;
+            if (probe.failNext > 0) {
+              probe.failNext--;
+              return new Response(JSON.stringify({ error: '模拟磁盘忙（测试）' }), { status: 500, headers: { 'Content-Type': 'application/json' } });
+            }
+            if (probe.hold) await new Promise((resolve) => { probe.held.push(resolve); });
+            return await orig(url, opts);
+          }
+          return orig(url, opts);
+        };
+        return !!document.querySelector('#map .me-tpc');
+      });
+      assert(ready, '保存状态测试页未渲染节点');
+      // 1) 书签 A 的保存请求被闸门拦住 → 在飞期间再加书签 B（dirty 又被置回 true）→ 放行 A：状态栏不得显示「已保存」
+      await p.evaluate(() => {
+        window.__saveGate.hold = true;
+        window.__mindlink.addBookmarkAtCurrentView('在飞前书签A');
+        clearTimeout(window.__mindlink.state.saveTimer); // 不让防抖定时器自动再排保存，下一轮由测试显式发起
+        window.__saveGate.firstSave = window.__mindlink.saveNow();
+      });
+      await p.waitForFunction(() => window.__saveGate.held.length >= 1, { timeout: 6000 });
+      const editDuring = await p.evaluate(() => {
+        window.__mindlink.addBookmarkAtCurrentView('在飞中书签B');
+        clearTimeout(window.__mindlink.state.saveTimer);
+        return { dirty: window.__mindlink.state.dirty, status: document.getElementById('saveStatus').textContent, puts: window.__saveGate.puts };
+      });
+      assert(editDuring.dirty && editDuring.puts === 1 && /未保存/.test(editDuring.status), '在飞期间继续编辑后应保持未保存：' + JSON.stringify(editDuring));
+      const afterFirst = await p.evaluate(async () => {
+        window.__saveGate.hold = false;
+        window.__saveGate.held.shift()?.();
+        await window.__saveGate.firstSave;
+        return { status: document.getElementById('saveStatus').textContent, dirty: window.__mindlink.state.dirty, puts: window.__saveGate.puts };
+      });
+      assert(afterFirst.dirty && afterFirst.puts === 1 && /未保存/.test(afterFirst.status) && !/已保存/.test(afterFirst.status), '保存期间又有改动时不应显示「已保存」：' + JSON.stringify(afterFirst));
+      const afterSecond = await p.evaluate(async () => {
+        await window.__mindlink.saveNow();
+        return { status: document.getElementById('saveStatus').textContent, dirty: window.__mindlink.state.dirty, puts: window.__saveGate.puts };
+      });
+      assert(!afterSecond.dirty && afterSecond.puts === 2 && /已保存 \d{2}:\d{2}:\d{2}/.test(afterSecond.status), '下一轮保存落盘后应显示「已保存 时:分:秒」：' + JSON.stringify(afterSecond));
+      const rec1 = await apiMap(mutApi, meta.id);
+      const names1 = (rec1.bookmarks || []).map((b) => b.name);
+      assert(names1.includes('在飞前书签A') && names1.includes('在飞中书签B'), '两轮保存后书签应都落盘：' + JSON.stringify(names1));
+      // 2) 保存失败 → 自动重试在飞期间又编辑：重试落盘后不弹「已自动重新保存成功」、状态仍为未保存；再保存一次才显示已保存
+      await p.evaluate(() => {
+        window.__saveGate.failNext = 1;
+        window.__mindlink.addBookmarkAtCurrentView('重试前书签C');
+        clearTimeout(window.__mindlink.state.saveTimer);
+        window.__mindlink.saveNow().catch(() => {});
+      });
+      await p.waitForFunction(() => /稍后自动重试/.test(document.getElementById('saveStatus')?.textContent || ''), { timeout: 5000 });
+      await p.evaluate(() => { window.__saveGate.hold = true; }); // 约 2s 后发出的自动重试 PUT 会被闸门拦住
+      await p.waitForFunction(() => window.__saveGate.held.length >= 1, { timeout: 6000 });
+      const duringRetry = await p.evaluate(() => {
+        window.__mindlink.addBookmarkAtCurrentView('重试在飞书签D');
+        clearTimeout(window.__mindlink.state.saveTimer);
+        return { dirty: window.__mindlink.state.dirty, puts: window.__saveGate.puts, toast: document.getElementById('toast')?.textContent || '' };
+      });
+      assert(duringRetry.dirty && duringRetry.puts === 4, '自动重试在飞期间加书签后状态不对：' + JSON.stringify(duringRetry));
+      const afterRetry = await p.evaluate(async () => {
+        window.__saveGate.hold = false;
+        window.__saveGate.held.shift()?.();
+        await new Promise((r) => setTimeout(r, 500)); // 等重试保存收尾（fetch 已放行）
+        return { status: document.getElementById('saveStatus').textContent, dirty: window.__mindlink.state.dirty, puts: window.__saveGate.puts, toast: document.getElementById('toast')?.textContent || '' };
+      });
+      assert(afterRetry.dirty && afterRetry.puts === 4 && /未保存/.test(afterRetry.status) && !/已保存/.test(afterRetry.status), '自动重试期间又有改动时不应显示「已保存」：' + JSON.stringify(afterRetry));
+      assert(!/已自动重新保存成功/.test(afterRetry.toast), '自动重试成功但期间又有改动时不应弹「已自动重新保存成功」：' + afterRetry.toast);
+      const afterFinal = await p.evaluate(async () => {
+        await window.__mindlink.saveNow();
+        return { status: document.getElementById('saveStatus').textContent, dirty: window.__mindlink.state.dirty, puts: window.__saveGate.puts };
+      });
+      assert(!afterFinal.dirty && afterFinal.puts === 5 && /已保存 \d{2}:\d{2}:\d{2}/.test(afterFinal.status), '最后一轮保存落盘后应显示「已保存」：' + JSON.stringify(afterFinal));
+      const rec2 = await apiMap(mutApi, meta.id);
+      const names2 = (rec2.bookmarks || []).map((b) => b.name);
+      assert(['在飞前书签A', '在飞中书签B', '重试前书签C', '重试在飞书签D'].every((n) => names2.includes(n)), '四枚书签应全部落盘：' + JSON.stringify(names2));
+      return `在飞期间编辑 → 状态「${afterFirst.status}」（不显示已保存）→ 下一轮「${afterSecond.status}」· 重试在飞期间编辑 → 状态「${afterRetry.status}」且无「已自动重新保存成功」toast → 最终「${afterFinal.status}」，4 枚书签全部落盘`;
+    } finally {
+      await p.close().catch(() => {});
+      await mutApi('/api/maps/' + meta.id, { method: 'DELETE' }).catch(() => {});
+    }
+  });
+
   // ============================================================
   beginGroup('D. 真实库只读：Maya汇总 媒体卡片与文档预览（浏览器）');
   await step('D1', '真实 Maya汇总：文档单元格 / 视频卡片 / 图片节点渲染', async () => {
