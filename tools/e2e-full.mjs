@@ -2959,6 +2959,100 @@ async function main() {
     }
   });
 
+  await step('C34', '保存防丢加固：临时保存失败自动退避重试直至落盘 · PUT 串行不并发 · 未保存修改时 beforeunload 先拦下、保存完成后放行', async () => {
+    const meta = await mutApi('/api/maps', jsonOpt('POST', { title: '保存防丢测试', folder: '' }));
+    await mutApi('/api/maps/' + meta.id, jsonOpt('PUT', {
+      title: '保存防丢测试',
+      data: { nodeData: { id: 'sv-root', topic: '保存防丢根', children: [{ id: 'sv-c1', topic: '子节点' }] }, direction: 1 },
+      links: {},
+    }));
+    const p = await newPage(`${mutBase}/?mapId=${meta.id}`);
+    try {
+      await p.waitForFunction(() => window.__mindlink && document.querySelectorAll('#map .me-tpc').length >= 2, { timeout: 15000 });
+      await sleep(500);
+      // 包装页面 fetch：只拦截 PUT /api/maps/:id，用来注入「临时失败」与「人为延迟」并统计并发
+      const ready = await p.evaluate(() => {
+        window.__mindlink.state.selectedNodeId = 'sv-root';
+        const probe = window.__saveProbe = { puts: 0, fails: 0, concurrent: 0, maxConcurrent: 0, failNext: 0, delayMs: 0 };
+        const orig = window.fetch.bind(window);
+        window.fetch = async (url, opts = {}) => {
+          const method = String(opts.method || 'GET').toUpperCase();
+          if (method === 'PUT' && /\/api\/maps\/[\w-]+$/.test(String(url))) {
+            probe.puts++;
+            probe.concurrent++;
+            probe.maxConcurrent = Math.max(probe.maxConcurrent, probe.concurrent);
+            try {
+              if (probe.delayMs) await new Promise((r) => setTimeout(r, probe.delayMs));
+              if (probe.failNext > 0) {
+                probe.failNext--;
+                probe.fails++;
+                return new Response(JSON.stringify({ error: '模拟磁盘忙（测试）' }), { status: 500, headers: { 'Content-Type': 'application/json' } });
+              }
+              return await orig(url, opts);
+            } finally {
+              probe.concurrent--;
+            }
+          }
+          return orig(url, opts);
+        };
+        return !!document.querySelector('#map .me-tpc');
+      });
+      assert(ready, '保存测试页未渲染节点');
+      // 1) 首次保存返回 500（模拟磁盘短暂被占用）→ 状态栏/toast 提示会自动重试、保持未保存；不点任何按钮，2s 后自动重试成功并落盘
+      await p.evaluate(() => { window.__saveProbe.failNext = 1; window.__mindlink.addBookmarkAtCurrentView('重试书签'); });
+      await p.waitForFunction(() => /稍后自动重试/.test(document.getElementById('saveStatus')?.textContent || ''), { timeout: 5000 });
+      const failedState = await p.evaluate(() => ({
+        status: document.getElementById('saveStatus').textContent,
+        toast: document.getElementById('toast').textContent,
+        dirty: window.__mindlink.state.dirty,
+        probe: { ...window.__saveProbe },
+      }));
+      assert(failedState.dirty && failedState.probe.fails === 1 && failedState.probe.puts === 1, '首次保存应失败并保持未保存状态：' + JSON.stringify(failedState));
+      assert(/保存失败，稍后自动重试/.test(failedState.status), '状态栏未显示自动重试文案：' + failedState.status);
+      assert(/保存失败/.test(failedState.toast) && /稍后自动重试/.test(failedState.toast), '保存失败 toast 未说明会自动重试：' + failedState.toast);
+      // 等待重试期间：beforeunload 应被拦下（避免用户此刻关窗丢改动）
+      const guardDirty = await p.evaluate(() => {
+        const ev = new Event('beforeunload', { cancelable: true });
+        const ok = window.dispatchEvent(ev);
+        return { canceled: ev.defaultPrevented || !ok };
+      });
+      assert(guardDirty.canceled, '保存失败等待重试期间 beforeunload 未被拦截');
+      let retried = null;
+      for (let i = 0; i < 40; i++) {
+        const r = await p.evaluate(() => ({ toast: document.getElementById('toast')?.textContent || '', dirty: window.__mindlink.state.dirty, probe: { ...window.__saveProbe } }));
+        if (!r.dirty && r.probe.puts >= 2) { retried = r; break; }
+        await sleep(250);
+      }
+      assert(retried && retried.probe.fails === 1 && retried.probe.puts === 2, '保存失败后未自动重试成功：' + JSON.stringify(retried));
+      assert(/已自动重新保存成功/.test(retried.toast), '自动重试成功未提示：' + retried.toast);
+      const rec1 = await apiMap(mutApi, meta.id);
+      assert(Array.isArray(rec1.bookmarks) && rec1.bookmarks.some((b) => b.name === '重试书签'), '自动重试后书签未落盘：' + JSON.stringify(rec1.bookmarks));
+      // 保存完成后 beforeunload 放行
+      const guardClean = await p.evaluate(() => {
+        const ev = new Event('beforeunload', { cancelable: true });
+        const ok = window.dispatchEvent(ev);
+        return { canceled: ev.defaultPrevented || !ok };
+      });
+      assert(!guardClean.canceled, '保存完成后 beforeunload 仍被拦截');
+      // 2) 串行化：同一时刻发起两个保存（人为延迟 400ms/请求）→ 同时最多 1 个 PUT 在飞，两次都成功且最新书签落盘
+      await p.evaluate(() => { Object.assign(window.__saveProbe, { puts: 0, fails: 0, concurrent: 0, maxConcurrent: 0, failNext: 0, delayMs: 400 }); });
+      const conc = await p.evaluate(async () => {
+        window.__mindlink.addBookmarkAtCurrentView('串行书签A');
+        const p1 = window.__mindlink.saveNow();
+        const p2 = window.__mindlink.saveNow();
+        await Promise.all([p1, p2]);
+        return { ...window.__saveProbe, dirty: window.__mindlink.state.dirty };
+      });
+      assert(conc.puts === 2 && conc.maxConcurrent === 1 && !conc.dirty, '保存请求未串行（出现并发 PUT）：' + JSON.stringify(conc));
+      const rec2 = await apiMap(mutApi, meta.id);
+      assert(rec2.bookmarks.some((b) => b.name === '串行书签A'), '串行保存后最新书签未落盘：' + JSON.stringify(rec2.bookmarks?.map((b) => b.name)));
+      return `首次保存 500 → 状态栏「${failedState.status}」→ 无需操作 2s 后自动重试落盘并提示 · 并发保存 maxConcurrent=${conc.maxConcurrent}（2 次 PUT 全成功）· beforeunload 脏时拦截 / 干净时放行`;
+    } finally {
+      await p.close().catch(() => {});
+      await mutApi('/api/maps/' + meta.id, { method: 'DELETE' }).catch(() => {});
+    }
+  });
+
   // ============================================================
   beginGroup('D. 真实库只读：Maya汇总 媒体卡片与文档预览（浏览器）');
   await step('D1', '真实 Maya汇总：文档单元格 / 视频卡片 / 图片节点渲染', async () => {
