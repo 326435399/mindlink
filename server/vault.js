@@ -6,8 +6,11 @@ import { spawn, spawnSync } from 'node:child_process';
 import os from 'node:os';
 import { unzipSync, zipSync, strToU8, strFromU8 } from 'fflate';
 
-export const MAP_EXT = '.mind.json';
+const MAP_EXT = '.mind.json';
 export const FOLDERS_FILE = 'folders.json';
+// 软删除回收站：删除的脑图文件先移到这里（不进索引 / 搜索 / 备份），最多保留最近 TRASH_MAX 条
+export const TRASH_DIR = '.trash';
+const TRASH_MAX = 200;
 const BACKUP_MANIFEST = 'mindlink-backup.json';
 // 元信息索引缓存（不参与导出/备份）：启动时按文件 mtime+size 校验，未变动的文件只读索引、不解析整份脑图
 const INDEX_FILE = '.neuron-index.json';
@@ -1888,10 +1891,103 @@ export class Vault {
     return changed;
   }
 
+  _trashDirPath() {
+    return path.join(this.dir, TRASH_DIR);
+  }
+
+  /** 把要删除的脑图文件移进回收站（同盘 rename；失败时退化为复制后删除，保证不误删） */
+  _moveToTrash(rec) {
+    const trashDir = this._trashDirPath();
+    fs.mkdirSync(trashDir, { recursive: true });
+    const entry = `${Date.now()}-${rec.fileName}`;
+    const from = path.join(this.dir, rec.fileName);
+    const to = path.join(trashDir, entry);
+    try {
+      fs.renameSync(from, to);
+    } catch {
+      fs.copyFileSync(from, to);
+      fs.rmSync(from, { force: true });
+    }
+    return entry;
+  }
+
+  /** 回收站只保留最近 TRASH_MAX 条，超出后清理最旧的 */
+  _pruneTrash() {
+    let entries;
+    try { entries = fs.readdirSync(this._trashDirPath()); } catch { return; }
+    const files = entries.filter((n) => n.endsWith(MAP_EXT)).sort();
+    if (files.length <= TRASH_MAX) return;
+    for (const name of files.slice(0, files.length - TRASH_MAX)) {
+      try { fs.rmSync(path.join(this._trashDirPath(), name), { force: true }); } catch { /* 清理失败不影响删除 */ }
+    }
+  }
+
+  /** 回收站列表（新 → 旧）；损坏的条目跳过 */
+  listTrash() {
+    const trashDir = this._trashDirPath();
+    let names;
+    try { names = fs.readdirSync(trashDir); } catch { return []; }
+    const out = [];
+    for (const entry of names) {
+      if (!entry.endsWith(MAP_EXT)) continue;
+      const full = path.join(trashDir, entry);
+      let stat;
+      try {
+        stat = fs.statSync(full);
+        if (!stat.isFile()) continue;
+      } catch { continue; }
+      let parsed;
+      try { parsed = JSON.parse(fs.readFileSync(full, 'utf8')); } catch { continue; }
+      if (!parsed?.id || !parsed?.data?.nodeData) continue;
+      const m = /^(\d+)-(.+)$/.exec(entry);
+      const ts = m ? Number(m[1]) : 0;
+      out.push({
+        entry,
+        id: parsed.id,
+        title: String(parsed.title || '未命名'),
+        folder: normalizeFolderPath(parsed.folder || ''),
+        nodeCount: countNodes(parsed.data.nodeData),
+        size: stat.size,
+        deletedAt: new Date(Number.isFinite(ts) && ts > 0 ? ts : stat.mtimeMs).toISOString(),
+        fileName: m ? m[2] : entry,
+      });
+    }
+    return out.sort((a, b) => String(b.deletedAt).localeCompare(String(a.deletedAt)));
+  }
+
+  /** 从回收站恢复一张脑图：移回库目录并重新加载；ID 冲突 / 条目损坏时给出明确错误 */
+  restoreTrash(entryInput) {
+    const entry = String(entryInput || '');
+    // 只接受纯文件名（禁止路径穿越 / 隐藏文件）
+    if (!entry || entry !== path.basename(entry) || /[\\/]/.test(entry) || !entry.endsWith(MAP_EXT) || entry.startsWith('.')) {
+      throw Object.assign(new Error('无效的回收站条目'), { status: 400 });
+    }
+    const from = path.join(this._trashDirPath(), entry);
+    let stat;
+    try { stat = fs.statSync(from); } catch { throw Object.assign(new Error('回收站条目不存在'), { status: 404 }); }
+    if (!stat.isFile()) throw Object.assign(new Error('回收站条目不存在'), { status: 404 });
+    let parsed;
+    try { parsed = JSON.parse(fs.readFileSync(from, 'utf8')); } catch { throw Object.assign(new Error('回收站文件已损坏，无法恢复'), { status: 400 }); }
+    if (!parsed?.id || !parsed?.data?.nodeData) throw Object.assign(new Error('回收站文件内容不完整，无法恢复'), { status: 400 });
+    if (this.maps.has(parsed.id)) throw Object.assign(new Error('库里已有同一张脑图（ID 相同），未重复恢复'), { status: 409 });
+    const m = /^\d+-(.+)$/.exec(entry);
+    const origName = m ? m[1] : entry;
+    const title = String(parsed.title || '未命名');
+    const keepName = origName === path.basename(origName) && !origName.startsWith('.') && origName.endsWith(MAP_EXT) && !fs.existsSync(path.join(this.dir, origName));
+    const fileName = keepName ? origName : this.uniqueFileName(title, parsed.id);
+    fs.renameSync(from, path.join(this.dir, fileName));
+    this.loadAll();
+    const rec = this.maps.get(parsed.id);
+    if (!rec) throw Object.assign(new Error('恢复后重新加载失败，文件已放回库目录：' + fileName), { status: 500 });
+    return { restored: true, map: this.summary(rec) };
+  }
+
   delete(id) {
     const rec = this.maps.get(id);
     if (!rec) return false;
-    fs.rmSync(path.join(this.dir, rec.fileName), { force: true });
+    // 软删除：先移进回收站（可在「文件 ▾ → 回收站」恢复），再清理内存索引与其它图的引用
+    this._moveToTrash(rec);
+    this._pruneTrash();
     this.maps.delete(id);
     this._removeOutFromIndex(id);
     this._linkVersion++;

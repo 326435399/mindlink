@@ -427,6 +427,26 @@ export function createHttpServer(vault) {
         return sendJson(res, 405, { error: 'Method Not Allowed' });
       }
 
+      // 回收站：删除的脑图先移到 vault/.trash，可列出并恢复到库
+      if (pathname === '/api/trash') {
+        if (method !== 'GET') return sendJson(res, 405, { error: 'Method Not Allowed' });
+        try {
+          return sendJson(res, 200, { items: vault.listTrash(), dir: path.join(vault.dir, '.trash') });
+        } catch (err) {
+          return sendJson(res, 500, { error: err.message || '读取回收站失败' });
+        }
+      }
+      if (method === 'POST' && pathname === '/api/trash/restore') {
+        try {
+          const body = await readJson(req).catch(() => ({}));
+          const result = vault.restoreTrash(body?.entry);
+          broadcast({ type: 'maps-reloaded', reason: 'trash', id: result.map.id }, clientOf(req));
+          return sendJson(res, 200, result);
+        } catch (err) {
+          return sendJson(res, err.status || 400, { error: err.message || '恢复失败' });
+        }
+      }
+
       if (pathname === '/api/folders') {
         try {
           if (method === 'GET') return sendJson(res, 200, { folders: vault.listFolders() });
