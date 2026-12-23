@@ -39,7 +39,10 @@ fs.writeFileSync(path.join(profileDir, 'IndexedDB', 'file__0.indexeddb.blob', '1
 
 const env = { ...process.env, MINDLINK_VAULT: vaultDir, MINDLINK_PORT: String(PORT), MINDLINK_XMIND_PROFILE: profileDir };
 delete env.ELECTRON_RUN_AS_NODE;
-const app = spawn(EXE, [`--remote-debugging-port=${DBG}`], { cwd: ROOT, env, stdio: ['ignore', 'pipe', 'pipe'] });
+delete env.NODE_OPTIONS; // 打包应用不支持 NODE_OPTIONS（宿主注入的 require shim 会刷错误日志）
+// 独立 userData 目录：避免与用户正在运行的 Neuron 抢单实例锁
+const udata = path.join(tmp, 'electron-userdata');
+const app = spawn(EXE, [`--remote-debugging-port=${DBG}`, `--user-data-dir=${udata}`], { cwd: ROOT, env, stdio: ['ignore', 'pipe', 'pipe'] });
 let stderr = '';
 app.stderr.on('data', (d) => { stderr += String(d); });
 
@@ -99,7 +102,7 @@ try {
     for (const m of ['pickSavePath', 'pickSaveHtmlPath', 'pickOpenPath', 'openDataFolder']) assert(info.methods.includes(m), '缺少 ' + m);
     return info.methods.join(', ');
   });
-  await step('DT2', '点击「File ▾ → 新建脑图」弹出应用内对话框并创建脑图（Electron 无 prompt）', async () => {
+  await step('DT2', '点击「文件 ▾ → 新建脑图」弹出应用内对话框并创建脑图（Electron 无 prompt）', async () => {
     const before = (await api('/api/maps')).maps.length;
     await page.click('#btnFile');
     await page.waitForFunction(() => !!document.querySelector('.file-menu'), { timeout: 5000 });

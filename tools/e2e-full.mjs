@@ -2109,7 +2109,7 @@ async function main() {
     }
   });
 
-  await step('C26', '顶栏「File ▾」文件菜单（新建 / 打开 / 导入 XMind / 保存 / 另存为 .lcyx，无导出全部）+ 「保存」按钮 + 菜单互斥 / Esc 关闭', async () => {
+  await step('C26', '顶栏「文件 ▾」文件菜单（新建 / 打开 / 导入 XMind / 保存 / 另存为 .lcyx，无导出全部）+ 「保存」按钮 + 菜单互斥 / Esc 关闭', async () => {
     const created = await mutApi('/api/maps', jsonOpt('POST', { title: '文件菜单测试', folder: '' }));
     const data = { nodeData: { id: 'fr', topic: '文件根', children: [{ id: 'f1', topic: '文件节点一' }, { id: 'f2', topic: '文件节点二' }] }, direction: 1 };
     await mutApi('/api/maps/' + created.id, jsonOpt('PUT', { title: '文件菜单测试', data, links: {} }));
@@ -2123,8 +2123,8 @@ async function main() {
         topBtns: [...document.querySelectorAll('#topbar .actions .btn:not(.hidden)')].map((b) => b.textContent.trim()),
         fileInputs: !!document.getElementById('fileImport') && !!document.getElementById('backupImport'),
       }));
-      assert(top.file === 'File ▾' && top.save === '保存' && top.savePrimary && top.old.length === 0 && top.fileInputs && !top.topBtns.some((t) => /新建|导入|打开|另存|导出全部/.test(t)),
-        '顶栏文件按钮未合并为「File ▾」+ 保存按钮（旧按钮应移除）：' + JSON.stringify(top));
+      assert(top.file === '文件 ▾' && top.save === '保存' && top.savePrimary && top.old.length === 0 && top.fileInputs && !top.topBtns.some((t) => /新建|导入|打开|另存|导出全部/.test(t)),
+        '顶栏文件按钮未合并为「文件 ▾」+ 保存按钮（旧按钮应移除）：' + JSON.stringify(top));
       // 打开 File 菜单：5 个文件项，无「导出全部」
       await p.click('#btnFile'); await sleep(250);
       const fm = await p.evaluate(() => ({
@@ -2193,7 +2193,7 @@ async function main() {
       await p.click('#libModalCancel'); await sleep(250);
       await p.evaluate(() => window.__dock.reset());
       await mutApi('/api/maps/' + created.id, { method: 'DELETE' }).catch(() => {});
-      return 'File ▾ 菜单 5 项（新建/打开·Ctrl+O/导入 XMind/保存·Ctrl+S/另存为·Ctrl+Shift+S，无导出全部）+ 保存按钮立即保存 / 无改动 / 编辑中拦下 + 互斥与关闭 OK';
+      return '文件 ▾ 菜单 5 项（新建/打开·Ctrl+O/导入 XMind/保存·Ctrl+S/另存为·Ctrl+Shift+S，无导出全部）+ 保存按钮立即保存 / 无改动 / 编辑中拦下 + 互斥与关闭 OK';
     } finally {
       await mutApi('/api/maps/' + created.id, { method: 'DELETE' }).catch(() => {});
       for (const q of await browser.pages()) if (q !== page && q.url().includes('127.0.0.1:5241')) await q.close().catch(() => {});
