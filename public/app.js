@@ -166,6 +166,9 @@ const state = {
   history: [],
   histIndex: -1,
   saveTimer: null,
+  saveRetryTimer: null, // 保存失败后的自动重试定时器
+  saveRetryCount: 0, // 连续重试次数（指数退避 2s → 4s → 8s → 15s 封顶）
+  saveRetryMapId: null, // 重试针对的脑图（切图后不再重试旧图）
   dirty: false,
   silent: false,
   applying: false,
@@ -210,7 +213,9 @@ async function api(path, options = {}) {
       const data = await res.json();
       if (data?.error) message = data.error;
     } catch { /* ignore */ }
-    throw new Error(message);
+    const error = new Error(message);
+    error.status = res.status; // 让调用方区分「网络/磁盘临时故障（自动重试）」与「4xx 重试也没用」
+    throw error;
   }
   if (res.status === 204) return null;
   return res.json();
@@ -1671,12 +1676,42 @@ function focusSelectedPart() {
 let saveQueue = Promise.resolve(); // 串行化保存请求：同一时间只允许一个 PUT 在飞
 let saveInFlight = 0;
 
+const SAVE_RETRY_BASE_MS = 2000;
+const SAVE_RETRY_MAX_MS = 15000;
+
+/** 只有临时类故障才自动重试：网络中断 / 服务未响应（无 status）、5xx、408、429；4xx 重试无意义 */
+function isRetryableSaveError(err) {
+  const status = Number(err?.status) || 0;
+  return !status || status >= 500 || status === 408 || status === 429;
+}
+
+function clearSaveRetry() {
+  clearTimeout(state.saveRetryTimer);
+  state.saveRetryTimer = null;
+  state.saveRetryCount = 0;
+  state.saveRetryMapId = null;
+}
+
+function scheduleSaveRetry(mapId) {
+  if (state.saveRetryTimer) return;
+  const delay = Math.min(SAVE_RETRY_MAX_MS, SAVE_RETRY_BASE_MS * 2 ** state.saveRetryCount);
+  state.saveRetryCount += 1;
+  state.saveRetryMapId = mapId;
+  state.saveRetryTimer = setTimeout(() => {
+    state.saveRetryTimer = null;
+    if (!state.dirty || !state.currentMapId || !mind) return;
+    if (state.currentMapId !== state.saveRetryMapId) { clearSaveRetry(); return; } // 已切到别的图：旧图不再重试
+    if (state.editingNodeId || document.querySelector('#input-box')) { scheduleSaveRetry(mapId); return; } // 正在输入文字：不打断，稍后再试
+    saveNow().catch(() => { /* 状态栏已显示「保存失败，稍后自动重试…」，失败会再次排期 */ });
+  }, delay);
+}
+
 function scheduleSave() {
   state.dirty = true;
   setSaveStatus('未保存…');
   clearTimeout(state.saveTimer);
   state.saveTimer = setTimeout(() => {
-    saveNow().catch((err) => toast('保存失败：' + err.message));
+    saveNow().catch((err) => toast('保存失败：' + err.message + (isRetryableSaveError(err) ? '（稍后自动重试）' : '')));
   }, 500);
 }
 
@@ -1708,6 +1743,8 @@ async function doSaveNow(mapId) {
   try {
     const payload = { title: state.title, data: serializeCurrentData(), links: state.links, bookmarks: state.bookmarks || [] };
     const saved = await api(`/api/maps/${mapId}`, jsonOptions('PUT', payload));
+    const recovered = state.saveRetryCount > 0 && state.saveRetryMapId === mapId;
+    clearSaveRetry();
     if (state.currentMapId === mapId) {
       state.links = saved.links || {};
       state.resolvedLinks = saved.resolvedLinks || {};
@@ -1724,6 +1761,7 @@ async function doSaveNow(mapId) {
     const mm = String(t.getMinutes()).padStart(2, '0');
     const ss = String(t.getSeconds()).padStart(2, '0');
     setSaveStatus(`已保存 ${hh}:${mm}:${ss}`);
+    if (recovered) toast('已自动重新保存成功（之前保存失败的内容已落盘）', 2800);
     if (state.pendingExternalMapId === state.currentMapId) setTimeout(() => { applyPendingExternal(); }, 30);
     // 同时用 BroadcastChannel 通知同浏览器的其它窗口（与 SSE 互为兜底，响应更快）
     try {
@@ -1733,7 +1771,12 @@ async function doSaveNow(mapId) {
   } catch (err) {
     if (state.currentMapId === mapId) {
       state.dirty = true;
-      setSaveStatus('保存失败');
+      if (isRetryableSaveError(err)) {
+        setSaveStatus('保存失败，稍后自动重试…');
+        scheduleSaveRetry(mapId);
+      } else {
+        setSaveStatus('保存失败');
+      }
     }
     throw err;
   } finally {
@@ -7421,6 +7464,7 @@ async function handleRemoteMapDeleted(id) {
   await loadMaps().catch(() => {});
   if (state.currentMapId !== id) return;
   clearTimeout(state.saveTimer);
+  clearSaveRetry();
   state.dirty = false;
   state.pendingExternalMapId = null;
   destroyMind();
