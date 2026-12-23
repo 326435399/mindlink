@@ -17,7 +17,6 @@ import {
   resolveMaterialAction,
   shouldOpenMaterialLocally,
   materialInteractionHint,
-  materialDragPayload,
   materialDocSpec,
   materialPanelKey,
 } from '../public/materials.js';
@@ -44,27 +43,44 @@ test('资料类型注册表：常见类型齐全，未知类型安全回退通�
   assert.equal(materialTitle({ kind: 'pdf', url: '/assets/课程资料.pdf' }), '课程资料.pdf');
 });
 
-test('统一交互策略：单击本地打开，Shift+单击 / 拖入资料窗口 = 资料窗口', () => {
-  assert.equal(MATERIAL_POLICY.click, 'local');
+test('统一交互策略：单击 = 内嵌方式打开（视频/图片节点内原位，文档/链接资料窗口）；Shift+单击 = 资料窗口；拖拽已取消；右键才有默认程序', () => {
+  assert.equal(MATERIAL_POLICY.click, 'doc');
   assert.equal(MATERIAL_POLICY.modified, 'doc');
+  assert.equal(MATERIAL_POLICY.drop, 'none');
   for (const kind of ['image', 'video', 'url', 'markdown', 'txt', 'pdf', 'docx', 'doc', 'file']) {
-    assert.equal(resolveMaterialAction(kind, 'click'), MATERIAL_ACTIONS.LOCAL, kind + ' 单击应本地打开');
     assert.equal(resolveMaterialAction(kind, 'modified'), MATERIAL_ACTIONS.DOC, kind + ' Shift+单击应进资料窗口');
-    assert.equal(resolveMaterialAction(kind, 'drop'), MATERIAL_ACTIONS.DOC, kind + ' 拖入应进资料窗口');
     assert.equal(resolveMaterialAction(kind, 'explicit'), MATERIAL_ACTIONS.DOC, kind + ' 显式按钮应进资料窗口');
-    assert.equal(shouldOpenMaterialLocally(kind, 'click'), true);
-    assert.equal(shouldOpenMaterialLocally({ kind }, 'modified'), false);
+    assert.equal(resolveMaterialAction(kind, 'drop'), MATERIAL_ACTIONS.NONE, kind + ' 拖到资料窗口已取消');
+    assert.equal(shouldOpenMaterialLocally(kind, 'click'), false, kind + ' 默认单击不应走本地程序');
+  }
+  // 视频 / 图片：单击节点内原位打开（视频内嵌播放；图片原位放大）
+  assert.equal(resolveMaterialAction('video', 'click'), MATERIAL_ACTIONS.INLINE);
+  assert.equal(resolveMaterialAction('image', 'click'), MATERIAL_ACTIONS.INLINE);
+  // 文档 / 视频链接：单击进内嵌资料窗口
+  for (const kind of ['url', 'markdown', 'txt', 'pdf', 'docx', 'doc', 'file']) {
+    assert.equal(resolveMaterialAction(kind, 'click'), MATERIAL_ACTIONS.DOC, kind + ' 单击应进资料窗口');
   }
   // 未知类型同样遵守统一策略（不崩溃）
-  assert.equal(resolveMaterialAction('future-kind', 'click'), MATERIAL_ACTIONS.LOCAL);
+  assert.equal(resolveMaterialAction('future-kind', 'click'), MATERIAL_ACTIONS.DOC);
   assert.equal(resolveMaterialAction('future-kind', 'modified'), MATERIAL_ACTIONS.DOC);
-  // 提示文案由策略生成，包含本地 / 资料窗口 / Shift / 拖拽
-  const hint = materialInteractionHint('video');
-  assert.match(hint, /单击：用本地程序打开/);
-  assert.match(hint, /Shift\+单击：在资料窗口打开/);
-  assert.match(hint, /拖到资料窗口/);
-  assert.match(materialInteractionHint('markdown'), /单击：用本地程序打开/);
-  assert.match(materialInteractionHint({ kind: 'url', provider: 'youtube' }), /单击：用浏览器打开/);
+  assert.equal(resolveMaterialAction('future-kind', 'drop'), MATERIAL_ACTIONS.NONE);
+  // 提示文案由策略生成：单击内嵌 / Shift+单击资料窗口 / 右键默认程序；不再出现拖拽提示
+  const vHint = materialInteractionHint('video');
+  assert.match(vHint, /单击：节点内嵌播放/);
+  assert.match(vHint, /Shift\+单击：在资料窗口打开/);
+  assert.match(vHint, /右键：用系统默认程序打开/);
+  assert.ok(!/拖/.test(vHint), '取消拖拽后提示不应再提拖拽：' + vHint);
+  const iHint = materialInteractionHint('image');
+  assert.match(iHint, /单击：在脑图原位放大查看/);
+  assert.match(iHint, /Shift\+单击：在资料窗口打开/);
+  assert.ok(!/拖/.test(iHint));
+  const dHint = materialInteractionHint('markdown');
+  assert.match(dHint, /单击：在资料窗口打开/);
+  assert.match(dHint, /右键：用系统默认程序打开/);
+  assert.ok(!/拖/.test(dHint));
+  assert.match(materialInteractionHint({ kind: 'url', provider: 'youtube' }), /右键：用浏览器打开/);
+  // 未注册的未知类型提示也走统一默认策略
+  assert.match(materialInteractionHint('future-kind'), /单击：在资料窗口打开/);
 });
 
 test('文件识别：扩展名 / MIME 统一走注册表', () => {
@@ -96,15 +112,11 @@ test('拖拽载荷与资料窗口规格：所有类型均可拖入资料窗口�
     { kind: 'file', url: '/assets/a.bin', name: 'a.bin' },
     { kind: 'hologram-3d', url: '/assets/a.holo', name: '模型.holo' },
   ]) {
-    const payload = materialDragPayload(item);
-    assert.equal(payload.r, 'asset');
-    assert.equal(payload.item.kind, item.kind);
-    assert(payload.title, '缺少载荷标题：' + JSON.stringify(item));
-    const spec = materialDocSpec(payload.item);
+    const spec = materialDocSpec(item);
     assert(spec && spec.docKind && spec.title, '缺少资料窗口规格：' + JSON.stringify(item));
     assert(materialPanelKey(spec).length > 0);
-    // 拖入和显式打开都进资料窗口，不会变成本地打开
-    assert.equal(resolveMaterialAction(item.kind, 'drop'), 'doc');
+    // 拖拽已取消；显式按钮 / 菜单仍进资料窗口
+    assert.equal(resolveMaterialAction(item.kind, 'drop'), 'none');
     assert.equal(resolveMaterialAction(item.kind, 'explicit'), 'doc');
   }
   const img = materialDocSpec({ kind: 'image', url: '/assets/p.png', name: '图.png' });
@@ -121,7 +133,6 @@ test('拖拽载荷与资料窗口规格：所有类型均可拖入资料窗口�
   // 缺少 kind 时按 URL 扩展名猜测；完全未知返回 null 不抛错
   const sniff = normalizeMaterialItem({ url: '/assets/演示.mp4', name: '演示.mp4' });
   assert.equal(sniff.kind, 'video');
-  assert.equal(materialDragPayload(null), null);
   assert.equal(materialDocSpec(null), null);
 });
 
@@ -140,20 +151,19 @@ test('扩展新资料类型：注册后自动获得识别 / 策略 / 拖拽 / �
     assert.equal(classifyMaterialFile({ name: 'x.bin', type: 'audio/mpeg' })?.kind, 'audio');
     assert.equal(materialLabel('audio'), '音频');
     assert.equal(materialIcon({ kind: 'audio' }), '🎵');
-    assert.equal(resolveMaterialAction('audio', 'click'), 'local');
+    assert.equal(resolveMaterialAction('audio', 'click'), 'doc');
     assert.equal(resolveMaterialAction('audio', 'modified'), 'doc');
-    const payload = materialDragPayload({ kind: 'audio', url: '/assets/录音.m4a', name: '录音.m4a' });
-    assert.equal(payload.r, 'asset');
-    const spec = materialDocSpec(payload.item);
+    assert.equal(resolveMaterialAction('audio', 'drop'), 'none');
+    const spec = materialDocSpec({ kind: 'audio', url: '/assets/录音.m4a', name: '录音.m4a' });
     assert.equal(spec.docKind, 'doc');
     assert.equal(spec.item.kind, 'audio');
     assert(spec.title);
-    // 同名注册覆盖（例如给新类型自定义相反的交互）
+    // 同名注册覆盖（例如给新类型自定义「点击内嵌播放」）
     registerMaterial({
       kind: 'audio', label: '音频', icon: '🎵', docKind: 'doc',
-      activation: { click: 'doc' },
+      activation: { click: 'inline' },
     });
-    assert.equal(resolveMaterialAction('audio', 'click'), 'doc');
+    assert.equal(resolveMaterialAction('audio', 'click'), 'inline');
   } finally {
     registerMaterial({
       kind: 'audio', label: '音频(停用)', icon: '🎵', docKind: 'doc',

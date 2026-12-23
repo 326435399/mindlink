@@ -96,7 +96,7 @@ try {
   await step('DT1', '桌面预加载接口（isDesktop / 原生保存打开对话框）', async () => {
     const info = await page.evaluate(() => ({ desktop: !!window.neuronDesktop, isDesktop: window.neuronDesktop?.isDesktop, methods: Object.keys(window.neuronDesktop || {}).sort() }));
     assert(info.desktop && info.isDesktop, 'neuronDesktop 未注入');
-    for (const m of ['pickSavePath', 'pickOpenPath', 'openDataFolder']) assert(info.methods.includes(m), '缺少 ' + m);
+    for (const m of ['pickSavePath', 'pickSaveHtmlPath', 'pickOpenPath', 'openDataFolder']) assert(info.methods.includes(m), '缺少 ' + m);
     return info.methods.join(', ');
   });
   await step('DT2', '点击「File ▾ → 新建脑图」弹出应用内对话框并创建脑图（Electron 无 prompt）', async () => {
@@ -112,7 +112,7 @@ try {
     assert(list.maps.length === before + 1 && list.maps.some((m) => m.title === '桌面新建测试'), '新建未落库');
     return '弹窗 → 创建 → 打开成功';
   });
-  await step('DT3', '桌面内打开真实数据媒体地图：Shift+单击图片灯箱 / 视频预览卡 / 编辑模式缩放与删除', async () => {
+  await step('DT3', '桌面内打开真实数据媒体地图：Shift+单击图片灯箱 / 视频内嵌播放 / 编辑模式缩放与删除', async () => {
     await page.goto(`${BASE}/?mapId=${meta.id}`, { waitUntil: 'domcontentloaded' });
     await page.waitForFunction(() => window.neuronDesktop && document.querySelectorAll('#map .me-tpc').length >= 3, { timeout: 20000 });
     await sleep(600);
