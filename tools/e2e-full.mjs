@@ -10,6 +10,7 @@ import os from 'node:os';
 import path from 'node:path';
 import v8 from 'node:v8';
 import puppeteer from 'puppeteer-core';
+import { zipSync, strToU8 } from 'fflate';
 
 const ROOT = process.cwd();
 const REAL_VAULT = path.join(ROOT, 'vault');
@@ -1064,6 +1065,53 @@ async function main() {
     const raw = JSON.stringify((await apiMap(mutApi, imported.id)).data.nodeData);
     assert((raw.match(/"image":/g) || []).length >= 1, '导入的真实 XMind 没有图片');
     return `《${imported.title}》· ${imported.nodeCount} 节点 · 图片 ${(raw.match(/"image":/g) || []).length} 张`;
+  });
+  await step('C33', '界面导入缺图 XMind：文字照常导入，toast 明确提示缺失 / 读取失败图片数与文件名', async () => {
+    await page.bringToFront();
+    const beforeIds = new Set((await mutApi('/api/maps')).maps.map((m) => m.id));
+    const sheets = [
+      {
+        id: 's-missing-img',
+        title: '缺图样例',
+        rootTopic: {
+          id: 'r',
+          title: '缺图根',
+          children: {
+            attached: [
+              { id: 'c1', title: '找不到的图', image: { src: 'xap:resources/ghost.png' } },
+              { id: 'c2', title: '坏内嵌图', image: { src: 'data:image/png,%E0%A4%A' } },
+              { id: 'c3', title: '正常文字节点' },
+            ],
+          },
+        },
+      },
+    ];
+    const fixture = path.join(tmpRoot, '缺图样例.xmind');
+    fs.writeFileSync(fixture, Buffer.from(zipSync({ 'content.json': strToU8(JSON.stringify(sheets)) })));
+    const input = await page.$('#fileImport');
+    assert(input, '找不到导入 input');
+    await input.uploadFile(fixture);
+    let imported = null;
+    for (let i = 0; i < 40; i++) {
+      const list = await mutApi('/api/maps');
+      imported = list.maps.find((m) => !beforeIds.has(m.id));
+      if (imported) break;
+      await sleep(250);
+    }
+    assert(imported, '缺图 XMind 导入未生成脑图');
+    let toastText = '';
+    for (let i = 0; i < 40; i++) {
+      toastText = await page.evaluate(() => document.getElementById('toast')?.textContent || '');
+      if (toastText.includes('已导入') && (toastText.includes('找不到') || toastText.includes('读取失败'))) break;
+      await sleep(200);
+    }
+    assert(toastText.includes('已导入 1 张脑图'), `toast 未提示导入成功：${toastText}`);
+    assert(toastText.includes('1 张图片在 .xmind 包里找不到'), `toast 未提示缺失图片：${toastText}`);
+    assert(toastText.includes('ghost.png'), `toast 未列出缺失图片文件名：${toastText}`);
+    assert(toastText.includes('1 张图片读取失败'), `toast 未提示读取失败图片：${toastText}`);
+    const rec = await apiMap(mutApi, imported.id);
+    assert(JSON.stringify(rec.data.nodeData).includes('正常文字节点'), '缺图时文字节点未导入');
+    return `toast：${toastText.slice(0, 90)}…`;
   });
   await step('C15', '网络图：文件层级路径 / 中心星系进入双链图谱（只画双链、悬停预览、右侧出链入链）/ 领域逐级进入与方向化返回', async () => {
     // 临时造一条跨文件链接：Maya · 绑定与骨骼（首个子节点）↔ 00 知识总纲（首个子节点）

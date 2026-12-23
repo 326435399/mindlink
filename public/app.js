@@ -4034,7 +4034,21 @@ async function importXmindFile(file) {
     await loadMaps();
     if (data.created?.length) {
       const names = data.created.map((m) => m.title).filter(Boolean);
-      toast(`已导入 ${data.created.length} 张脑图：${names.slice(0, 3).join('、')}${names.length > 3 ? ' 等' : ''}`);
+      const head = `已导入 ${data.created.length} 张脑图：${names.slice(0, 3).join('、')}${names.length > 3 ? ' 等' : ''}`;
+      // 图片缺失 / 读取失败：明确告诉用户哪几张图没进来（不再导入成功但悄悄丢图）
+      const img = data.images || {};
+      const missing = Array.isArray(img.missing) ? img.missing : [];
+      const failed = Array.isArray(img.failed) ? img.failed : [];
+      if (missing.length || failed.length) {
+        const parts = [];
+        if (missing.length) parts.push(`${missing.length} 张图片在 .xmind 包里找不到`);
+        if (failed.length) parts.push(`${failed.length} 张图片读取失败`);
+        const sampleNames = [...missing, ...failed.map((f) => f?.image).filter(Boolean)];
+        const sample = sampleNames.slice(0, 3).join('、') + (sampleNames.length > 3 ? ' 等' : '');
+        toast(`${head}；⚠ ${parts.join('，')}：${sample}（其它内容已正常导入，可回 XMind 检查原图后重新添加）`, 9000);
+      } else {
+        toast(head);
+      }
       await openMap(data.created[0].id, { pushHistory: true });
     }
   } catch (err) {
