@@ -220,7 +220,7 @@ public/index.html        工作窗口骨架（主窗口 / 参考窗口共用）
 public/style.css         界面样式（XMind 风浅绿护眼主题）
 public/dock.js           停靠布局引擎（标签分屏 / 浮动窗 / 独立窗口 / 布局方案保存读取）
 public/dock.css          停靠布局、资料窗口（.docp-*）、File/窗口/帮助菜单、提示框样式
-public/app.js            前端交互：编辑、跳转、反链、搜索、导入、参考窗、SSE 同步、聚焦、画布视图、资料窗口、底部书签页
+public/app.js            前端交互：编辑、跳转、反链、搜索、导入、参考窗、SSE 同步、聚焦、画布视图、资料窗口、底部书签页（回收站 / 历史版本列表弹窗共用 openListDialog 骨架）
 public/guide.html         新手指引页（功能卡 / 快捷键 / 范例脑图入口；可独立窗口或拼入面板）
 public/demo/              范例脑图的演示素材（图片 / 视频 / 文档）
 public/rich-runs.js      行内富文本片段纯函数
