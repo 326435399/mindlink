@@ -12,16 +12,16 @@
     <header id="gTop">
       <div class="g-brand"><span class="g-dot"></span>Neuron 网络</div>
       <div class="g-search">
-        <input id="gSearch" type="search" placeholder="搜索文件 / 节点：标题 / 文件夹  Ctrl+K，回车进入" autocomplete="off">
+        <input id="gSearch" type="search" placeholder="搜索文件 / 节点：标题 / 文件夹  Ctrl+K，回车进入 / 定位" autocomplete="off">
       </div>
-      <label class="g-check" title="当前文件·关联网络 = 只看当前文件和哪些文件有知识链接；当前文件·章节结构 = 把当前文件按层级折叠成气泡（含 🏷 标记分组）；全部文件 = 按领域折叠的总览">
+      <label class="g-check" title="当前文件·星系网络 = 看当前文件和哪些文件有知识链接（点中心星系可继续进入文件内部神经网络）；当前文件·内部神经网络 = 从根节点出发、点节点逐层展开 / 收起的径向神经元树（含 🏷 标记和内部知识链接）；全部文件 = 17 个领域星系总览（点星系逐级钻取）">
         范围 <select id="gScope" aria-label="网络图范围">
-          <option value="file">当前文件 · 关联网络</option>
-          <option value="outline">当前文件 · 章节结构</option>
+          <option value="file">当前文件 · 星系网络</option>
+          <option value="outline">当前文件 · 内部神经网络</option>
           <option value="domains">全部文件 · 领域总览</option>
         </select>
       </label>
-      <button id="gBack" class="btn hidden" type="button" title="返回上一个视图（也可直接点画布上方的层级跳回）">← 返回</button>
+      <button id="gBack" class="btn hidden" type="button" title="↑ 回到上一个文件 / 更大的星系（也可直接点画布上方层级路径里带 ↑ 的项跳回）">↑ 上层</button>
       <div class="g-actions">
         <button id="gFit" class="btn" type="button" title="把当前显示的内容适配进视野 (F)">适应</button>
         <button id="gRefresh" class="btn" type="button" title="重新读取最新的文件与链接">刷新</button>
@@ -30,7 +30,7 @@
     <div id="gBody">
       <div id="gStage">
         <canvas id="gCanvas"></canvas>
-        <div id="gCrumb" class="g-crumb" aria-label="当前星系层级（点击任意层级跳回）"></div>
+        <div id="gCrumb" class="g-crumb" aria-label="当前星系层级（带 ↑ 的项可点击回到更大星系 / 上层）"></div>
         <div id="gTip" class="g-tip hidden"></div>
         <div id="gEmpty" class="g-empty hidden">还没有 Neuron：先在主窗口新建或导入一份资料</div>
         <button id="gSideToggle" class="btn" type="button">详情</button>

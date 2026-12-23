@@ -2021,10 +2021,34 @@ export class Vault {
     if (!rootRaw) return null;
     let total = 0;
     let marked = 0;
+    const nodeIds = new Set();
+    const pairDirs = new Map(); // "a\0b" -> {a,b,ab,ba}
+    const addInternalPair = (a, b) => {
+      if (typeof a !== 'string' || typeof b !== 'string' || !a || !b || a === b) return;
+      if (!nodeIds.has(a) || !nodeIds.has(b)) return;
+      const forward = a < b;
+      const x = forward ? a : b;
+      const y = forward ? b : a;
+      const key = `${x}\u0000${y}`;
+      let p = pairDirs.get(key);
+      if (!p) { p = { source: x, target: y, ab: false, ba: false }; pairDirs.set(key, p); }
+      if (forward) p.ab = true; else p.ba = true;
+    };
     const walk = (n) => {
       total++;
-      const node = { id: String(n.id), topic: String(n.topic || '（空主题）') };
+      const id = String(n.id);
+      nodeIds.add(id);
+      const node = { id, topic: String(n.topic || '（空主题）') };
       if (typeof n.mark === 'string' && n.mark.trim()) { node.mark = n.mark.trim().slice(0, 60); marked++; }
+      // 行内 mindlink:// 链接（同文件）
+      if (Array.isArray(n.rich)) {
+        for (const r of n.rich) {
+          if (typeof r?.l !== 'string' || !r.l.startsWith('mindlink://')) continue;
+          const raw = r.l.slice('mindlink://'.length);
+          const sep = raw.indexOf(':');
+          if (sep > 0 && raw.slice(0, sep) === m.id) addInternalPair(id, raw.slice(sep + 1));
+        }
+      }
       const kids = Array.isArray(n.children) ? n.children : [];
       const childOut = kids.map(walk);
       if (childOut.length) node.children = childOut;
@@ -2032,11 +2056,27 @@ export class Vault {
       return node;
     };
     const outline = walk(rootRaw);
+    // 文件内部显式知识链接（同文件的 links 条目 + 行内链接），只保留两端都在本树的节点对
+    for (const [sid, arr] of Object.entries(m.links || {})) {
+      if (!Array.isArray(arr) || !nodeIds.has(String(sid))) continue;
+      for (const l of arr) {
+        if (typeof l?.to !== 'string') continue;
+        const sep = l.to.indexOf(':');
+        if (sep <= 0 || l.to.slice(0, sep) !== m.id) continue;
+        addInternalPair(String(sid), l.to.slice(sep + 1));
+      }
+    }
+    const links = [...pairDirs.values()].map((p) => ({
+      source: p.source,
+      target: p.target,
+      bidirectional: p.ab && p.ba,
+    }));
     return {
       scope: 'outline',
       map: this._graphMapMeta(m),
       outline,
-      counts: { neurons: total, marked, treeLinks: Math.max(0, total - 1), knowledgeLinks: 0 },
+      links,
+      counts: { neurons: total, marked, treeLinks: Math.max(0, total - 1), knowledgeLinks: links.length },
       generatedAt: new Date().toISOString(),
     };
   }
