@@ -156,3 +156,76 @@ test('历史版本快照：.history 不可写（被同名文件占用）时正�
   assert.equal(new Vault(dir).get(a.id).title, '新标题');
   assert.ok(warns.some((w) => w.includes('历史版本快照失败')));
 });
+
+test('历史版本恢复：列表按新→旧列出快照；恢复到旧版本后内容回来，且恢复前的版本也被保留（可再退回去）', () => {
+  const { dir, vault } = tempVault({ historyMinIntervalMs: 0 });
+  const a = vault.create('t0');
+  saveVersion(vault, a.id, '第一版', '洞A');
+  saveVersion(vault, a.id, '第二版', '洞B'); // 快照：[t0, 第一版]
+  // 列表：新 → 旧，带标题 / 节点数 / 大小 / 时间；不含 .history 之外的任何东西
+  const list = vault.listHistory(a.id);
+  assert.equal(list.length, 2);
+  assert.deepEqual(list.map((x) => x.title), ['第一版', 't0']);
+  assert.deepEqual(list.map((x) => x.nodeCount), [2, 1]);
+  assert.ok(list.every((x) => x.size > 0 && !Number.isNaN(Date.parse(x.savedAt)) && /^\d+-\d+\.mind\.json$/.test(x.snapshot)));
+  assert.deepEqual(snapshotsOf(dir, a.id).map((s) => s.name).reverse(), list.map((x) => x.snapshot)); // 名字与磁盘一致
+
+  // 恢复到「第一版」：标题 / 节点内容回来，搜索索引跟着更新，重新从磁盘加载也一致
+  const old = list.find((x) => x.title === '第一版');
+  const restored = vault.restoreHistory(a.id, old.snapshot);
+  assert.equal(restored.restoredFrom, old.snapshot);
+  assert.equal(restored.title, '第一版');
+  assert.equal(restored.data.nodeData.children[0].topic, '洞A');
+  assert.equal(vault.get(a.id).data.nodeData.children[0].topic, '洞A');
+  assert.equal(vault.search('洞A').length, 1);
+  assert.equal(vault.search('洞B').length, 0);
+  assert.equal(new Vault(dir).get(a.id).title, '第一版');
+
+  // 恢复前先把「第二版」强制存进历史（不受最小间隔限制），所以能再退回去
+  const after = vault.listHistory(a.id);
+  assert.equal(after.length, 3);
+  assert.equal(after[0].title, '第二版'); // 最新一份 = 恢复前刚拍下的当前版本
+  const back = vault.restoreHistory(a.id, after[0].snapshot);
+  assert.equal(back.title, '第二版');
+  assert.equal(vault.get(a.id).data.nodeData.children[0].topic, '洞B');
+  assert.equal(vault.listHistory(a.id).length, 4); // 可选：一次恢复只多拍 1 份快照（不会重复拍）
+  assert.equal(vault.get(a.id).title, '第二版');
+});
+
+test('历史版本恢复：参数 / 损坏 / 不存在 / ID 不匹配都给明确错误；当前版本无法保留时拒绝恢复', () => {
+  const { dir, vault } = tempVault({ historyMinIntervalMs: 0, historyMaxBytes: 10 * 1024 * 1024 });
+  const a = vault.create('校验');
+  saveVersion(vault, a.id, '第一版', '洞A');
+  saveVersion(vault, a.id, '第二版', '洞B');
+  const snap = vault.listHistory(a.id)[0].snapshot;
+  const expectStatus = (fn, status, re) => {
+    assert.throws(fn, (err) => err.status === status && (!re || re.test(err.message)));
+  };
+  expectStatus(() => vault.restoreHistory('m_missing', snap), 404, /脑图不存在/);
+  expectStatus(() => vault.restoreHistory(a.id, ''), 400, /无效的历史版本/);
+  expectStatus(() => vault.restoreHistory(a.id, `../${a.id}/${snap}`), 400, /无效的历史版本/);
+  expectStatus(() => vault.restoreHistory(a.id, '9999999999999-0000.mind.json'), 404, /不存在/);
+  const mapDir = path.join(dir, HISTORY_DIR, a.id);
+  // 内容被截断的快照：400
+  fs.writeFileSync(path.join(mapDir, '9999999999998-0000.mind.json'), '{broken');
+  expectStatus(() => vault.restoreHistory(a.id, '9999999999998-0000.mind.json'), 400, /损坏/);
+  // 别的图的快照：400（不把其它文件的内容套进来）
+  const other = JSON.parse(fs.readFileSync(path.join(mapDir, snap), 'utf8'));
+  other.id = 'm_other';
+  fs.writeFileSync(path.join(mapDir, '9999999999997-0000.mind.json'), JSON.stringify(other));
+  expectStatus(() => vault.restoreHistory(a.id, '9999999999997-0000.mind.json'), 400, /不匹配/);
+  // 列表里不会出现这些损坏 / 不匹配的条目；上面失败都没有改动当前内容
+  assert.equal(vault.listHistory(a.id).length, 2);
+  assert.equal(vault.get(a.id).title, '第二版');
+  fs.rmSync(path.join(mapDir, '9999999999998-0000.mind.json'), { force: true });
+  fs.rmSync(path.join(mapDir, '9999999999997-0000.mind.json'), { force: true });
+
+  // 单份超出历史预算时，恢复前的当前版本保不住 → 500 拒绝恢复，当前内容 / 磁盘 / 快照数量都不变
+  const before = fs.readFileSync(path.join(dir, vault.get(a.id).fileName), 'utf8');
+  const snapCount = snapshotsOf(dir, a.id).length;
+  vault._historyMaxBytes = 10;
+  expectStatus(() => vault.restoreHistory(a.id, snap), 500, /未执行恢复/);
+  assert.equal(vault.get(a.id).title, '第二版');
+  assert.equal(fs.readFileSync(path.join(dir, vault.get(a.id).fileName), 'utf8'), before);
+  assert.equal(snapshotsOf(dir, a.id).length, snapCount);
+});

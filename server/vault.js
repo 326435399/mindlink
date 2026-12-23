@@ -1434,19 +1434,22 @@ export class Vault {
     );
   }
 
-  /** 覆盖写盘前把旧文件复制进 .history；失败只在控制台提示，绝不影响正常保存（历史只是额外保险） */
-  _snapshotHistory(rec, full) {
+  /**
+   * 覆盖写盘前把旧文件复制进 .history；失败只在控制台提示，绝不影响正常保存（历史只是额外保险）。
+   * force=true 忽略最小间隔（恢复历史版本前强制保留当前版本）。返回是否已保留 / 无需保留（false = 没保住：过大或写入失败）。
+   */
+  _snapshotHistory(rec, full, { force = false } = {}) {
     try {
       const id = String(rec?.id || '');
-      if (!/^[\w-]+$/.test(id)) return; // 只接受安全 ID，杜绝路径穿越
+      if (!/^[\w-]+$/.test(id)) return false; // 只接受安全 ID，杜绝路径穿越
       let stat;
-      try { stat = fs.statSync(full); } catch { return; } // 新文件：还没有旧版本可保
-      if (!stat.isFile() || stat.size === 0) return; // 空文件（例如上次写到一半）不值得占快照名额
-      if (stat.size > this._historyMaxBytes) return; // 单份就超过全库预算：不占名额，避免刚拍完又被立刻清掉
+      try { stat = fs.statSync(full); } catch { return true; } // 新文件：还没有旧版本可保
+      if (!stat.isFile() || stat.size === 0) return true; // 空文件（例如上次写到一半）不值得占快照名额
+      if (stat.size > this._historyMaxBytes) return false; // 单份就超过全库预算：不占名额，避免刚拍完又被立刻清掉
       const now = Date.now();
       let last = this._historyLast.get(id);
       if (last == null) last = this._latestHistoryTs(id);
-      if (last != null && now - last < this._historyMinInterval) return;
+      if (!force && last != null && now - last < this._historyMinInterval) return true;
       const mapDir = path.join(this._historyRoot(), id);
       fs.mkdirSync(mapDir, { recursive: true });
       const seq = String(this._historySeq++ % 10000).padStart(4, '0');
@@ -1461,8 +1464,10 @@ export class Vault {
       }
       this._historyLast.set(id, now);
       this._pruneHistory(id);
+      return true;
     } catch (err) {
       try { console.warn(`[vault] 历史版本快照失败（不影响保存）: ${err.message}`); } catch { /* ignore */ }
+      return false;
     }
   }
 
@@ -1525,11 +1530,77 @@ export class Vault {
     }
   }
 
-  write(rec) {
+  /** 某张图的历史版本列表（新 → 旧）；只列完整可解析的快照，损坏 / 无关文件跳过 */
+  listHistory(mapId) {
+    const id = String(mapId || '');
+    if (!this.maps.has(id)) throw Object.assign(new Error('脑图不存在'), { status: 404 });
+    const mapDir = path.join(this._historyRoot(), id);
+    let names;
+    try { names = fs.readdirSync(mapDir); } catch { return []; }
+    const out = [];
+    for (const name of names) {
+      const m = /^(\d+)-\d+\.mind\.json$/.exec(name);
+      if (!m) continue;
+      const full = path.join(mapDir, name);
+      let stat;
+      try { stat = fs.statSync(full); if (!stat.isFile()) continue; } catch { continue; }
+      let parsed;
+      try { parsed = JSON.parse(fs.readFileSync(full, 'utf8')); } catch { continue; }
+      if (!parsed?.data?.nodeData) continue;
+      if (parsed.id && String(parsed.id) !== id) continue; // 别的图的快照混进来不列出（也不能恢复）
+      out.push({
+        snapshot: name,
+        savedAt: new Date(Number(m[1])).toISOString(),
+        size: stat.size,
+        title: String(parsed.title || '未命名'),
+        nodeCount: countNodes(parsed.data.nodeData),
+      });
+    }
+    return out.sort((a, b) => b.snapshot.localeCompare(a.snapshot));
+  }
+
+  /**
+   * 把某张图恢复到指定历史快照的内容（节点树 / 标题 / 链接 / 书签）。
+   * 恢复前先把「当前版本」强制存进 .history（不受最小间隔限制），所以恢复本身也能再退回去；
+   * 当前版本没能保留下来时拒绝恢复（500），避免当前内容白丢。
+   */
+  restoreHistory(mapId, snapshotInput) {
+    const id = String(mapId || '');
+    const rec = this.maps.get(id);
+    if (!rec) throw Object.assign(new Error('脑图不存在'), { status: 404 });
+    const snap = String(snapshotInput || '');
+    // 只接受 .history/<图ID>/ 下的快照文件名（固定格式，杜绝路径穿越）
+    if (!/^\d+-\d+\.mind\.json$/.test(snap)) throw Object.assign(new Error('无效的历史版本'), { status: 400 });
+    const from = path.join(this._historyRoot(), id, snap);
+    let stat;
+    try { stat = fs.statSync(from); } catch { throw Object.assign(new Error('历史版本不存在（可能已被清理）'), { status: 404 }); }
+    if (!stat.isFile()) throw Object.assign(new Error('历史版本不存在（可能已被清理）'), { status: 404 });
+    let parsed;
+    try { parsed = JSON.parse(fs.readFileSync(from, 'utf8')); } catch { throw Object.assign(new Error('历史版本文件已损坏，无法恢复'), { status: 400 }); }
+    if (!parsed?.data?.nodeData) throw Object.assign(new Error('历史版本内容不完整，无法恢复'), { status: 400 });
+    if (parsed.id && String(parsed.id) !== id) throw Object.assign(new Error('历史版本与当前文件不匹配，未恢复'), { status: 400 });
+    const kept = this._snapshotHistory(rec, path.join(this.dir, rec.fileName), { force: true });
+    if (!kept) {
+      throw Object.assign(new Error('恢复前没能把当前版本存入历史（可能文件过大或 .history 不可写），为避免当前内容丢失未执行恢复'), { status: 500 });
+    }
+    const saved = this.save(
+      id,
+      {
+        title: typeof parsed.title === 'string' ? parsed.title : undefined,
+        data: parsed.data,
+        links: parsed.links && typeof parsed.links === 'object' ? parsed.links : {},
+        bookmarks: Array.isArray(parsed.bookmarks) ? parsed.bookmarks : [],
+      },
+      { skipHistorySnapshot: true } // 上面已强制拍过当前版本，这次写盘不用再拍
+    );
+    return { ...saved, restoredFrom: snap };
+  }
+
+  write(rec, { skipHistorySnapshot = false } = {}) {
     const full = path.join(this.dir, rec.fileName);
     rec._nodeCountValid = false; // 内容可能变了：下次取节点数时重算
     const text = this.serialize(rec); // 惰性记录在这里按需读文件
-    this._snapshotHistory(rec, full); // 覆盖前先留一份旧版本（有最小间隔 / 上限，失败不影响保存）
+    if (!skipHistorySnapshot) this._snapshotHistory(rec, full); // 覆盖前先留一份旧版本（有最小间隔 / 上限，失败不影响保存）
     atomicWriteFileSync(full, text, { encoding: 'utf8' });
     this._reindexLinks(rec);
     this._searchCache.clear();
@@ -1636,7 +1707,7 @@ export class Vault {
     return out;
   }
 
-  save(id, patch = {}) {
+  save(id, patch = {}, opts = {}) {
     const rec = this.maps.get(id);
     if (!rec) return null;
     // 写盘失败（磁盘被占用 / 无权限 / 空间不足）时回滚内存字段，保证内存与磁盘上的旧版本一致
@@ -1654,7 +1725,7 @@ export class Vault {
       }
       if (!Array.isArray(rec.bookmarks)) this._ensureBookmarks(rec);
       rec.updatedAt = new Date().toISOString();
-      this.write(rec);
+      this.write(rec, opts);
     } catch (err) {
       rec.title = prev.title;
       rec.data = prev.data;
