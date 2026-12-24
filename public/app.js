@@ -8968,12 +8968,23 @@ function pickNodeDropTarget(st, x, y) {
 
 function onNodePointerDownCapture(e) {
   if (nodeDragState) return;
+  // 左键在节点范围（文字 / 留白 / 图片 / 视频 / 附件 / 链接卡，任意位置）按下 → 立刻选中该节点。
+  // 这里不比较 state.selectedNodeId：重绘后 state 可能还是这个 id 但 DOM 已经丢了 .selected，
+  // 只比较 state 会导致"点很多次都不动"；每次都幂等 selectTpc 即可保证一次点中。
+  const rawT = e.target instanceof Element ? e.target : null;
+  const anyTpc = rawT?.closest('.me-tpc');
+  if (anyTpc && anyTpc.nodeObj && els.map.contains(anyTpc)
+      && e.button === 0 && e.pointerType !== 'touch'
+      && !e.altKey && !e.ctrlKey && !e.metaKey && !e.shiftKey
+      && !document.getElementById('input-box')) {
+    if (state.selectedNodeId !== anyTpc.nodeObj.id || !anyTpc.classList.contains('selected')) selectTpc(anyTpc);
+  }
   const hit = xmindNodeDragAllowed(e);
   if (!hit) return;
   const { tpc, selectOnly } = hit;
   // 自己接管本次按下：不再让 MindElixir 的 pointerdown 拖拽 / 平移 / 框选逻辑重复处理
   e.stopImmediatePropagation();
-  if (state.selectedNodeId !== tpc.nodeObj.id) selectTpc(tpc);
+  if (state.selectedNodeId !== tpc.nodeObj.id || !tpc.classList.contains('selected')) selectTpc(tpc);
   if (selectOnly) return;
   if (!tpc.nodeObj.parent) return; // 根节点不可拖动
   nodeDragState = {

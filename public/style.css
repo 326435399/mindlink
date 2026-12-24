@@ -1013,6 +1013,28 @@ body.fp-dragging { user-select: none; cursor: move; }
 .docp-video-stage.clip-mode:fullscreen { width: 100vw; height: 100vh; }
 
 /* ================= XMind 式节点交互与连线 ================= */
+/* 统一节点卡片外观：所有普通节点白底 + 浅边框 + 圆角，明确节点范围（否则透明背景下看不清点到哪儿） */
+#map .me-parent .me-tpc {
+  background-color: #ffffff;
+  color: #1f2d25;
+  border: 1px solid #cfdfd4 !important;
+  border-radius: 10px !important;
+  padding: 6px 13px;
+  box-shadow: 0 1px 3px rgba(20, 45, 30, .08);
+  transition: border-color .12s ease, box-shadow .12s ease, background-color .12s ease;
+}
+/* 一级节点：保留更宽松的左右内边距，去掉主题给分支单独上的彩色粗边 */
+#map .me-main > .me-wrapper > .me-parent > .me-tpc { padding: 7px 14px; }
+/* 选中态：绿色描边 + 淡绿底 + 光晕，一眼看出当前选中的是哪个节点 */
+#map .me-parent .me-tpc.selected {
+  background-color: #f1faf4 !important;
+  border-color: #3f8f63 !important;
+  box-shadow: 0 0 0 2px rgba(63, 143, 99, .22), 0 2px 8px rgba(20, 45, 30, .12);
+}
+#map .me-root .me-tpc.selected {
+  border-color: #3f8f63;
+  box-shadow: 0 0 0 2px rgba(63, 143, 99, .22), 0 2px 8px rgba(20, 45, 30, .12);
+}
 /* 折叠按钮：贴在节点右侧垂直中点（连线从同一点出发），带白色圆底压住连线 */
 .map-container .me-parent > .me-epd,
 .map-container .me-main > .me-wrapper > .me-parent > .me-epd,
@@ -1020,7 +1042,7 @@ body.fp-dragging { user-select: none; cursor: move; }
 .map-container .lhs > .me-wrapper > .me-parent > .me-epd {
   top: calc(50% - 9px);
   left: auto;
-  right: -9px;
+  right: -20px; /* 按钮整体在节点右缘之外（中心 = 右缘 + 11px），不再压住节点导致点节点右缘误折叠 */
   width: 18px;
   height: 18px;
   opacity: .95;
@@ -1033,7 +1055,7 @@ body.fp-dragging { user-select: none; cursor: move; }
 .map-container .me-children .me-parent > .me-epd {
   top: calc(50% - 9px);
   left: auto;
-  right: calc(var(--node-gap-x, 26px) - 9px);
+  right: calc(var(--node-gap-x, 26px) - 20px);
 }
 .map-container .me-parent > .me-epd.minus { opacity: .72 !important; }
 .map-container .me-parent > .me-epd.minus:hover { opacity: 1 !important; transform: scale(1.08); }

@@ -3812,7 +3812,7 @@ async function main() {
     }
   });
 
-  await step('C41', 'XMind 式节点交互：左键点文字选中 · 拖动节点换父节点（中间=成为子节点 / 上沿=插到前）· 折叠按钮贴在节点右侧中点 · 连线从节点右侧中点出发 · Alt+拖选文字', async () => {
+  await step('C41', 'XMind 式节点交互：节点默认白底圆角卡片 · 左键点节点任意处一次选中（含右缘/重复点）· 拖动节点换父节点（中间=成为子节点 / 上沿=插到前）· 折叠按钮在节点右缘外不压节点 · 连线从节点右侧中点出发 · Alt+拖选文字', async () => {
     const created = await mutApi('/api/maps', jsonOpt('POST', { title: '节点交互测试', folder: '' }));
     await mutApi('/api/maps/' + created.id, jsonOpt('PUT', {
       title: '节点交互测试',
@@ -3841,14 +3841,40 @@ async function main() {
       await p.mouse.click(a.tx, a.ty); await sleep(250);
       const ctxS = await p.evaluate(() => window.MindLinkHost.getContext());
       assert(ctxS.nodeId === 'ia', '点节点文字未选中：' + JSON.stringify(ctxS));
-      // 折叠按钮贴在节点右侧垂直中点
+      // 0) 节点默认白底圆角卡片，范围一眼可见（一级节点 + 子节点都要有）
+      const card = await p.evaluate(() => ['ib', 'ia1'].map((id) => {
+        const t = [...document.querySelectorAll('#map .me-tpc')].find((e) => e.nodeObj?.id === id);
+        const cs = getComputedStyle(t);
+        return { id, bg: cs.backgroundColor, radius: parseFloat(cs.borderTopLeftRadius) || 0, bw: parseFloat(cs.borderTopWidth) || 0 };
+      }));
+      for (const c of card) {
+        assert(c.bg === 'rgb(255, 255, 255)', '节点未使用不透明白底：' + JSON.stringify(card));
+        assert(c.radius >= 6 && c.bw >= 0.5, '节点缺少圆角 / 边框：' + JSON.stringify(card));
+      }
+      // 1b) 点父节点右缘 3px（原折叠按钮压住的位置）→ 选中父节点且不误折叠
+      await p.mouse.click(a.x + a.w - 3, a.y + a.h / 2); await sleep(220);
+      const rightHit = await p.evaluate(() => {
+        const ctx = window.MindLinkHost.getContext();
+        const el = [...document.querySelectorAll('#map .me-tpc')].find((e) => e.nodeObj?.id === 'ia');
+        return { nodeId: ctx.nodeId, expanded: el?.nodeObj?.expanded, selectedCls: Boolean(el?.classList.contains('selected')) };
+      });
+      assert(rightHit.nodeId === 'ia' && rightHit.expanded !== false && rightHit.selectedCls, '点父节点右缘未选中或误折叠：' + JSON.stringify(rightHit));
+      // 1c) 再点一次同一节点仍保持选中（重绘后 .selected 丢了也要一次点中）
+      await p.mouse.click(a.tx, a.ty); await sleep(180);
+      await p.mouse.click(a.tx, a.ty); await sleep(180);
+      const again = await p.evaluate(() => ({
+        nodeId: window.MindLinkHost.getContext().nodeId,
+        selectedCls: [...document.querySelectorAll('#map .me-tpc')].some((e) => e.nodeObj?.id === 'ia' && e.classList.contains('selected')),
+      }));
+      assert(again.nodeId === 'ia' && again.selectedCls, '重复点击同一节点未保持选中：' + JSON.stringify(again));
+      // 折叠按钮在节点右缘之外（不压节点），中心仍在右侧垂直中点附近
       const epd = await p.evaluate(() => {
         const t = [...document.querySelectorAll('#map .me-tpc')].find((e) => e.nodeObj?.id === 'ia');
         const tr = t.getBoundingClientRect(); const e = t.parentElement.querySelector(':scope > .me-epd');
         const er = e.getBoundingClientRect();
-        return { dx: Math.round(er.x + er.width / 2 - tr.right), dy: Math.round(er.y + er.height / 2 - (tr.top + tr.height / 2)) };
+        return { dx: Math.round(er.x + er.width / 2 - tr.right), dy: Math.round(er.y + er.height / 2 - (tr.top + tr.height / 2)), leftGap: Math.round(er.x - tr.right) };
       });
-      assert(Math.abs(epd.dx) <= 14 && Math.abs(epd.dy) <= 4, '折叠按钮不在节点右侧中点：' + JSON.stringify(epd));
+      assert(epd.dx >= 6 && epd.dx <= 20 && Math.abs(epd.dy) <= 4 && epd.leftGap >= 0, '折叠按钮不在节点右缘外侧的中点：' + JSON.stringify(epd));
       // 主连线从根节点右缘垂直中点出发
       const geo = await p.evaluate(() => {
         const d = document.querySelector('#map .lines path')?.getAttribute('d') || '';
@@ -3889,7 +3915,24 @@ async function main() {
       await p.keyboard.up('Alt'); await sleep(220);
       const sel = await p.evaluate(() => ({ collapsed: getSelection().isCollapsed, text: getSelection().toString() }));
       assert(sel.collapsed === false && sel.text.length > 0, 'Alt+拖选文字失效：' + JSON.stringify(sel));
-      return `点文字选中 OK · 折叠按钮偏移 ${epd.dx}px/${epd.dy}px · 连线起于节点右侧中点 · 拖到节点上成为子节点 · 上沿插到前面 · Alt 拖选「${sel.text}」`;
+      // 6) 折叠按钮本身仍可点：点一下折叠、再点展开
+      const epdCenter = await p.evaluate(() => {
+        const t = [...document.querySelectorAll('#map .me-tpc')].find((e) => e.nodeObj?.id === 'ia');
+        const e = t.parentElement.querySelector(':scope > .me-epd'); const er = e.getBoundingClientRect();
+        return { x: er.x + er.width / 2, y: er.y + er.height / 2 };
+      });
+      await p.mouse.click(epdCenter.x, epdCenter.y); await sleep(500);
+      const foldedOk = await p.evaluate(() => ![...document.querySelectorAll('#map .me-tpc')].some((e) => e.nodeObj?.id === 'ia1'));
+      assert(foldedOk, '点折叠按钮未折叠子节点');
+      const epdCenter2 = await p.evaluate(() => {
+        const t = [...document.querySelectorAll('#map .me-tpc')].find((e) => e.nodeObj?.id === 'ia');
+        const e = t.parentElement.querySelector(':scope > .me-epd'); const er = e.getBoundingClientRect();
+        return { x: er.x + er.width / 2, y: er.y + er.height / 2 };
+      });
+      await p.mouse.click(epdCenter2.x, epdCenter2.y); await sleep(500);
+      const expandedOk = await p.evaluate(() => [...document.querySelectorAll('#map .me-tpc')].some((e) => e.nodeObj?.id === 'ia1'));
+      assert(expandedOk, '再点折叠按钮未展开子节点');
+      return `白底卡片 ✓ · 点文字/右缘都一次选中（重复点仍选中）· 折叠按钮在节点右缘外 ${epd.dx}px（中心偏移 ${epd.dy}px）且可折叠/展开 · 连线起于节点右侧中点 · 拖到节点上成为子节点 · 上沿插到前面 · Alt 拖选「${sel.text}」`;
     } finally {
       await p.close().catch(() => {});
       await mutApi('/api/maps/' + created.id, { method: 'DELETE' }).catch(() => {});
