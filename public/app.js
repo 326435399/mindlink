@@ -44,6 +44,7 @@ const els = {
   brand: $('brand'),
   btnSave: $('btnSave'),
   btnFile: $('btnFile'),
+  btnOrganize: $('btnOrganize'),
   btnOpenWin: $('btnOpenWin'),
   btnHelpWin: $('btnHelpWin'),
   btnRefLinkHost: $('btnRefLinkHost'),
@@ -78,6 +79,10 @@ const els = {
   inspectorEmpty: $('inspectorEmpty'),
   inspectorBody: $('inspectorBody'),
   nodeTopic: $('nodeTopic'),
+  nodeTags: $('nodeTags'),
+  nodeTagInput: $('nodeTagInput'),
+  nodeAliases: $('nodeAliases'),
+  nodeAliasInput: $('nodeAliasInput'),
   nodeNote: $('nodeNote'),
   nodeImageBox: $('nodeImageBox'),
   btnPickImage: $('btnPickImage'),
@@ -86,6 +91,7 @@ const els = {
   outLinks: $('outLinks'),
   btnAddLink: $('btnAddLink'),
   backLinks: $('backLinks'),
+  unlinkedMentions: $('unlinkedMentions'),
   linkPicker: $('linkPicker'),
   btnClosePicker: $('btnClosePicker'),
   pickerInput: $('pickerInput'),
@@ -1396,7 +1402,7 @@ async function mountMind(data) {
 function serializeCurrentData() {
   if (!mind) return { nodeData: { id: 'root', topic: '空' } };
   const raw = mind.getData();
-  const KEEP = ['style', 'tags', 'icons', 'hyperLink', 'expanded', 'image', 'branchColor', 'dangerouslySetInnerHTML', 'note', 'metadata', 'direction', 'rich', 'media', 'mark'];
+  const KEEP = ['style', 'tags', 'aliases', 'icons', 'hyperLink', 'expanded', 'image', 'branchColor', 'dangerouslySetInnerHTML', 'note', 'metadata', 'direction', 'rich', 'media', 'mark'];
   const cleanNode = (node) => {
     const out = { id: String(node.id), topic: String(node.topic ?? '') };
     for (const key of KEEP) {
@@ -1833,6 +1839,8 @@ async function doSaveNow(mapId) {
       const ss = String(t.getSeconds()).padStart(2, '0');
       setSaveStatus(`已保存 ${hh}:${mm}:${ss}`);
       if (recovered) toast('已自动重新保存成功（之前保存失败的内容已落盘）', 2800);
+      // 保存落盘后刷新一次「未链接提及」：新建节点的提及要等节点写进文件后才能被搜到
+      if (state.selectedNodeId) setTimeout(() => { if (state.currentMapId === mapId) loadMentions(state.selectedNodeId); }, 0);
     }
     if (state.pendingExternalMapId === state.currentMapId) setTimeout(() => { applyPendingExternal(); }, 30);
     // 同时用 BroadcastChannel 通知同浏览器的其它窗口（与 SSE 互为兜底，响应更快）
@@ -1874,10 +1882,13 @@ function renderInspector() {
   els.inspectorBody.classList.remove('hidden');
   els.nodeTopic.textContent = node.topic || '（空主题）';
   els.nodeNote.value = node.note || '';
+  renderLabelEditor(node, 'tags');
+  renderLabelEditor(node, 'aliases');
   renderImageSection(node);
   renderMediaSection(node);
   renderOutLinks(nodeId);
   loadBacklinks(nodeId);
+  loadMentions(nodeId);
 }
 
 function renderImageSection(node) {
@@ -3796,6 +3807,174 @@ async function loadBacklinks(nodeId) {
   }
 }
 
+// ---------------- 标签 / 别名（节点面板 chips 编辑；保存到 node.tags / node.aliases） ----------------
+function readLabelList(node, field) {
+  const raw = node?.[field];
+  if (!Array.isArray(raw)) return [];
+  return raw.map((t) => (typeof t === 'string' ? t : t?.text || '')).map((s) => String(s).trim()).filter(Boolean);
+}
+
+function cleanLabelInput(text) {
+  const seen = new Set();
+  const out = [];
+  for (const part of String(text ?? '').split(/[,，;；\n]/)) {
+    const s = part.trim().replace(/\s+/g, ' ').slice(0, 40);
+    if (!s) continue;
+    const key = s.toLowerCase();
+    if (seen.has(key)) continue;
+    seen.add(key);
+    out.push(s);
+  }
+  return out;
+}
+
+function renderLabelEditor(node, field) {
+  const box = field === 'tags' ? els.nodeTags : els.nodeAliases;
+  const input = field === 'tags' ? els.nodeTagInput : els.nodeAliasInput;
+  if (!box || !input) return;
+  const list = readLabelList(node, field);
+  box.innerHTML = '';
+  if (!list.length) {
+    box.appendChild(make('span', 'label-empty', field === 'tags' ? '还没有标签' : '还没有别名'));
+  } else {
+    list.forEach((name) => {
+      const chip = make('span', 'label-chip' + (field === 'aliases' ? ' alias' : ''));
+      chip.appendChild(make('span', 'label-chip-t', field === 'tags' ? '#' + name : name));
+      const x = make('button', 'label-chip-x', '×');
+      x.type = 'button';
+      x.title = field === 'tags' ? '移除这个标签' : '移除这个别名';
+      x.addEventListener('click', (e) => {
+        e.preventDefault();
+        e.stopPropagation();
+        const id = node.id;
+        applyNodeLabels(id, field, readLabelList(node, field).filter((t) => t.toLowerCase() !== name.toLowerCase()));
+        loadMentions(id);
+      });
+      chip.appendChild(x);
+      box.appendChild(chip);
+    });
+  }
+  input.value = '';
+}
+
+function applyNodeLabels(nodeId, field, list) {
+  const el = findNodeElement(nodeId);
+  const node = el?.nodeObj;
+  if (!node) return;
+  const seen = new Set();
+  const clean = [];
+  for (const raw of Array.isArray(list) ? list : []) {
+    const s = String(raw ?? '').trim().replace(/\s+/g, ' ').slice(0, 40);
+    if (!s) continue;
+    const key = s.toLowerCase();
+    if (seen.has(key)) continue;
+    seen.add(key);
+    clean.push(s);
+  }
+  if (clean.length) node[field] = clean;
+  else delete node[field];
+  if (field === 'tags' && mind) {
+    // 让 MindElixir 重建节点的 .tags DOM（节点上直接显示 / 消失）；失败不影响保存
+    try { Promise.resolve(mind.reshapeNode(el, { tags: clean })).catch(() => {}); } catch { /* ignore */ }
+  }
+  scheduleSave();
+  renderLabelEditor(node, field);
+}
+
+function bindLabelInput(input, field) {
+  if (!input) return;
+  const commit = () => {
+    const id = state.selectedNodeId;
+    if (!id) return;
+    const el = findNodeElement(id);
+    const node = el?.nodeObj;
+    if (!node) return;
+    const added = cleanLabelInput(input.value);
+    input.value = '';
+    if (!added.length) return;
+    const existing = readLabelList(node, field);
+    const seen = new Set(existing.map((t) => t.toLowerCase()));
+    const next = existing.slice();
+    for (const a of added) {
+      const key = a.toLowerCase();
+      if (seen.has(key)) continue;
+      seen.add(key);
+      next.push(a);
+    }
+    if (next.length === existing.length) return; // 全是重复项
+    applyNodeLabels(id, field, next);
+    loadMentions(id);
+  };
+  input.addEventListener('keydown', (e) => {
+    if (e.key === 'Enter' || e.key === ',' || e.key === '，') {
+      e.preventDefault();
+      commit();
+    } else if (e.key === 'Backspace' && !input.value) {
+      const id = state.selectedNodeId;
+      const node = id ? findNodeElement(id)?.nodeObj : null;
+      if (!node) return;
+      const list = readLabelList(node, field);
+      if (!list.length) return;
+      applyNodeLabels(id, field, list.slice(0, -1));
+      loadMentions(id);
+    }
+  });
+  input.addEventListener('blur', () => { if (input.value.trim()) commit(); });
+}
+
+// ---------------- 未链接提及（提到节点标题 / 别名但还没有链接的其它节点） ----------------
+let mentionToken = 0;
+async function loadMentions(nodeId) {
+  const token = ++mentionToken;
+  const mapId = state.currentMapId;
+  if (!els.unlinkedMentions) return;
+  const boxEl = els.unlinkedMentions;
+  els.unlinkedMentions.innerHTML = '';
+  if (!mapId || !nodeId) return;
+  try {
+    const data = await api(`/api/mentions?mapId=${encodeURIComponent(mapId)}&nodeId=${encodeURIComponent(nodeId)}`);
+    if (token !== mentionToken || state.selectedNodeId !== nodeId) return;
+    const mentions = Array.isArray(data?.mentions) ? data.mentions : [];
+    const terms = Array.isArray(data?.terms) ? data.terms : [];
+    if (!terms.length) {
+      renderLinkEmpty(boxEl, '标题少于 2 个字且没有别名，无法按名称匹配提及');
+      return;
+    }
+    if (!mentions.length) {
+      renderLinkEmpty(boxEl, '没有未链接的提及（按标题与别名在全部 Neuron 中查找）');
+      return;
+    }
+    if (data.total > mentions.length) {
+      boxEl.appendChild(make('div', 'mention-more', `共 ${data.total} 条，显示前 ${mentions.length} 条`));
+    }
+    const whereText = { note: '备注', topic: '标题', alias: '别名' };
+    for (const m of mentions) {
+      const row = make('div', 'link-row mention-row');
+      const labelBox = make('div', 'lr-label');
+      labelBox.appendChild(make('div', 'lr-name', m.topic));
+      labelBox.appendChild(make('div', 'lr-map', `${m.mapTitle} · 在${whereText[m.where] || '备注'}中提到「${m.matched}」`));
+      if (m.snippet) labelBox.appendChild(make('div', 'lr-snippet', m.snippet));
+      row.appendChild(labelBox);
+      const linkBtn = make('button', 'lr-link', '🔗');
+      linkBtn.type = 'button';
+      linkBtn.title = '建立双向链接（两个节点互相可跳转）';
+      linkBtn.addEventListener('click', async (e) => {
+        e.preventDefault();
+        e.stopPropagation();
+        linkBtn.disabled = true;
+        const r = await addLink(nodeId, { mapId: m.mapId, nodeId: m.nodeId });
+        if (!r?.ok) linkBtn.disabled = false;
+      });
+      row.appendChild(linkBtn);
+      row.title = '点击在当前窗口跳到这个节点 · Shift+点击在新窗口打开';
+      row.addEventListener('click', (e) => followNodeLink(m.mapId, m.nodeId, { newWindow: e.shiftKey }));
+      boxEl.appendChild(row);
+    }
+  } catch (err) {
+    if (token === mentionToken && state.selectedNodeId === nodeId) renderLinkEmpty(boxEl, '加载失败：' + err.message);
+  }
+}
+
 // ---------------- 链接的增删 ----------------
 function linkHref(link) {
   if (!link) return undefined;
@@ -4137,7 +4316,7 @@ async function runGlobalSearch() {
     resetSearchEntries('results');
     if (!results.length) {
       const item = make('div', 'search-item search-empty');
-      item.appendChild(make('div', 'si-meta', '没有找到匹配的节点（试试更短的关键词，或用空格分开多个词）'));
+      item.appendChild(make('div', 'si-meta', '没有找到匹配的节点（可以试更短的关键词，或用空格分开多个词；也支持 tag:标签 · in:图名 · -排除 · "短语" · OR）'));
       els.searchResults.appendChild(item);
     } else {
       const head = make('div', 'search-head');
@@ -4158,7 +4337,8 @@ async function runGlobalSearch() {
         const topicSpan = make('span', 'si-topic-text');
         appendHighlighted(topicSpan, r.topic, terms);
         title.appendChild(topicSpan);
-        if (r.field === 'note') title.appendChild(make('span', 'badge note', '备注命中'));
+        if (r.field === 'tag') title.appendChild(make('span', 'badge note', '标签命中'));
+        else if (r.field === 'note') title.appendChild(make('span', 'badge note', '备注命中'));
         else title.appendChild(make('span', 'badge', '标题命中'));
         item.appendChild(title);
         item.appendChild(make('div', 'si-meta', r.mapTitle));
@@ -4994,6 +5174,284 @@ async function openHistoryDialog() {
     }
   }
 }
+// ---------------- 知识整理（左栏 🏷）：标签聚合 / 孤立脑图 / 当前图孤立节点 ----------------
+let organizeModalEl = null;
+let organizeKeyHandler = null;
+
+function closeOrganizeModal() {
+  if (organizeModalEl) { organizeModalEl.remove(); organizeModalEl = null; }
+  if (organizeKeyHandler) { document.removeEventListener('keydown', organizeKeyHandler, true); organizeKeyHandler = null; }
+}
+
+function openOrganizeModal() {
+  closeOrganizeModal();
+  if (typeof closeListDialog === 'function') closeListDialog();
+  const st = { tab: 'tags', scope: 'all', tag: '', filter: '' };
+  const modal = make('div', 'modal');
+  modal.id = 'organizeModal';
+  modal.setAttribute('role', 'dialog');
+  modal.setAttribute('aria-label', '知识整理');
+  const box = make('div', 'modal-box trash-box organize-box');
+  const head = make('div', 'modal-head');
+  head.appendChild(make('span', '', '🧹 知识整理'));
+  const closeBtn = make('button', 'icon-btn', '×');
+  closeBtn.type = 'button';
+  closeBtn.title = '关闭（Esc）';
+  closeBtn.addEventListener('click', closeOrganizeModal);
+  head.appendChild(closeBtn);
+  box.appendChild(head);
+  const tabs = make('div', 'org-tabs');
+  box.appendChild(tabs);
+  const body = make('div', 'org-body');
+  box.appendChild(body);
+  const actions = make('div', 'url-actions');
+  const closeBottom = make('button', 'btn primary', '关闭');
+  closeBottom.type = 'button';
+  closeBottom.addEventListener('click', closeOrganizeModal);
+  actions.appendChild(closeBottom);
+  box.appendChild(actions);
+  modal.appendChild(box);
+  modal.addEventListener('pointerdown', (e) => { if (e.target === modal) closeOrganizeModal(); });
+  organizeKeyHandler = (e) => {
+    if (e.key === 'Escape') { e.preventDefault(); e.stopPropagation(); closeOrganizeModal(); }
+  };
+  document.addEventListener('keydown', organizeKeyHandler, true);
+  document.body.appendChild(modal);
+  organizeModalEl = modal;
+
+  const jumpToNode = (mapId, nodeId) => {
+    if (!mapId) return;
+    closeOrganizeModal();
+    openMap(mapId, { nodeId: nodeId || null, focus: Boolean(nodeId), pushHistory: true });
+  };
+
+  const tabDefs = [
+    { id: 'tags', label: '🏷 标签聚合' },
+    { id: 'maps', label: '🏝 孤立脑图' },
+    { id: 'nodes', label: '🔹 当前图孤立节点' },
+  ];
+  const renderTabs = () => {
+    tabs.innerHTML = '';
+    for (const t of tabDefs) {
+      const b = make('button', 'org-tab' + (st.tab === t.id ? ' active' : ''), t.label);
+      b.type = 'button';
+      b.dataset.orgTab = t.id;
+      b.addEventListener('click', () => {
+        if (st.tab === t.id) return;
+        st.tab = t.id;
+        renderTabs();
+        render();
+      });
+      tabs.appendChild(b);
+    }
+  };
+
+  const renderTags = async () => {
+    body.innerHTML = '';
+    const bar = make('div', 'org-toolbar');
+    const addScopeBtn = (scope, label, title) => {
+      const b = make('button', 'btn small' + (st.scope === scope ? ' primary' : ''), label);
+      b.type = 'button';
+      b.dataset.orgScope = scope;
+      b.title = title;
+      if (scope === 'map' && !state.currentMapId) b.disabled = true;
+      b.addEventListener('click', () => {
+        if (st.scope === scope) return;
+        st.scope = scope;
+        st.tag = '';
+        render();
+      });
+      bar.appendChild(b);
+    };
+    addScopeBtn('all', '全库', '统计 / 查看全部 Neuron 的标签');
+    addScopeBtn('map', '当前图', state.currentMapId ? '只看当前打开的 Neuron' : '先打开一张 Neuron 再选当前图');
+    const filterInput = make('input', 'org-filter');
+    filterInput.type = 'search';
+    filterInput.placeholder = '筛选标签…';
+    filterInput.value = st.filter;
+    bar.appendChild(filterInput);
+    body.appendChild(bar);
+    const summary = make('div', 'org-summary', '读取中…');
+    body.appendChild(summary);
+    const cloud = make('div', 'org-tag-cloud');
+    body.appendChild(cloud);
+    const listTitle = make('div', 'org-list-title', '选择上方标签，查看包含它的节点');
+    const list = make('div', 'org-node-list');
+    body.appendChild(listTitle);
+    body.appendChild(list);
+    let allTags = [];
+    let tagSeq = 0;
+    function paintCloud() {
+      cloud.innerHTML = '';
+      if (!allTags.length) {
+        cloud.appendChild(make('span', 'org-empty-inline', '还没有标签：在节点右侧面板的「标签」里添加'));
+        return;
+      }
+      const kw = st.filter.toLowerCase();
+      const shown = kw ? allTags.filter((t) => String(t.name).toLowerCase().includes(kw)) : allTags;
+      if (!shown.length) {
+        cloud.appendChild(make('span', 'org-empty-inline', `没有匹配「${st.filter}」的标签`));
+        return;
+      }
+      for (const t of shown.slice(0, 400)) {
+        const active = st.tag.toLowerCase() === String(t.name).toLowerCase();
+        const chip = make('button', 'org-tag-chip' + (active ? ' active' : ''));
+        chip.type = 'button';
+        chip.dataset.orgTag = t.name;
+        chip.title = `${t.count} 个节点 · ${t.maps} 张脑图（点击查看节点，再点一次取消）`;
+        chip.appendChild(make('span', '', '#' + t.name));
+        chip.appendChild(make('span', 'org-tag-count', String(t.count)));
+        chip.addEventListener('click', () => {
+          if (st.tag.toLowerCase() === String(t.name).toLowerCase()) {
+            st.tag = '';
+            paintCloud();
+            listTitle.textContent = '选择上方标签，查看包含它的节点';
+            list.innerHTML = '';
+            return;
+          }
+          loadTagNodes(t.name);
+        });
+        cloud.appendChild(chip);
+      }
+      if (shown.length > 400) cloud.appendChild(make('span', 'org-empty-inline', `…还有 ${shown.length - 400} 个，输入关键词筛选`));
+    }
+    async function loadTagNodes(tag) {
+      st.tag = tag;
+      paintCloud();
+      const seq = ++tagSeq;
+      listTitle.textContent = `#${tag} · 读取中…`;
+      list.innerHTML = '';
+      try {
+        const q = new URLSearchParams({ tag, scope: st.scope });
+        if (state.currentMapId) q.set('mapId', state.currentMapId);
+        const data = await api('/api/organize/tag-nodes?' + q.toString());
+        if (!organizeModalEl || seq !== tagSeq) return;
+        listTitle.textContent = `#${tag} · ${data.total} 个节点` + (data.truncated ? `（显示前 ${data.nodes.length} 个）` : '');
+        if (!data.nodes.length) {
+          list.appendChild(make('div', 'org-empty', '这个标签下没有节点'));
+          return;
+        }
+        for (const n of data.nodes) {
+          const row = make('div', 'org-row');
+          const main = make('div', 'org-row-main');
+          main.appendChild(make('div', 'org-row-topic', n.topic));
+          main.appendChild(make('div', 'org-row-meta', n.mapTitle + (n.folder ? ` · ${n.folder}` : '')));
+          if (n.note) main.appendChild(make('div', 'org-row-note', n.note));
+          row.appendChild(main);
+          row.title = '点击打开这张 Neuron 并定位到这个节点';
+          row.addEventListener('click', () => jumpToNode(n.mapId, n.nodeId));
+          list.appendChild(row);
+        }
+      } catch (err) {
+        if (organizeModalEl && seq === tagSeq) listTitle.textContent = '读取失败：' + (err?.message || err);
+      }
+    }
+    filterInput.addEventListener('input', () => { st.filter = filterInput.value.trim(); paintCloud(); });
+    try {
+      const q = new URLSearchParams({ scope: st.scope });
+      if (state.currentMapId) q.set('mapId', state.currentMapId);
+      const data = await api('/api/organize/tags?' + q.toString());
+      if (!organizeModalEl) return;
+      allTags = Array.isArray(data.tags) ? data.tags : [];
+      summary.textContent = `共 ${data.totalTags} 个标签 · ${data.taggedNodes} 个节点带标签`;
+      paintCloud();
+    } catch (err) {
+      summary.textContent = '读取标签失败：' + (err?.message || err);
+    }
+  };
+
+  const loadOrphans = async () => {
+    const q = state.currentMapId ? `?mapId=${encodeURIComponent(state.currentMapId)}` : '';
+    return api('/api/organize/orphans' + q);
+  };
+
+  const renderMaps = async () => {
+    body.innerHTML = '';
+    const summary = make('div', 'org-summary', '读取中…');
+    body.appendChild(summary);
+    const filter = make('input', 'org-filter');
+    filter.type = 'search';
+    filter.placeholder = '筛选孤立脑图（标题 / 文件夹）…';
+    body.appendChild(filter);
+    const list = make('div', 'org-node-list');
+    body.appendChild(list);
+    try {
+      const data = await loadOrphans();
+      if (!organizeModalEl) return;
+      const all = Array.isArray(data.maps) ? data.maps : [];
+      summary.textContent = `全库 ${data.totalMaps} 张脑图中，有 ${all.length} 张没有任何跨图链接（没有出链到别的图，也没有别的图链进来）`;
+      const paint = () => {
+        list.innerHTML = '';
+        const kw = filter.value.trim().toLowerCase();
+        const shown = kw ? all.filter((m) => `${m.title}\n${m.folder}`.toLowerCase().includes(kw)) : all;
+        if (!shown.length) {
+          list.appendChild(make('div', 'org-empty', all.length ? '没有匹配的孤立脑图' : '没有孤立脑图：每张图都至少有一条跨图链接'));
+          return;
+        }
+        for (const m of shown) {
+          const row = make('div', 'org-row');
+          const main = make('div', 'org-row-main');
+          main.appendChild(make('div', 'org-row-topic', m.title));
+          main.appendChild(make('div', 'org-row-meta', `${m.folder || '根目录'} · ${m.nodeCount} 个节点`));
+          row.appendChild(main);
+          row.dataset.mapId = m.id;
+          row.title = '点击打开这张 Neuron';
+          row.addEventListener('click', () => jumpToNode(m.id, null));
+          list.appendChild(row);
+        }
+      };
+      filter.addEventListener('input', paint);
+      paint();
+    } catch (err) {
+      summary.textContent = '读取失败：' + (err?.message || err);
+    }
+  };
+
+  const renderNodes = async () => {
+    body.innerHTML = '';
+    if (!state.currentMapId) {
+      body.appendChild(make('div', 'org-empty', '先打开一张 Neuron，再查看它里面的孤立节点'));
+      return;
+    }
+    const summary = make('div', 'org-summary', '读取中…');
+    body.appendChild(summary);
+    const list = make('div', 'org-node-list');
+    body.appendChild(list);
+    try {
+      const data = await loadOrphans();
+      if (!organizeModalEl) return;
+      const nodes = Array.isArray(data.nodes) ? data.nodes : [];
+      summary.textContent = `当前图「${state.title || ''}」：${nodes.length} 个孤立节点（没有出链 / 入链，也没有子节点的叶子节点，不含根节点）`;
+      if (!nodes.length) {
+        list.appendChild(make('div', 'org-empty', '这张图没有孤立节点'));
+        return;
+      }
+      for (const n of nodes) {
+        const row = make('div', 'org-row');
+        const main = make('div', 'org-row-main');
+        main.appendChild(make('div', 'org-row-topic', n.topic));
+        main.appendChild(make('div', 'org-row-meta', n.path?.length ? '上级：' + n.path.join(' › ') : '上级：（根节点）'));
+        row.appendChild(main);
+        row.dataset.nodeId = n.nodeId;
+        row.title = '点击在当前脑图中定位这个节点';
+        row.addEventListener('click', () => jumpToNode(state.currentMapId, n.nodeId));
+        list.appendChild(row);
+      }
+    } catch (err) {
+      summary.textContent = '读取失败：' + (err?.message || err);
+    }
+  };
+
+  const render = () => {
+    if (st.tab === 'tags') renderTags();
+    else if (st.tab === 'maps') renderMaps();
+    else renderNodes();
+  };
+
+  renderTabs();
+  render();
+}
+
 // ---------------- 导出 Markdown（整张脑图 / 指定节点子树） ----------------
 async function exportMarkdown({ mapId = state.currentMapId, nodeId = null, title = '' } = {}) {
   if (!mapId) { toast('先打开一张脑图，再导出 Markdown'); return null; }
@@ -6951,6 +7409,9 @@ function bindEvents() {
   }
   els.map.addEventListener('wheel', () => { state.rootCenterPending = false; }, { capture: true, passive: true });
   els.btnNewFolder?.addEventListener('click', () => promptNewFolder(state.libFolder || ''));
+  els.btnOrganize?.addEventListener('click', () => openOrganizeModal());
+  bindLabelInput(els.nodeTagInput, 'tags');
+  bindLabelInput(els.nodeAliasInput, 'aliases');
   els.libFilter?.addEventListener('input', () => {
     state.libFilterText = els.libFilter.value || '';
     renderMapList();

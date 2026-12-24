@@ -180,7 +180,10 @@ test('未链接提及：命中备注 / 标题 / 别名，排除自身与已链�
   assert.equal(short.mentions.length, 0);
 
   assert.throws(() => vault.nodeMentions('m_missing', 'a1'), (err) => err.status === 404);
-  assert.throws(() => vault.nodeMentions(a.id, 'no_such'), (err) => err.status === 404);
+  // 节点还没落盘（新建节点）时返回 200 空结果，而不是 404
+  const pending = vault.nodeMentions(a.id, 'no_such');
+  assert.deepEqual(pending.mentions, []);
+  assert.equal(pending.pending, true);
 });
 
 test('孤立清单：全库孤立脑图（无跨图链接）+ 当前图孤立叶子节点（无出链 / 入链 / 子节点，不含根）', () => {

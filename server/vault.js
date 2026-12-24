@@ -3697,7 +3697,8 @@ export class Vault {
     const rec = this.maps.get(mapId);
     if (!rec) throw Object.assign(new Error('脑图不存在'), { status: 404 });
     const node = findNode(rec.data?.nodeData, nodeId);
-    if (!node) throw Object.assign(new Error('节点不存在'), { status: 404 });
+    // 新建但还没保存落盘的节点：返回空结果（200），等保存后前端刷新，避免无谓的 404
+    if (!node) return { terms: [], total: 0, mentions: [], truncated: false, pending: true };
     const terms = [];
     const pushTerm = (v) => {
       const s = String(v ?? '').trim().replace(/\s+/g, ' ');

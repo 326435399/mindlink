@@ -3310,6 +3310,176 @@ async function main() {
     }
   });
 
+  await step('C38', '知识整理（个人库）：节点面板编辑标签 / 别名并落盘 · 未链接提及一键建立链接 · 左栏 🏷 知识整理弹窗（标签聚合 / 孤立脑图 / 孤立节点）· 高级搜索语法（tag: / in: / -排除 / OR）', async () => {
+    const orgApi = apiFn(mutBase);
+    const aMeta = await mutApi('/api/maps', jsonOpt('POST', { title: '整理测试甲', folder: '整理测试' }));
+    await mutApi('/api/maps/' + aMeta.id, jsonOpt('PUT', {
+      title: '整理测试甲',
+      data: {
+        nodeData: {
+          id: 'org-root-a', topic: '整理总览',
+          children: [
+            { id: 'oa1', topic: '整理吸附技巧', note: '这里有 Maya 吸附 的技巧', tags: ['整理标签甲'], aliases: ['整理别名甲'], children: [{ id: 'oa11', topic: '孤立叶子' }] },
+            { id: 'oa2', topic: '整理吸附重绘', note: 'Character Rigging 整理专属重绘词 笔记', tags: ['整理标签甲'] },
+          ],
+        },
+        direction: 1,
+      },
+      links: {},
+    }));
+    const bMeta = await mutApi('/api/maps', jsonOpt('POST', { title: '整理测试乙 权重', folder: '整理测试' }));
+    await mutApi('/api/maps/' + bMeta.id, jsonOpt('PUT', {
+      title: '整理测试乙 权重',
+      data: {
+        nodeData: {
+          id: 'org-root-b', topic: '乙总览',
+          children: [
+            { id: 'ob1', topic: '整理吸附提及', note: '对比 Maya 吸附 怎么用；也提到 整理别名甲' },
+            { id: 'ob2', topic: '不相关节点', note: '和别的没关系' },
+          ],
+        },
+        direction: 1,
+      },
+      links: {},
+    }));
+    const cMeta = await mutApi('/api/maps', jsonOpt('POST', { title: '整理测试丙 孤岛', folder: '' }));
+    await mutApi('/api/maps/' + cMeta.id, jsonOpt('PUT', {
+      title: '整理测试丙 孤岛',
+      data: { nodeData: { id: 'org-root-c', topic: '孤岛根', children: [{ id: 'oc1', topic: '孤岛独苗' }] }, direction: 1 },
+      links: {},
+    }));
+    const p = await newPage(`${mutBase}/?mapId=${aMeta.id}`);
+    try {
+      await p.waitForFunction(() => window.__mindlink && document.querySelectorAll('#map .me-tpc').length >= 4, { timeout: 15000 });
+      // 前面的布局模板步骤可能把左右栏收起（状态存在 localStorage 里）；先展开，保证节点面板字段可点
+      await p.evaluate(() => {
+        if (document.body.classList.contains('insp-collapsed')) document.getElementById('edgeInspToggle')?.click();
+        if (document.body.classList.contains('side-collapsed')) document.getElementById('edgeSideToggle')?.click();
+      });
+      await sleep(350);
+      const clickNode = async (topic) => {
+        const el = await nodeBoxOf(p, topic);
+        const box = await el.boundingBox();
+        await p.mouse.click(box.x + box.width / 2, box.y + box.height / 2);
+        await sleep(350);
+      };
+      await clickNode('整理吸附技巧');
+      await p.waitForFunction(() => document.getElementById('nodeTopic')?.textContent === '整理吸附技巧', { timeout: 5000 });
+      const init = await p.evaluate(() => ({
+        tags: [...document.querySelectorAll('#nodeTags .label-chip-t')].map((e) => e.textContent),
+        aliases: [...document.querySelectorAll('#nodeAliases .label-chip-t')].map((e) => e.textContent),
+        tagDom: [...document.querySelectorAll('#map .me-tpc')].find((el) => el.nodeObj?.topic === '整理吸附技巧')?.querySelector('.tags')?.textContent || '',
+      }));
+      assert(init.tags.join(',') === '#整理标签甲' && init.aliases.join(',') === '整理别名甲' && init.tagDom.includes('整理标签甲'), '初始标签 / 别名不对：' + JSON.stringify(init));
+
+      // 编辑标签：回车添加 → 节点上 .tags 同步 + chips 更新
+      await p.click('#nodeTagInput');
+      await p.type('#nodeTagInput', '新标签');
+      await p.keyboard.press('Enter');
+      await p.waitForFunction(() => document.querySelectorAll('#nodeTags .label-chip-t').length === 2, { timeout: 4000 });
+      const tagState = await p.evaluate(() => ({
+        chips: [...document.querySelectorAll('#nodeTags .label-chip-t')].map((e) => e.textContent),
+        tagDom: [...document.querySelectorAll('#map .me-tpc')].find((el) => el.nodeObj?.topic === '整理吸附技巧')?.querySelector('.tags')?.textContent || '',
+      }));
+      assert(tagState.chips.includes('#新标签') && tagState.tagDom.includes('新标签'), '标签未加到面板 / 节点 DOM：' + JSON.stringify(tagState));
+
+      // 编辑别名：逗号分隔一次加两个
+      await p.click('#nodeAliasInput');
+      await p.type('#nodeAliasInput', '别名甲, 别名乙');
+      await p.keyboard.press('Enter');
+      await p.waitForFunction(() => document.querySelectorAll('#nodeAliases .label-chip-t').length === 3, { timeout: 4000 });
+      // 等保存落盘
+      let nodeA = null;
+      for (let i = 0; i < 30; i++) {
+        const recA = await orgApi('/api/maps/' + aMeta.id);
+        nodeA = (function find(n) { if (n.id === 'oa1') return n; for (const c of n.children || []) { const f = find(c); if (f) return f; } return null; })(recA.data.nodeData);
+        if (Array.isArray(nodeA.tags) && nodeA.tags.includes('新标签') && Array.isArray(nodeA.aliases) && nodeA.aliases.includes('别名甲') && nodeA.aliases.includes('别名乙')) break;
+        await sleep(250);
+      }
+      assert(nodeA.tags.includes('新标签') && nodeA.aliases.includes('别名甲') && nodeA.aliases.includes('别名乙'), '标签 / 别名未落盘：' + JSON.stringify({ t: nodeA.tags, a: nodeA.aliases }));
+
+      // 未链接提及：应看到乙图的 ob1（标题含「整理吸附提及」），点 🔗 一键双向链接后从列表消失
+      await p.waitForFunction(() => [...document.querySelectorAll('#unlinkedMentions .mention-row')].some((r) => (r.textContent || '').includes('整理吸附提及')), { timeout: 6000 });
+      const mention = await p.evaluate(() => {
+        const row = [...document.querySelectorAll('#unlinkedMentions .mention-row')].find((r) => (r.textContent || '').includes('整理吸附提及'));
+        return row ? { text: row.textContent || '', meta: row.querySelector('.lr-map')?.textContent || '', snip: row.querySelector('.lr-snippet')?.textContent || '' } : null;
+      });
+      assert(mention && /整理测试乙 权重/.test(mention.meta) && /在备注中提到/.test(mention.meta) && /吸附/.test(mention.snip), '未链接提及内容不对：' + JSON.stringify(mention));
+      await p.evaluate(() => {
+        const row = [...document.querySelectorAll('#unlinkedMentions .mention-row')].find((r) => (r.textContent || '').includes('整理吸附提及'));
+        row?.querySelector('.lr-link')?.click();
+      });
+      await p.waitForFunction(() => ![...document.querySelectorAll('#unlinkedMentions .mention-row')].some((r) => (r.textContent || '').includes('整理吸附提及')), { timeout: 8000 });
+      const recA2 = await orgApi('/api/maps/' + aMeta.id);
+      const recB2 = await orgApi('/api/maps/' + bMeta.id);
+      const outTo = (recA2.links?.oa1 || []).map((l) => l.to);
+      const backTo = (recB2.links?.ob1 || []).map((l) => l.to);
+      assert(outTo.includes(`${bMeta.id}:ob1`) && backTo.includes(`${aMeta.id}:oa1`), '一键链接未建立双向链接：' + JSON.stringify({ outTo, backTo }));
+      const outText = await p.evaluate(() => document.getElementById('outLinks')?.textContent || '');
+      assert(/整理吸附提及/.test(outText), '出链列表未刷新：' + outText);
+
+      // 左栏 🏷 知识整理：标签聚合 → 点标签看节点；孤立脑图；当前图孤立节点
+      await p.click('#btnOrganize');
+      await p.waitForFunction(() => !!document.getElementById('organizeModal') && [...document.querySelectorAll('.org-tag-chip')].some((c) => c.dataset.orgTag === '整理标签甲'), { timeout: 6000 });
+      const org = await p.evaluate(() => ({
+        tabs: [...document.querySelectorAll('.org-tab')].map((t) => t.textContent),
+        summary: document.querySelector('.org-summary')?.textContent || '',
+        chips: [...document.querySelectorAll('.org-tag-chip')].map((c) => ({ tag: c.dataset.orgTag, count: c.querySelector('.org-tag-count')?.textContent })),
+      }));
+      assert(org.tabs.length === 3 && /标签聚合/.test(org.tabs[0]) && /孤立脑图/.test(org.tabs[1]) && /孤立节点/.test(org.tabs[2]), '知识整理 tab 不对：' + JSON.stringify(org.tabs));
+      const chipTop = org.chips.find((c) => c.tag === '整理标签甲');
+      assert(chipTop && chipTop.count === '2' && /个标签/.test(org.summary), '标签聚合顶部不对：' + JSON.stringify(org));
+      await p.evaluate(() => [...document.querySelectorAll('.org-tag-chip')].find((c) => c.dataset.orgTag === '整理标签甲')?.click());
+      await p.waitForFunction(() => /#整理标签甲 · 2 个节点/.test(document.querySelector('.org-list-title')?.textContent || ''), { timeout: 5000 });
+      const tagNodes = await p.evaluate(() => ({
+        title: document.querySelector('.org-list-title')?.textContent || '',
+        rows: [...document.querySelectorAll('.org-node-list .org-row')].map((r) => r.querySelector('.org-row-topic')?.textContent || ''),
+      }));
+      assert(tagNodes.rows.includes('整理吸附技巧') && tagNodes.rows.includes('整理吸附重绘'), '标签节点列表不对：' + JSON.stringify(tagNodes));
+      await p.evaluate(() => document.querySelector('.org-tab[data-org-tab="maps"]')?.click());
+      await p.waitForFunction(() => /张脑图/.test(document.querySelector('.org-summary')?.textContent || ''), { timeout: 6000 });
+      const orphanMaps = await p.evaluate(() => ({
+        summary: document.querySelector('.org-summary')?.textContent || '',
+        rows: [...document.querySelectorAll('.org-node-list .org-row')].map((r) => r.dataset.mapId),
+      }));
+      assert(orphanMaps.rows.includes(cMeta.id) && !orphanMaps.rows.includes(aMeta.id) && !orphanMaps.rows.includes(bMeta.id), '孤立脑图列表不对：' + JSON.stringify(orphanMaps));
+      await p.evaluate(() => document.querySelector('.org-tab[data-org-tab="nodes"]')?.click());
+      await p.waitForFunction(() => /孤立节点/.test(document.querySelector('.org-summary')?.textContent || '') || /先打开一张/.test(document.querySelector('.org-empty')?.textContent || ''), { timeout: 5000 });
+      const orphanNodes = await p.evaluate(() => ({
+        summary: document.querySelector('.org-summary')?.textContent || '',
+        rows: [...document.querySelectorAll('.org-node-list .org-row')].map((r) => r.querySelector('.org-row-topic')?.textContent || ''),
+      }));
+      assert(orphanNodes.rows.includes('孤立叶子') && orphanNodes.rows.includes('整理吸附重绘') && !orphanNodes.rows.includes('整理吸附技巧') && !orphanNodes.rows.includes('整理总览'), '孤立节点列表不对：' + JSON.stringify(orphanNodes));
+      await p.keyboard.press('Escape');
+      await p.waitForFunction(() => !document.getElementById('organizeModal'), { timeout: 3000 });
+
+      // 高级搜索语法
+      const typeSearch = async (q) => {
+        await p.click('#searchInput');
+        await p.evaluate(() => { document.getElementById('searchInput').value = ''; });
+        await p.type('#searchInput', q);
+        await sleep(650);
+        return p.evaluate(() => ({
+          items: [...document.querySelectorAll('#searchResults .search-item')].map((e) => e.textContent.replace(/\s+/g, ' ')),
+          empty: !!document.querySelector('#searchResults .search-empty'),
+        }));
+      };
+      const sTag = await typeSearch('tag:整理标签甲');
+      assert(sTag.items.some((t) => t.includes('整理吸附技巧') && t.includes('标签命中')) && sTag.items.some((t) => t.includes('整理吸附重绘')) && sTag.items.every((t) => !t.includes('整理吸附提及')), '高级搜索 tag: 不对：' + JSON.stringify(sTag));
+      const sIn = await typeSearch('in:整理测试乙 整理吸附');
+      assert(sIn.items.some((t) => t.includes('整理吸附提及')) && sIn.items.every((t) => t.includes('整理测试乙 权重')), '高级搜索 in: 不对：' + JSON.stringify(sIn));
+      const sExcl = await typeSearch('in:整理测试甲 整理吸附 -技巧');
+      assert(sExcl.items.some((t) => t.includes('整理吸附重绘')) && !sExcl.items.some((t) => t.includes('整理吸附技巧')), '高级搜索 -排除 不对：' + JSON.stringify(sExcl));
+      const sOr = await typeSearch('整理吸附技巧 OR 整理专属重绘词');
+      assert(sOr.items.some((t) => t.includes('整理吸附技巧')) && sOr.items.some((t) => t.includes('整理吸附重绘')), '高级搜索 OR 不对：' + JSON.stringify(sOr));
+      await p.evaluate(() => { const i = document.getElementById('searchInput'); i.value = ''; i.dispatchEvent(new Event('input', { bubbles: true })); });
+      return `标签 / 别名编辑落盘 OK · 未链接提及「${mention.meta}」→ 一键链接双向 OK · 知识整理：${org.chips.length} 个标签 / #整理标签甲 2 节点 / 孤立脑图含孤岛丙（共 ${orphanMaps.rows.length} 张）/ 孤立节点 ${orphanNodes.rows.join('、')} · 搜索语法 tag: in: -排除 OR 全部命中`;
+    } finally {
+      await p.close().catch(() => {});
+      for (const meta of [aMeta, bMeta, cMeta]) await mutApi('/api/maps/' + meta.id, { method: 'DELETE' }).catch(() => {});
+    }
+  });
+
   // ============================================================
   beginGroup('D. 真实库只读：Maya汇总 媒体卡片与文档预览（浏览器）');
   await step('D1', '真实 Maya汇总：文档单元格 / 视频卡片 / 图片节点渲染', async () => {

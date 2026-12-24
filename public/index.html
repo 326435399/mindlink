@@ -18,7 +18,7 @@
       </div>
       <div id="mapTitle" class="map-title">未打开脑图</div>
       <div class="search-wrap">
-        <input id="searchInput" type="search" placeholder="搜索全部 Neuron  Ctrl+K" autocomplete="off">
+        <input id="searchInput" type="search" placeholder="搜索 Neuron  Ctrl+K" title="支持语法：tag:标签（精确标签）· in:图名/文件夹（限定范围）· -词（排除）· &quot;短语&quot; · OR（任一组命中）" autocomplete="off">
         <div id="searchResults" class="search-results hidden"></div>
       </div>
       <div class="actions">
@@ -43,6 +43,7 @@
         <div class="side-head">
           <span>Neuron 库</span>
           <span class="side-head-tools">
+            <button id="btnOrganize" class="icon-btn small" title="知识整理：标签聚合 / 孤立脑图 / 孤立节点">🏷</button>
             <button id="btnNewFolder" class="icon-btn small" title="新建分类文件夹（整理 Neuron 库）">📁＋</button>
             <button id="btnRefresh" class="icon-btn small" title="刷新列表">⟳</button>
           </span>
@@ -89,6 +90,16 @@
                 <div id="nodeTopic" class="topic-text"></div>
               </div>
               <div class="field">
+                <div class="label">标签 <span class="label-tip">（标签聚合 / 搜索 tag:）</span></div>
+                <div id="nodeTags" class="label-chips"></div>
+                <input id="nodeTagInput" class="label-input" type="text" placeholder="输入标签后回车（逗号分隔可一次加多个）" autocomplete="off" spellcheck="false">
+              </div>
+              <div class="field">
+                <div class="label">别名 <span class="label-tip">（也用于搜索与未链接提及）</span></div>
+                <div id="nodeAliases" class="label-chips"></div>
+                <input id="nodeAliasInput" class="label-input" type="text" placeholder="输入别名后回车（逗号分隔可一次加多个）" autocomplete="off" spellcheck="false">
+              </div>
+              <div class="field">
                 <div class="label">图片 / GIF</div>
                 <div id="nodeImageBox" class="image-box"></div>
                 <div class="img-actions">
@@ -124,6 +135,10 @@
               <div class="field">
                 <div class="label">反向链接<span class="label-tip">（仅单向引用它的节点；双向链接见上方出链）</span></div>
                 <div id="backLinks" class="link-list"></div>
+              </div>
+              <div class="field">
+                <div class="label">未链接提及 <span class="label-tip">（提到标题 / 别名但还没链接）</span></div>
+                <div id="unlinkedMentions" class="link-list"></div>
               </div>
             </div>
           </aside>
