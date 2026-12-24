@@ -1,11 +1,12 @@
 {
   "name": "mindlink",
-  "version": "0.3.7",
+  "version": "0.3.8",
   "description": "Neuron（MindLink）：Windows 桌面版本地优先脑图知识库，XMind 式布局 + 双向链接 + 跨文件全局搜索",
   "type": "module",
   "private": true,
   "scripts": {
     "start": "node server.js",
+    "launch:web": "node tools/launch-web.mjs",
     "dev": "node --watch server.js",
     "test": "node --test",
     "desktop": "electron .",
