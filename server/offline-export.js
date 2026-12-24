@@ -1,4 +1,4 @@
-// 离线知识点导出：把任意节点子树 / 整张脑图打包成一个自包含 HTML（单文件）
+// 离线知识点导出：把任意节点子树 / 整张知识图谱打包成一个自包含 HTML（单文件）
 // · 手机 / 电脑直接用浏览器打开即可离线查看（不依赖 Neuron、不联网、无外部 CSS/JS）
 // · 内嵌：富文本、备注、标记、标签、图片（base64）、Markdown / TXT / Word 文档正文、小视频（base64）、PDF（base64 下载）
 // · 链接：本包内节点互跳（#锚点）、外部网页链接；跨文件 / 子树外节点显示为不可点引用
@@ -120,9 +120,9 @@ function renderRich(node, ctx) {
 export async function buildOfflineHtml(vault, { mapId, nodeId = null, now = new Date() } = {}) {
   if (!mapId) throw Object.assign(new Error('缺少 mapId'), { status: 400 });
   const rec = vault.get(mapId);
-  if (!rec) throw Object.assign(new Error('脑图不存在'), { status: 404 });
+  if (!rec) throw Object.assign(new Error('知识图谱不存在'), { status: 404 });
   const rootAll = rec.data?.nodeData;
-  if (!rootAll) throw Object.assign(new Error('脑图内容为空'), { status: 404 });
+  if (!rootAll) throw Object.assign(new Error('知识图谱内容为空'), { status: 404 });
   let root = rootAll;
   if (nodeId) {
     root = findNode(rootAll, nodeId);
@@ -363,7 +363,7 @@ export async function buildOfflineHtml(vault, { mapId, nodeId = null, now = new 
   const stamp = exportedAt.toLocaleString('zh-CN', { hour12: false });
   const escTitle = escapeHtml(rootTitle);
   const escMapTitle = escapeHtml(mapTitle);
-  const scopeText = nodeId ? `节点分支「${escTitle}」` : `整张脑图「${escMapTitle}」`;
+  const scopeText = nodeId ? `节点分支「${escTitle}」` : `整张知识图谱「${escMapTitle}」`;
 
   const html = `<!doctype html>
 <html lang="zh-CN">

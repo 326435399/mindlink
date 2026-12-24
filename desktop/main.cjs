@@ -56,7 +56,7 @@ async function resolveVaultDir() {
     type: 'question',
     title: '欢迎使用 Neuron',
     message: '选择 Neuron 数据文件夹',
-    detail: `Neuron 的脑图、附件都保存在一个数据文件夹（vault）里。\n\n• 默认新建：${def}\n• 如果你已有 Neuron 的 vault 数据文件夹，可以直接选择它继续使用。\n\n之后也可以在菜单「文件 → 切换数据文件夹…」里修改。`,
+    detail: `Neuron 的知识图谱、附件都保存在一个数据文件夹（vault）里。\n\n• 默认新建：${def}\n• 如果你已有 Neuron 的 vault 数据文件夹，可以直接选择它继续使用。\n\n之后也可以在菜单「文件 → 切换数据文件夹…」里修改。`,
     buttons: ['使用默认新库', '选择已有数据文件夹…', '退出'],
     defaultId: 1,
     cancelId: 2,
@@ -216,7 +216,7 @@ function buildMenu() {
       label: '帮助',
       submenu: [
         {
-          label: '新手指引（含范例脑图）',
+          label: '新手指引（含范例知识图谱）',
           click: () => {
             if (mainWindow && !mainWindow.isDestroyed()) {
               mainWindow.webContents.executeJavaScript("window.__mindlink && window.__mindlink.openBeginnerGuide && window.__mindlink.openBeginnerGuide();").catch(() => {});
@@ -240,7 +240,7 @@ function buildMenu() {
             dialog.showMessageBox(mainWindow, {
               type: 'info',
               title: '关于 Neuron',
-              message: 'Neuron · 本地优先的脑图知识库',
+              message: 'Neuron · 本地优先的知识库',
               detail: `版本 ${app.getVersion()}\n数据文件夹：${vaultDir}\n服务地址：http://127.0.0.1:${serverPort}（仅本机可访问）`,
               buttons: ['确定'],
               noLink: true,

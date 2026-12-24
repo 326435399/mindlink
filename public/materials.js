@@ -55,7 +55,7 @@ const MATERIAL_DEFS = [
     icon: '🖼',
     docKind: 'image',
     group: 'image',
-    // 图片 / GIF：单击在脑图原位放大查看（不离开画布）；Shift+单击才打开资料窗口
+    // 图片 / GIF：单击在知识图谱原位放大查看（不离开画布）；Shift+单击才打开资料窗口
     activation: { click: MATERIAL_ACTIONS.INLINE },
     file: { mimePrefix: 'image/', exts: ['png', 'jpg', 'jpeg', 'gif', 'webp', 'bmp', 'svg', 'avif', 'ico'] },
   },
@@ -302,7 +302,7 @@ export function materialInteractionHint(kindOrItem) {
   const isUrl = def.docKind === 'url' || def.group === 'link';
   const menuText = isUrl ? '用浏览器打开' : '用系统默认程序打开';
   if (clickAction === MATERIAL_ACTIONS.INLINE) {
-    if (def.kind === 'image') return `单击：在脑图原位放大查看 · Shift+单击：在资料窗口打开 · 右键：${menuText}`;
+    if (def.kind === 'image') return `单击：在知识图谱原位放大查看 · Shift+单击：在资料窗口打开 · 右键：${menuText}`;
     return `单击：节点内嵌播放 · Shift+单击：在资料窗口打开 · 右键：${menuText}`;
   }
   return `单击：在资料窗口打开 · Shift+单击：在资料窗口打开 · 右键：${menuText}`;

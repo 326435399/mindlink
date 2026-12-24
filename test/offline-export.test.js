@@ -128,7 +128,7 @@ test('离线导出：只导出任意节点分支（子树外节点 / 外部链�
   assert.ok(!html.includes('OUTSIDE_CHILD_ZZZ'), '分支外子节点不应被导出');
   assert.ok(!html.includes('href="#sec-out"'), '分支外节点不能生成锚点链接');
   assert.match(html, /未包含在本次导出/);
-  // 不存在的节点 / 脑图要报 404
+  // 不存在的节点 / 知识图谱要报 404
   await assert.rejects(() => buildOfflineHtml(vault, { mapId, nodeId: 'no-such-node' }), (e) => e.status === 404);
   await assert.rejects(() => buildOfflineHtml(vault, { mapId: 'no-such-map' }), (e) => e.status === 404);
   await assert.rejects(() => buildOfflineHtml(vault, {}), (e) => e.status === 400);

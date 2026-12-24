@@ -35,8 +35,8 @@ function tempVault() {
 
 test('创建、保存、重新加载：数据能落盘', () => {
   const { dir, vault } = tempVault();
-  const meta = vault.create('测试脑图');
-  assert.equal(meta.title, '测试脑图');
+  const meta = vault.create('测试知识图谱');
+  assert.equal(meta.title, '测试知识图谱');
   assert.equal(meta.nodeCount, 1);
 
   const map = vault.get(meta.id);
@@ -53,7 +53,7 @@ test('创建、保存、重新加载：数据能落盘', () => {
   const reloaded = new Vault(dir);
   const again = reloaded.get(meta.id);
   assert.equal(again.title, '改名了');
-  assert.equal(again.data.nodeData.topic, '测试脑图');
+  assert.equal(again.data.nodeData.topic, '测试知识图谱');
   assert.equal(again.data.nodeData.children[0].topic, '第一枝');
   assert.equal(again.resolvedLinks[rootId][0].label, '第一枝');
 });
@@ -369,7 +369,7 @@ test('导入带图片与 GIF 的 xmind：资源落到 assets，节点 image 带�
   const content = [
     {
       id: 'sheet-photo',
-      title: '带图片的脑图',
+      title: '带图片的知识图谱',
       rootTopic: {
         id: 'root',
         title: '根主题',
@@ -465,7 +465,7 @@ function backupManifest(zipBuf) {
   return { zip, manifest: JSON.parse(Buffer.from(zip['mindlink-backup.json']).toString('utf8')) };
 }
 
-test('备份导出 / 恢复：脑图、富文本、行内链接、图片与文档附件完整搬运', async () => {
+test('备份导出 / 恢复：知识图谱、富文本、行内链接、图片与文档附件完整搬运', async () => {
   const src = tempVault();
   const a = src.vault.create('A 图');
   const b = src.vault.create('B 图');
@@ -542,7 +542,7 @@ test('备份导出 / 恢复：脑图、富文本、行内链接、图片与文�
   assert.throws(() => dst.importBackupBuffer(Buffer.from(zipSync({ 'x.txt': strToU8('x') }))), /找不到/);
 });
 
-test('网络图建链接 linkNodes：跨图 / 同图 / 去重 / 防自链 / 校验节点', () => {
+test('星空图谱建链接 linkNodes：跨图 / 同图 / 去重 / 防自链 / 校验节点', () => {
   const { vault, dir } = tempVault();
   const a = vault.create('图 A');
   const b = vault.create('图 B');
@@ -575,7 +575,7 @@ test('网络图建链接 linkNodes：跨图 / 同图 / 去重 / 防自链 / 校�
   assert.equal(r1.createdForward, true);
   assert.equal(r1.createdReverse, true);
   assert.deepEqual(r1.changedMaps.map((m) => m.id).sort(), [a.id, b.id].sort());
-  // 网络图里双向条目合并成一条边，并标记 bidirectional，不会重复算两条链接或两个箭头
+  // 星空图谱里双向条目合并成一条边，并标记 bidirectional，不会重复算两条链接或两个箭头
   const linkEdges = vault.graph().links.filter((e) => e.kind === 'link');
   assert.equal(linkEdges.length, 1);
   assert.equal(linkEdges[0].bidirectional, true);
@@ -707,7 +707,7 @@ test('视频扩展格式：mkv / ts / avi / mov 等按视频资源接收；转�
   assert.equal(mp4.converted, undefined);
 });
 
-test('分类文件夹：创建多级、移动脑图、重命名子树、删除限制与持久化', () => {
+test('分类文件夹：创建多级、移动知识图谱、重命名子树、删除限制与持久化', () => {
   const { dir, vault } = tempVault();
   const a = vault.create('学习图', '学习/Unity');
   const b = vault.create('工作图', '工作');
@@ -721,7 +721,7 @@ test('分类文件夹：创建多级、移动脑图、重命名子树、删除�
   assert.equal(vault.moveMap(a.id, '学习/Unity').folder, '学习/Unity');
   assert.equal(vault.moveMap(a.id, '').folder, '');
 
-  // 重命名父文件夹：子文件夹和脑图一起改路径
+  // 重命名父文件夹：子文件夹和知识图谱一起改路径
   vault.moveMap(a.id, '学习/Unity');
   const renamed = vault.renameFolder('学习', '知识体系');
   assert.equal(renamed.maps, 2);
@@ -794,7 +794,7 @@ test('搜索：地图标题/文件夹上下文、备注别名与自然语言查�
   assert.equal(vault.search('不存在关键词xyz').length, 0);
 });
 
-test('底部书签：随脑图保存 / 重新加载 / 清洗脏数据 / 删除节点后自动清理失效书签', () => {
+test('底部书签：随知识图谱保存 / 重新加载 / 清洗脏数据 / 删除节点后自动清理失效书签', () => {
   const { dir, vault } = tempVault();
   const meta = vault.create('书签保存测试');
   const rec = vault.get(meta.id);
@@ -875,7 +875,7 @@ test('附件类型向前兼容：未知但合法的 kind 原样保留，非法 k
   assert.deepEqual(reloaded.data.nodeData.children[0].media.map((m) => m.kind), ['audio', 'hologram-3d', 'file', 'video']);
 });
 
-test('删除被引用脑图：stripRichLinksByPrefix 只重建真正被改动的节点行内富文本（无关节点保持原对象）', () => {
+test('删除被引用知识图谱：stripRichLinksByPrefix 只重建真正被改动的节点行内富文本（无关节点保持原对象）', () => {
   const { vault } = tempVault();
   const target = vault.create('被链接目标');
   const src = vault.create('链接来源');

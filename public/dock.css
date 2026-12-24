@@ -47,7 +47,7 @@
 .dock-panel-body > iframe { flex: 1; width: 100%; height: 100%; border: 0; display: block; background: #fff; }
 .dock-panel-error { padding: 18px; color: var(--danger); font-size: 12px; }
 
-/* 主脑图面板内容（原 #workspace + #inspector + 书签栏） */
+/* 主视图面板内容（原 #workspace + #inspector + 书签栏） */
 #mapPanel { flex: 1; min-width: 0; min-height: 0; display: flex; flex-direction: column; overflow: hidden; }
 #mapPanel .map-panel-row { flex: 1; min-height: 0; min-width: 0; display: flex; flex-direction: row; overflow: hidden; }
 #mapPanel .map-main { flex: 1; min-width: 0; min-height: 0; display: flex; flex-direction: column; position: relative; overflow: hidden; }
@@ -162,7 +162,7 @@ body.docking-drag iframe { pointer-events: none; }
 .prompt-box input[type="text"]:focus { border-color: var(--accent); background: #fff; box-shadow: 0 0 0 3px var(--accent-soft); }
 .prompt-box .prompt-tip { font-size: 11px; color: var(--muted); line-height: 1.6; }
 
-/* ---------- 嵌入模式（面板 iframe 里的参考窗 / 说明 / 网络图） ---------- */
+/* ---------- 嵌入模式（面板 iframe 里的参考窗 / 说明 / 星空图谱） ---------- */
 body.embed #topbar { height: 44px; padding: 0 8px; gap: 6px; }
 body.embed #topbar .brand { font-size: 13px; }
 body.embed #topbar .btn { padding: 0 7px; font-size: 11.5px; height: 28px; }
@@ -171,7 +171,7 @@ body.embed #searchInput { height: 28px; }
 body.embed .search-wrap { width: min(260px, 34vw); }
 
 
-/* ---------- 资料窗口内容（图片 / 视频 / 文档 / 外链 / 脑图） ---------- */
+/* ---------- 资料窗口内容（图片 / 视频 / 文档 / 外链 / 知识图谱） ---------- */
 .docp { flex: 1; min-width: 0; min-height: 0; display: flex; flex-direction: column; background: var(--panel); overflow: hidden; position: relative; }
 .docp-bar {
   flex: none; min-height: 30px; display: flex; align-items: center; gap: 8px; padding: 3px 7px 3px 10px;
@@ -208,7 +208,7 @@ body.embed .search-wrap { width: min(260px, 34vw); }
   100% { box-shadow: 0 18px 50px rgba(31, 61, 44, .24); }
 }
 
-/* 嵌入面板（参考视图 / 说明 / 网络图 作为停靠面板时）隐藏不需要的顶栏按钮 */
+/* 嵌入面板（参考视图 / 说明 / 星空图谱 作为停靠面板时）隐藏不需要的顶栏按钮 */
 body.embed #btnOpenWin, body.embed #btnHelpWin, body.embed #btnDock,
 body.embed #btnNewFolder, body.embed .vault-foot,
 body.embed #topbar .nav { display: none !important; }
@@ -231,7 +231,7 @@ body.embed #topbar { border-bottom-color: var(--border); }
 .docp-slot-tag { font-size: 11px; padding: 2px 8px; border-radius: 999px; background: var(--accent-soft); color: var(--accent-strong); border: 1px solid var(--accent-border); }
 .dock-menu .dm-item.dm-star { color: var(--accent-strong); font-weight: 600; }
 
-/* 顶栏统一「窗口 ▾」菜单（参考窗 / 网络图 / 资料窗口；以后新视口往 WINDOW_KINDS 加即可） */
+/* 顶栏统一「窗口 ▾」菜单（参考窗 / 星空图谱 / 资料窗口；以后新视口往 WINDOW_KINDS 加即可） */
 .dock-menu.win-menu { width: 372px; padding: 4px; }
 .dock-menu .wm-row { display: flex; align-items: stretch; gap: 3px; padding: 1px 0; }
 .dock-menu .wm-main { flex: 1; min-width: 0; display: flex; align-items: flex-start; gap: 7px; text-align: left; padding: 6px 8px; }

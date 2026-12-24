@@ -232,7 +232,7 @@ test('历史版本恢复（git）：参数 / 过期 / 损坏 / 不存在 / ID �
   const expectStatus = (fn, status, re) => {
     assert.throws(fn, (err) => err.status === status && (!re || re.test(err.message)));
   };
-  expectStatus(() => vault.restoreHistory('m_missing', snap), 404, /脑图不存在/);
+  expectStatus(() => vault.restoreHistory('m_missing', snap), 404, /知识图谱不存在/);
   expectStatus(() => vault.restoreHistory(a.id, ''), 400, /无效的历史版本/);
   expectStatus(() => vault.restoreHistory(a.id, `../${a.id}/${snap}`), 400, /无效的历史版本/);
   expectStatus(() => vault.restoreHistory(a.id, '9999999999999-0000'), 404, /不存在/);

@@ -727,7 +727,7 @@ test('HTTP API：附件定位 /api/reveal、/api/asset-path 与独立播放页 /
   }
 });
 
-test('HTTP API：分类文件夹的增删改、移动脑图、列表与 404/409 语义', async () => {
+test('HTTP API：分类文件夹的增删改、移动知识图谱、列表与 404/409 语义', async () => {
   const { base, stop } = await startServer();
   try {
     const mk = (path) => fetch(`${base}/api/folders`, {
@@ -830,7 +830,7 @@ test('HTTP API：回收站 /api/trash 列表与 /api/trash/restore 恢复（400 
   }
 });
 
-test('HTTP API：DELETE 移入回收站失败返回 500（非 400）且脑图仍在库中', async () => {
+test('HTTP API：DELETE 移入回收站失败返回 500（非 400）且知识图谱仍在库中', async () => {
   const { dir, base, stop } = await startServer();
   try {
     const created = await fetch(`${base}/api/maps`, {
@@ -842,15 +842,15 @@ test('HTTP API：DELETE 移入回收站失败返回 500（非 400）且脑图仍
     assert.equal(res.status, 500);
     const body = await res.json();
     assert.match(body.error, /移入回收站失败/);
-    assert.equal((await fetch(`${base}/api/maps/${created.id}`)).status, 200, '删除失败后脑图应仍可读取');
+    assert.equal((await fetch(`${base}/api/maps/${created.id}`)).status, 200, '删除失败后知识图谱应仍可读取');
     const list = await fetch(`${base}/api/maps`).then((r) => r.json());
-    assert.ok(list.maps.some((m) => m.id === created.id), '删除失败后脑图应仍在列表里');
+    assert.ok(list.maps.some((m) => m.id === created.id), '删除失败后知识图谱应仍在列表里');
   } finally {
     await stop();
   }
 });
 
-test('HTTP API：/api/health 暴露损坏的 .mind.json（corruptCount / corrupt），不进脑图列表', async () => {
+test('HTTP API：/api/health 暴露损坏的 .mind.json（corruptCount / corrupt），不进知识图谱列表', async () => {
   const { dir, base, stop } = await startServer((d) => {
     fs.writeFileSync(path.join(d, '损坏样例-aaaa.mind.json'), '{ 这不是合法 JSON');
   });
@@ -861,11 +861,11 @@ test('HTTP API：/api/health 暴露损坏的 .mind.json（corruptCount / corrupt
     assert.equal(h.corrupt.length, 1);
     assert.equal(h.corrupt[0].file, '损坏样例-aaaa.mind.json');
     assert.ok(typeof h.corrupt[0].error === 'string' && h.corrupt[0].error.length > 0, 'corrupt 条目应带解析错误信息');
-    assert.equal(h.maps, 0, '损坏文件不应进入脑图列表');
+    assert.equal(h.maps, 0, '损坏文件不应进入知识图谱列表');
     const list = await fetch(`${base}/api/maps`).then((r) => r.json());
     assert.equal(list.maps.length, 0, '损坏文件不应出现在 /api/maps');
 
-    // 修复文件后重新加载（新实例读同一目录）：不再报损坏，脑图正常进列表
+    // 修复文件后重新加载（新实例读同一目录）：不再报损坏，知识图谱正常进列表
     fs.writeFileSync(path.join(dir, '损坏样例-aaaa.mind.json'), JSON.stringify({
       version: 1, id: 'm_fix0001', title: '修好的图', data: { nodeData: { id: 'r1', topic: '根' }, direction: 1 }, links: {},
     }));

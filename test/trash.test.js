@@ -95,11 +95,11 @@ test('回收站：移入回收站失败时抛 500、保留库内原文件且不�
     '应抛出带 status=500 的明确错误',
   );
   assert.equal(fs.existsSync(path.join(dir, fileName)), true, '删除失败时库内原文件必须保留');
-  assert.equal(vault.list().some((m) => m.id === a.id), true, '删除失败时脑图仍留在列表');
-  assert.equal(new Vault(dir).list().some((m) => m.id === a.id), true, '重新加载后脑图仍在库中');
+  assert.equal(vault.list().some((m) => m.id === a.id), true, '删除失败时知识图谱仍留在列表');
+  assert.equal(new Vault(dir).list().some((m) => m.id === a.id), true, '重新加载后知识图谱仍在库中');
 });
 
-test('回收站：删除不存在的脑图返回 false，不产生回收站条目', () => {
+test('回收站：删除不存在的知识图谱返回 false，不产生回收站条目', () => {
   const { vault } = tempVault();
   assert.equal(vault.delete('m_nope'), false);
   assert.deepEqual(vault.listTrash(), []);

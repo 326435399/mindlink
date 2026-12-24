@@ -186,7 +186,7 @@ test('未链接提及：命中备注 / 标题 / 别名，排除自身与已链�
   assert.equal(pending.pending, true);
 });
 
-test('孤立清单：全库孤立脑图（无跨图链接）+ 当前图孤立叶子节点（无出链 / 入链 / 子节点，不含根）', () => {
+test('孤立清单：全库孤立知识图谱（无跨图链接）+ 当前图孤立叶子节点（无出链 / 入链 / 子节点，不含根）', () => {
   const { vault, a, b } = setup();
   const c = vault.create('丙 孤岛', '');
   vault.save(c.id, {
@@ -200,7 +200,7 @@ test('孤立清单：全库孤立脑图（无跨图链接）+ 当前图孤立叶
     data: { nodeData: { id: 'rd', topic: '根', children: [{ id: 'd1', topic: '源头' }] }, direction: 1 },
     links: { d1: [{ to: `${b.id}:b2` }] },
   });
-  // 孤立脑图：只有丙（甲被乙的 b3 链接进来；乙有出链；丁有出链）
+  // 孤立知识图谱：只有丙（甲被乙的 b3 链接进来；乙有出链；丁有出链）
   const r = vault.organizeOrphans(a.id);
   assert.deepEqual(r.maps.map((m) => m.title), ['丙 孤岛']);
   // 甲的孤立节点：a11（叶子无链接）与 a2（叶子无链接）；a1 有子节点不算；根不算
@@ -214,7 +214,7 @@ test('孤立清单：全库孤立脑图（无跨图链接）+ 当前图孤立叶
   assert.deepEqual(vault.organizeOrphans(d.id).nodes, []);
   // 丙：c1、c21 孤立；c2 有子节点不算
   assert.deepEqual(vault.organizeOrphans(c.id).nodes.map((n) => n.nodeId).sort(), ['c1', 'c21']);
-  // 没有当前图：只返回孤立脑图
+  // 没有当前图：只返回孤立知识图谱
   const none = vault.organizeOrphans('');
   assert.equal(none.nodes.length, 0);
   assert.deepEqual(none.maps.map((m) => m.title), ['丙 孤岛']);

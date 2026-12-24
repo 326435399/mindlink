@@ -102,7 +102,7 @@ try {
     for (const m of ['pickSavePath', 'pickSaveHtmlPath', 'pickOpenPath', 'openDataFolder']) assert(info.methods.includes(m), '缺少 ' + m);
     return info.methods.join(', ');
   });
-  await step('DT2', '点击「文件 ▾ → 新建脑图」弹出应用内对话框并创建脑图（Electron 无 prompt）', async () => {
+  await step('DT2', '点击「文件 ▾ → 新建知识图谱」弹出应用内对话框并创建知识图谱（Electron 无 prompt）', async () => {
     const before = (await api('/api/maps')).maps.length;
     await page.click('#btnFile');
     await page.waitForFunction(() => !!document.querySelector('.file-menu'), { timeout: 5000 });
@@ -189,7 +189,7 @@ try {
     assert(ir.status === 200 && Buffer.from(await ir.arrayBuffer()).equals(Buffer.from(pngBytes)), '粘贴图片内容不符');
     return `带图节点 + 子节点已粘贴（${pasted.image.width}x${pasted.image.height}）`;
   });
-  await step('DT6', '桌面版内置 帮助 ▾ / 新手指引 guide.html / 使用说明 /help（Windows 版）与新版网络图数据接口', async () => {
+  await step('DT6', '桌面版内置 帮助 ▾ / 新手指引 guide.html / 使用说明 /help（Windows 版）与新版星空图谱数据接口', async () => {
     const info = await page.evaluate(async () => {
       const help = await fetch('/help').then((r) => r.text());
       const guide = await fetch('/static/guide.html').then((r) => r.text());
@@ -200,7 +200,7 @@ try {
         btn,
         helpOk: /Neuron 使用说明/.test(help) && /双链图谱/.test(help) && /Windows 桌面版/.test(help) && !/网页版/.test(help) && help.length > 5000,
         helpLen: help.length,
-        guideOk: /id="btnOpenDemo"/.test(guide) && /新手指引 · 范例/.test(guide) && /打开范例脑图/.test(guide),
+        guideOk: /id="btnOpenDemo"/.test(guide) && /新手指引 · 范例/.test(guide) && /打开范例知识图谱/.test(guide),
         guideLen: guide.length,
         scope: dom.scope,
         domains: dom.domains?.length,
@@ -210,7 +210,7 @@ try {
     assert(/帮助/.test(info.btn), '桌面版缺少「帮助 ▾」菜单：' + info.btn);
     assert(info.helpOk, '桌面版 /help（Windows 版使用说明）未打包或内容异常：' + JSON.stringify({ ok: info.helpOk, len: info.helpLen }));
     assert(info.guideOk, '桌面版新手指引 /static/guide.html 未打包或内容异常：' + JSON.stringify({ ok: info.guideOk, len: info.guideLen }));
-    assert(info.scope === 'domains' && info.domains >= 1 && info.gpageOk, '桌面版网络图资源异常：' + JSON.stringify(info));
+    assert(info.scope === 'domains' && info.domains >= 1 && info.gpageOk, '桌面版星空图谱资源异常：' + JSON.stringify(info));
     return `帮助 ▾ 菜单 + 新手指引 ${Math.round(info.guideLen / 1024)}KB + /help ${Math.round(info.helpLen / 1024)}KB + 领域总览 ${info.domains} 个领域`;
   });
   await step('DT5', '桌面页面无未捕获 JS 错误', async () => {

@@ -201,9 +201,9 @@ export function createDock({
     }
     return null;
   }
-  /** 确保布局里一定存在主脑图面板；没有就补回默认组 */
+  /** 确保布局里一定存在主视图面板；没有就补回默认组 */
   function ensureMapPanel() {
-    if (!panels.has(mapPanelId)) createPanel({ id: mapPanelId, kind: 'map', params: {}, title: '脑图', closable: false, detachable: false, floatable: false });
+    if (!panels.has(mapPanelId)) createPanel({ id: mapPanelId, kind: 'map', params: {}, title: '知识图谱', closable: false, detachable: false, floatable: false });
     if (!layout) layout = defaultGroup();
     if (!groupOfPanel(layout, mapPanelId)) {
       layout = { type: 'split', id: uid('s'), dir: 'row', children: [defaultGroup(), layout], sizes: [0.5, 0.5] };
@@ -216,7 +216,7 @@ export function createDock({
     const mapGroup = groupOfPanel(layout, mapPanelId);
     if (!opts.targetGroupId) {
       if (layout.type === 'group' && mapGroup && mapGroup.id === layout.id && layout.tabs.length === 1) {
-        // 只有脑图一屏：默认左右并排（脑图 58% | 新面板 42%）
+        // 只有知识图谱一屏：默认左右并排（知识图谱 58% | 新面板 42%）
         const newGroup = { type: 'group', id: uid('g'), tabs: [panelId], active: panelId };
         const mapNode = layout;
         layout = { type: 'split', id: uid('s'), dir: 'row', children: [mapNode, newGroup], sizes: [0.58, 0.42] };
@@ -288,7 +288,7 @@ export function createDock({
     if (!p) return false;
     if (p.float) p.float = null;
     if (!opts || (!opts.targetGroupId && !opts.side)) {
-      // 停靠回主区域（放在脑图旁边）
+      // 停靠回主区域（放在知识图谱旁边）
       p.float = null;
       defaultInsert(id);
     } else {
@@ -520,7 +520,7 @@ export function createDock({
 
   function render() {
     if (!panels.has(mapPanelId)) {
-      createPanel({ id: mapPanelId, kind: 'map', params: {}, title: '脑图', closable: false, detachable: false, floatable: false });
+      createPanel({ id: mapPanelId, kind: 'map', params: {}, title: '知识图谱', closable: false, detachable: false, floatable: false });
     }
     layout = sanitizeTree(layout) || defaultGroup();
     ensureMapPanel();
@@ -981,13 +981,13 @@ export function createDock({
   }
 
   function resetLayout() {
-    // 关闭所有附加面板，只留脑图铺满（文档 / 网络图面板一并关闭）
+    // 关闭所有附加面板，只留知识图谱铺满（文档 / 星空图谱面板一并关闭）
     restore({ layout: defaultGroup(), panels: [] });
     persistNow();
     return true;
   }
 
-  /** 快捷分屏：把某类面板（已有则复用）停靠到脑图右侧 [脑图 ratio | 面板 1-ratio] */
+  /** 快捷分屏：把某类面板（已有则复用）停靠到知识图谱右侧 [知识图谱 ratio | 面板 1-ratio] */
   function ensureSidePanel(kind, params = {}, { ratio = 0.42, title = '', reuse = true } = {}) {
     let p = null;
     if (reuse) {
@@ -1001,7 +1001,7 @@ export function createDock({
     }
     p = createPanel({ kind, params, title: title || undefined });
     if (!p) return null;
-    // 若当前只有脑图：指定比例并排；否则默认插入
+    // 若当前只有知识图谱：指定比例并排；否则默认插入
     if (layout.type === 'group' && layout.tabs.length === 1 && layout.tabs[0] === mapPanelId) {
       const newGroup = { type: 'group', id: uid('g'), tabs: [p.id], active: p.id };
       layout = { type: 'split', id: uid('s'), dir: 'row', children: [layout, newGroup], sizes: [1 - ratio, ratio] };
@@ -1070,7 +1070,7 @@ export function createDock({
     applyPreset,
     init() {
       // 先建立 map 面板（若还没建）
-      if (!panels.has(mapPanelId)) createPanel({ id: mapPanelId, kind: 'map', params: {}, title: '脑图', closable: false, detachable: false, floatable: false });
+      if (!panels.has(mapPanelId)) createPanel({ id: mapPanelId, kind: 'map', params: {}, title: '知识图谱', closable: false, detachable: false, floatable: false });
       if (!loadSavedLayout()) render();
       // 窗口尺寸变化：重排浮动窗（夹回可视范围）
       window.addEventListener('resize', () => {

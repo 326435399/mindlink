@@ -43,7 +43,7 @@ test('性能：元信息索引 + 惰性加载（重启读索引不解析正文�
   assert.equal(idx.version, 1);
   const fileNameA = v1.get(a.id).fileName;
   assert.equal(idx.files[fileNameA].rec.nodeCount, 3);
-  assert.equal(idx.files[fileNameA].rec.data, undefined, '索引只存元信息，不存脑图正文');
+  assert.equal(idx.files[fileNameA].rec.data, undefined, '索引只存元信息，不存知识图谱正文');
   assert.ok(!rawText.includes('动画状态机'), '索引文件不应包含节点正文');
   // 索引不参与备份
   const backup = v1.exportBuffer(a.id);
@@ -78,7 +78,7 @@ test('性能：元信息索引失效（外部改动 / 删除 / 新增 / 索引�
   fs.writeFileSync(fileA, JSON.stringify(disk));
   // 2) 外部删除文件
   fs.rmSync(fileB);
-  // 3) 外部新增一份合法脑图
+  // 3) 外部新增一份合法知识图谱
   const added = {
     version: 1,
     id: 'm_added1',
@@ -164,7 +164,7 @@ test('性能：全文检索索引（重启命中不加载正文，保存后只�
   // 检索索引不参与备份
   assert.ok(v1.exportBuffer(a.id).length > 0);
 
-  // 重启：全部文件都命中索引 → 搜索不加载任何脑图正文
+  // 重启：全部文件都命中索引 → 搜索不加载任何知识图谱正文
   const v2 = new Vault(dir);
   assert.equal(v2.maps.get(a.id)._loaded, false);
   const hits = v2.search('骨骼');
@@ -172,7 +172,7 @@ test('性能：全文检索索引（重启命中不加载正文，保存后只�
   assert.equal(hits[0].field, 'topic', '标题命中排在备注命中之前');
   assert.equal(hits[0].topic, '骨骼绑定');
   assert.match(hits[1].snippet, /骨骼/);
-  assert.equal(v2.maps.get(a.id)._loaded, false, '命中索引时搜索不应读取脑图正文');
+  assert.equal(v2.maps.get(a.id)._loaded, false, '命中索引时搜索不应读取知识图谱正文');
   assert.equal(v2.maps.get(b.id)._loaded, false);
 
   // 精确无结果 → 宽松兜底（中文按顺序包含：绑…定）

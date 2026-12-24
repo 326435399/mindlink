@@ -14,8 +14,8 @@
       <div class="g-search">
         <input id="gSearch" type="search" placeholder="搜索文件 / 节点：标题 / 备注 / 标签 / 分支  Ctrl+K，回车进入 / 定位" autocomplete="off">
       </div>
-      <label class="g-check" title="网络图与脑图分工：脑图侧重整理（父子层级），网络图侧重关联（只画跳转双链）。当前文件·星系网络 = 当前文件与哪些文件有跨文件双链（点中心星系可继续进入文件双链图谱）；当前文件·双链图谱 = 只画跳转双链：本文件参与双链的节点 ↔ 被链接到的其他文件节点（单向箭头 / 双向双箭头 / 行内虚线，不显示脑图父子）；全部文件 = 领域星系总览（点星系逐级钻取）">
-        范围 <select id="gScope" aria-label="网络图范围">
+      <label class="g-check" title="星空图谱与知识图谱分工：知识图谱侧重整理（父子层级），星空图谱侧重关联（只画跳转双链）。当前文件·星系网络 = 当前文件与哪些文件有跨文件双链（点中心星系可继续进入文件双链图谱）；当前文件·双链图谱 = 只画跳转双链：本文件参与双链的节点 ↔ 被链接到的其他文件节点（单向箭头 / 双向双箭头 / 行内虚线，不显示知识图谱父子）；全部文件 = 领域星系总览（点星系逐级钻取）">
+        范围 <select id="gScope" aria-label="星空图谱范围">
           <option value="file">当前文件 · 星系网络</option>
           <option value="outline">当前文件 · 双链图谱</option>
           <option value="domains">全部文件 · 领域总览</option>
@@ -24,7 +24,7 @@
       <label class="g-check g-depth" title="聚焦时沿双链向外跳转的层数（1–6 层）">聚焦 <input id="gDepth" type="number" min="1" max="6" step="1" value="2"> 层</label>
       <button id="gBack" class="btn hidden" type="button" title="↑ 回到上一个文件 / 更大的星系（也可直接点画布上方层级路径里带 ↑ 的项跳回）">↑ 上层</button>
       <div class="g-actions">
-        <button id="gDock" class="btn" type="button" title="把当前网络图作为面板拼进主窗口（像 Unity 一样停靠 / 分屏，可随时再拖出成独立窗口）">⧉ 拼入主窗口</button>
+        <button id="gDock" class="btn" type="button" title="把当前星空图谱作为面板拼进主窗口（像 Unity 一样停靠 / 分屏，可随时再拖出成独立窗口）">⧉ 拼入主窗口</button>
         <button id="gFocus" class="btn" type="button" title="从选中节点出发，沿双链跳转 N 层，只显示这条链条网络（Esc 退出）">🎯 聚焦</button>
         <button id="gFit" class="btn" type="button" title="把当前显示的内容适配进视野 (F)">适应</button>
         <button id="gRefresh" class="btn" type="button" title="重新读取最新的文件与链接">刷新</button>
@@ -41,7 +41,7 @@
         <div id="gEmpty" class="g-empty hidden">还没有 Neuron：先在主窗口新建或导入一份资料</div>
         <button id="gSideToggle" class="btn" type="button">详情</button>
       </div>
-      <aside id="gSide" aria-label="网络图详情">
+      <aside id="gSide" aria-label="星空图谱详情">
         <div id="gDetail"></div>
         <div id="gPreview" class="g-preview hidden" aria-label="节点内容预览"></div>
       </aside>

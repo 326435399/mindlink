@@ -11,7 +11,7 @@ function allIds(n, out = []) {
   return out;
 }
 
-test('个人模板库：每个模板都能生成结构完整的 MindElixir 脑图数据、节点 id 唯一且每次新建不重复', () => {
+test('个人模板库：每个模板都能生成结构完整的 MindElixir 知识图谱数据、节点 id 唯一且每次新建不重复', () => {
   assert.ok(PERSONAL_TEMPLATES.length >= 10);
   const ids = new Set();
   for (const tpl of PERSONAL_TEMPLATES) {

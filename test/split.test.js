@@ -11,8 +11,8 @@ function tempVault() {
 }
 
 function buildFixture(vault) {
-  const src = vault.create('源脑图', '知识库/Maya');
-  const other = vault.create('别的脑图', '知识库');
+  const src = vault.create('源知识图谱', '知识库/Maya');
+  const other = vault.create('别的知识图谱', '知识库');
   const srcMap = vault.get(src.id);
   const otherMap = vault.get(other.id);
   const rootId = srcMap.data.nodeData.id;
@@ -52,13 +52,13 @@ function buildFixture(vault) {
   });
 
   otherMap.data.nodeData.hyperLink = `mindlink://${src.id}:t11`;
-  otherMap.data.nodeData.topic = '别的脑图';
+  otherMap.data.nodeData.topic = '别的知识图谱';
   otherMap.links = { [otherRootId]: [{ to: `${src.id}:t11` }, { to: `${src.id}:keep` }] };
   vault.save(other.id, { title: other.title, data: otherMap.data, links: otherMap.links });
   return { src, other, rootId, otherRootId };
 }
 
-test('拆分节点：子树进新脑图（标题取首行 / 同文件夹），原位置留链接节点并双向链接', () => {
+test('拆分节点：子树进新知识图谱（标题取首行 / 同文件夹），原位置留链接节点并双向链接', () => {
   const { dir, vault } = tempVault();
   const { src, other, otherRootId } = buildFixture(vault);
   const res = vault.splitNode(src.id, 'target');
@@ -73,7 +73,7 @@ test('拆分节点：子树进新脑图（标题取首行 / 同文件夹），�
   assert.equal(res.movedNodeCount, 5);
   assert.equal(res.bookmarksMoved, 2);
 
-  // 新脑图：根 = 原节点子树（内容完整、根 id 换新、子节点 id 保持）
+  // 新知识图谱：根 = 原节点子树（内容完整、根 id 换新、子节点 id 保持）
   const moved = vault.get(newId);
   assert.equal(moved.folder, '知识库/Maya');
   const mroot = moved.data.nodeData;
@@ -110,10 +110,10 @@ test('拆分节点：子树进新脑图（标题取首行 / 同文件夹），�
   // 书签：保留的留下，子树书签已迁走
   assert.deepEqual(after.bookmarks.map((b) => b.id), ['b2']);
 
-  // 其它脑图指向子树的链接 / hyperLink 改指新脑图（指向保留节点的链接不动）
+  // 其它知识图谱指向子树的链接 / hyperLink 改指新知识图谱（指向保留节点的链接不动）
   const otherAfter = vault.get(other.id);
   const otherLinks = otherAfter.links[otherRootId];
-  assert.ok(otherLinks.some((l) => l.to === `${newId}:t11`), '其它脑图指向子树节点的链接应改指新图：' + JSON.stringify(otherLinks));
+  assert.ok(otherLinks.some((l) => l.to === `${newId}:t11`), '其它知识图谱指向子树节点的链接应改指新图：' + JSON.stringify(otherLinks));
   assert.ok(otherLinks.some((l) => l.to === `${src.id}:keep`), '指向保留节点的链接不应改动');
   assert.equal(otherAfter.data.nodeData.hyperLink, `mindlink://${newId}:t11`);
 
@@ -125,7 +125,7 @@ test('拆分节点：子树进新脑图（标题取首行 / 同文件夹），�
   assert.ok(reloaded.get(other.id).links[otherRootId].some((l) => l.to === `${newId}:t11`));
 });
 
-test('拆分节点：根节点 / 不存在节点 / 不存在脑图 安全拒绝', () => {
+test('拆分节点：根节点 / 不存在节点 / 不存在知识图谱 安全拒绝', () => {
   const { vault } = tempVault();
   const { src, rootId } = buildFixture(vault);
   assert.throws(() => vault.splitNode(src.id, rootId), (err) => err.status === 400 && /根节点/.test(err.message));

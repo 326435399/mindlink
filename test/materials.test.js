@@ -71,7 +71,7 @@ test('统一交互策略：单击 = 内嵌方式打开（视频/图片节点内�
   assert.match(vHint, /右键：用系统默认程序打开/);
   assert.ok(!/拖/.test(vHint), '取消拖拽后提示不应再提拖拽：' + vHint);
   const iHint = materialInteractionHint('image');
-  assert.match(iHint, /单击：在脑图原位放大查看/);
+  assert.match(iHint, /单击：在知识图谱原位放大查看/);
   assert.match(iHint, /Shift\+单击：在资料窗口打开/);
   assert.ok(!/拖/.test(iHint));
   const dHint = materialInteractionHint('markdown');
