@@ -24,11 +24,11 @@ const HISTORY_GC_TIMEOUT_MS = 60000;
 const BACKUP_MANIFEST = 'mindlink-backup.json';
 // 元信息索引缓存（不参与导出/备份）：启动时按文件 mtime+size 校验，未变动的文件只读索引、不解析整份知识图谱
 const INDEX_FILE = '.neuron-index.json';
-const INDEX_VERSION = 1;
+const INDEX_VERSION = 2;
 // 全文检索索引（不参与导出/备份）：按文件存 [节点id, topic, 小写检索文本, 原始备注, 标签数组, 别名数组]，
 // 首次搜索时按需读取，之后搜索不再加载任何知识图谱正文；保存 / 删除时只让对应文件条目失效并按需重建
 const SEARCH_INDEX_FILE = '.neuron-search.json';
-const SEARCH_INDEX_VERSION = 3;
+const SEARCH_INDEX_VERSION = 4;
 const SEARCH_CACHE_MAX = 24;
 const SEARCH_HIT_LIMIT = 100;
 
@@ -133,6 +133,40 @@ export function normalizeFolderPath(input) {
     segs.push(s.slice(0, 80));
   }
   return segs.join('/');
+}
+
+/** 分类文件夹名 → 磁盘上可用的目录名（去掉 Windows 非法字符、尾部点 / 空格，避开设备保留名） */
+function safeFsSegment(input) {
+  let s = String(input ?? '')
+    .replace(/[\u0000-\u001f\u007f<>:"/\\|?*]/g, '_')
+    .replace(/[. ]+$/g, '')
+    .trim();
+  if (!s || s === '.' || s === '..') s = '_';
+  if (/^(con|prn|aux|nul|com[1-9]|lpt[1-9])$/i.test(s)) s = '_' + s;
+  return s.slice(0, 80);
+}
+
+/** 把记录里的分类文件夹路径映射成磁盘相对目录（逐级清理，用 / 分隔；根目录返回 ''） */
+function physicalFolderRel(folder) {
+  const norm = normalizeFolderPath(folder);
+  if (!norm) return '';
+  return norm.split('/').map((seg) => safeFsSegment(seg)).join('/');
+}
+
+/** 把目录里所有条目移进另一个目录（目标已存在时合并，重名加后缀）；用于文件夹重命名合并等边界情况 */
+function mergeMoveDir(srcAbs, dstAbs) {
+  fs.mkdirSync(dstAbs, { recursive: true });
+  for (const name of fs.readdirSync(srcAbs)) {
+    let target = path.join(dstAbs, name);
+    if (fs.existsSync(target)) {
+      const ext = path.extname(name);
+      const base = name.slice(0, name.length - ext.length);
+      let i = 1;
+      while (fs.existsSync(target)) target = path.join(dstAbs, `${base}-${i++}${ext}`);
+    }
+    try { fs.renameSync(path.join(srcAbs, name), target); } catch { /* 单个失败不影响其余 */ }
+  }
+  try { fs.rmdirSync(srcAbs); } catch { /* 非空 / 失败忽略 */ }
 }
 const ASSET_EXT_BY_MIME = {
   'image/png': 'png',
@@ -962,7 +996,9 @@ export class Vault {
     this._historyRepoReady = false; // 是否已确认 .history.git 可用
     this._historyDisabled = false; // git 不可用 / 仓库路径被占用：本次进程内停用（只 warn 一次，不影响保存）
     this._historyLastPrune = -Infinity; // 上次过期清理时间（ms）
-    this.maps = new Map(); // id -> record（含 fileName；data 为按需读取的惰性属性，见 _attachData）
+    this.maps = new Map(); // id -> record（含 fileName = 相对库根的路径，如 "分类/图名-id/图名-id.mind.json"；data 为按需读取的惰性属性，见 _attachData）
+    this._assetIndex = new Map(); // 资源文件名 -> Set<绝对路径>（根 assets 共享池 + 每张图谱文件夹内的 assets）
+    this._migrating = false;
     this.folders = new Set(); // 分类文件夹路径（"学习/Unity" 形式，已展开所有上级）
     this.corruptFiles = []; // 解析失败被跳过的 .mind.json（loadAll 时收集；供 /api/health 与启动提示，原文件不动）
     // 派生索引（链接计数 / 反向索引 / 搜索结果缓存），随每次 write 增量更新
@@ -983,8 +1019,8 @@ export class Vault {
     this.loadAll();
   }
 
-  /** 保存图片 / GIF / 视频等二进制资源，按内容哈希去重，返回可引用的 url 与尺寸 */
-  saveAsset(buffer, { mime = '', filename = '' } = {}) {
+  /** 保存图片 / GIF / 视频等二进制资源，按内容哈希去重，返回可引用的 url 与尺寸（传 mapId 则存进该图谱自己的文件夹） */
+  saveAsset(buffer, { mime = '', filename = '', mapId = '' } = {}) {
     if (!buffer || !buffer.length) throw new Error('文件内容为空');
     let ext = normalizeExt(extFromName(filename));
     if (!ASSET_MIME_BY_EXT[ext]) ext = normalizeExt(ASSET_EXT_BY_MIME[String(mime).toLowerCase()] || '');
@@ -995,10 +1031,20 @@ export class Vault {
     }
     const hash = crypto.createHash('sha256').update(buffer).digest('hex').slice(0, 20);
     const fileName = `${hash}.${ext}`;
-    const full = path.join(this.assetsDir, fileName);
+    const targetDir = this._assetTargetDir(mapId);
+    const full = path.join(targetDir, fileName);
+    let isNew = false;
     if (!fs.existsSync(full)) {
-      fs.mkdirSync(this.assetsDir, { recursive: true });
-      atomicWriteFileSync(full, buffer);
+      fs.mkdirSync(targetDir, { recursive: true });
+      const existing = this._findOtherAssetPath(fileName, full);
+      if (existing) {
+        // 同样内容已在别处（共享池 / 别的图谱文件夹）：在目标位置建硬链接，不重复占空间
+        if (!this._linkAssetInto(existing, full)) atomicWriteFileSync(full, buffer);
+      } else {
+        atomicWriteFileSync(full, buffer);
+        isNew = true;
+      }
+      this._registerAssetPath(fileName, full);
     }
     const isVideo = VIDEO_EXTS.has(ext);
     const isAudio = AUDIO_EXTS.has(ext);
@@ -1023,6 +1069,7 @@ export class Vault {
       result.width = display.width;
       result.height = display.height;
     }
+    Object.defineProperty(result, '_isNew', { value: isNew, enumerable: false });
     return result;
   }
 
@@ -1031,7 +1078,7 @@ export class Vault {
    * 这里按内容哈希把临时文件移到 assets 目录。浏览器原生格式（mp4 / webm / …）直接搬移；
    * 需要转码的非原生视频（mkv / ts / avi …）再读入内存交给 ffmpeg，失败/无 ffmpeg 时保存原件。
    */
-  async saveAssetFromFile(tempPath, { mime = '', filename = '', size = 0 } = {}) {
+  async saveAssetFromFile(tempPath, { mime = '', filename = '', size = 0, mapId = '' } = {}) {
     const cleanup = () => { try { fs.unlinkSync(tempPath); } catch { /* ignore */ } };
     let ext = normalizeExt(extFromName(filename));
     if (!ASSET_MIME_BY_EXT[ext]) ext = normalizeExt(ASSET_EXT_BY_MIME[String(mime).toLowerCase()] || '');
@@ -1051,17 +1098,24 @@ export class Vault {
     }
     const hash = await hashFileSha256(tempPath);
     const fileName = `${hash}.${ext}`;
-    const full = path.join(this.assetsDir, fileName);
-    fs.mkdirSync(this.assetsDir, { recursive: true });
+    const targetDir = this._assetTargetDir(mapId);
+    const full = path.join(targetDir, fileName);
+    fs.mkdirSync(targetDir, { recursive: true });
     if (fs.existsSync(full)) {
       cleanup();
     } else {
-      try {
-        fs.renameSync(tempPath, full);
-      } catch {
-        fs.copyFileSync(tempPath, full);
+      const existing = this._findOtherAssetPath(fileName, full);
+      if (existing && this._linkAssetInto(existing, full)) {
         cleanup();
+      } else {
+        try {
+          fs.renameSync(tempPath, full);
+        } catch {
+          fs.copyFileSync(tempPath, full);
+          cleanup();
+        }
       }
+      this._registerAssetPath(fileName, full);
     }
     const fileSize = size || fs.statSync(full).size;
     const isSubtitle = ext === 'vtt';
@@ -1090,16 +1144,16 @@ export class Vault {
   }
 
   /** 上传入口使用：非浏览器原生视频（mkv / ts / avi / mov …）先保存原件；能转码则转成 mp4 */
-  async saveAssetPlayable(buffer, { mime = '', filename = '' } = {}) {
+  async saveAssetPlayable(buffer, { mime = '', filename = '', mapId = '' } = {}) {
     let ext = normalizeExt(extFromName(filename));
     if (!ASSET_MIME_BY_EXT[ext]) ext = normalizeExt(ASSET_EXT_BY_MIME[String(mime).toLowerCase()] || '');
-    if (!VIDEO_EXTS.has(ext) || BROWSER_VIDEO_EXTS.has(ext)) return this.saveAsset(buffer, { mime, filename });
+    if (!VIDEO_EXTS.has(ext) || BROWSER_VIDEO_EXTS.has(ext)) return this.saveAsset(buffer, { mime, filename, mapId });
     const ffmpeg = findFfmpeg();
     if (ffmpeg) {
       try {
         const mp4 = await transcodeVideoToMp4(ffmpeg, buffer, ext);
         const base = String(filename || 'video').replace(/\.[^.]+$/, '') || 'video';
-        const saved = this.saveAsset(mp4, { mime: 'video/mp4', filename: `${base}.mp4` });
+        const saved = this.saveAsset(mp4, { mime: 'video/mp4', filename: `${base}.mp4`, mapId });
         saved.name = filename || saved.name;
         saved.converted = true;
         saved.convertedFrom = ext;
@@ -1107,14 +1161,14 @@ export class Vault {
         saved.playable = true;
         return saved;
       } catch (err) {
-        const saved = this.saveAsset(buffer, { mime, filename });
+        const saved = this.saveAsset(buffer, { mime, filename, mapId });
         saved.playable = false;
         saved.needsPlayer = true;
         saved.convertError = err.message || String(err);
         return saved;
       }
     }
-    const saved = this.saveAsset(buffer, { mime, filename });
+    const saved = this.saveAsset(buffer, { mime, filename, mapId });
     saved.playable = false;
     saved.needsPlayer = true;
     saved.transcodeSkipped = true;
@@ -1161,11 +1215,159 @@ export class Vault {
     return out;
   }
 
+  // ===== 存储布局：一张图谱一个文件夹（分类/图名-id/图名-id.mind.json + assets/）=====
+  /** 记录在磁盘上的完整路径（rec.fileName 是相对库根的路径，兼容旧平铺文件） */
+  _mapFile(rec) {
+    return path.join(this.dir, rec.fileName);
+  }
+  _mapDir(rec) {
+    return path.dirname(this._mapFile(rec));
+  }
+  /** 记录是否为「图谱文件夹」形式（旧版平铺在库根的文件返回 false） */
+  _isFolderized(rec) {
+    return path.resolve(this._mapDir(rec)) !== path.resolve(this.dir);
+  }
+  _mapAssetsDir(rec) {
+    return this._isFolderized(rec) ? path.join(this._mapDir(rec), 'assets') : this.assetsDir;
+  }
+  /** 新上传的资源该放到哪：有 mapId 且该图谱是文件夹形式 → 它自己的 assets/；否则根 assets 共享池 */
+  _assetTargetDir(mapId) {
+    const rec = mapId ? this.maps.get(String(mapId)) : null;
+    if (rec && this._isFolderized(rec)) return path.join(this._mapDir(rec), 'assets');
+    return this.assetsDir;
+  }
+  _assetNameValid(name) {
+    return /^[a-f0-9]{8,64}\.[a-z0-9]{2,5}$/i.test(String(name || ''));
+  }
+  _registerAssetPath(name, full) {
+    if (!this._assetIndex) this._assetIndex = new Map();
+    let set = this._assetIndex.get(name);
+    if (!set) { set = new Set(); this._assetIndex.set(name, set); }
+    set.add(full);
+  }
+  _unregisterAssetPath(name, full) {
+    const set = this._assetIndex?.get(name);
+    if (set) { set.delete(full); if (!set.size) this._assetIndex.delete(name); }
+  }
+  /** 同一份内容（同名哈希文件）在本库其它位置是否已存在（用于建硬链接，避免重复占磁盘） */
+  _findOtherAssetPath(name, excludeFull) {
+    const set = this._assetIndex?.get(name);
+    if (set) {
+      for (const p of set) {
+        if (path.resolve(p) === path.resolve(excludeFull)) continue;
+        try { if (fs.existsSync(p)) return p; } catch { /* ignore */ }
+      }
+    }
+    const rootPath = path.join(this.assetsDir, name);
+    if (rootPath !== excludeFull && fs.existsSync(rootPath)) return rootPath;
+    return null;
+  }
+  /**
+   * 把已有资源"挂"到目标路径：优先硬链接（同一份磁盘数据，零额外占用）；
+   * 不支持硬链接的磁盘（FAT / exFAT 等）对小文件退回复制，大文件放弃（解析仍能通过资源索引找到原处）。
+   */
+  _linkAssetInto(existing, target) {
+    try {
+      if (!existing || !fs.existsSync(existing)) return false;
+      if (fs.existsSync(target)) return false;
+      fs.mkdirSync(path.dirname(target), { recursive: true });
+      try {
+        fs.linkSync(existing, target);
+      } catch (err) {
+        if (err && err.code === 'EEXIST') return false;
+        let size = 0;
+        try { size = fs.statSync(existing).size; } catch { /* ignore */ }
+        if (!(size > 0 && size <= 64 * 1024 * 1024)) return false;
+        fs.copyFileSync(existing, target);
+      }
+      this._registerAssetPath(path.basename(target), target);
+      return true;
+    } catch { return false; }
+  }
+  /** 重建资源索引：根 assets 共享池 + 每张图谱文件夹里的 assets/ */
+  _rebuildAssetIndex() {
+    const idx = new Map();
+    const add = (dir) => {
+      let names;
+      try { names = fs.readdirSync(dir); } catch { return; }
+      for (const name of names) {
+        if (!this._assetNameValid(name)) continue;
+        const full = path.join(dir, name);
+        try { if (!fs.statSync(full).isFile()) continue; } catch { continue; }
+        let set = idx.get(name);
+        if (!set) { set = new Set(); idx.set(name, set); }
+        set.add(full);
+      }
+    };
+    add(this.assetsDir);
+    for (const rec of this.maps.values()) {
+      if (this._isFolderized(rec)) add(this._mapAssetsDir(rec));
+    }
+    this._assetIndex = idx;
+  }
+  /** 图谱文件夹被移动 / 重命名时，把资源索引里的绝对路径前缀一起改掉 */
+  _rebaseAssetIndex(oldDirAbs, newDirAbs) {
+    if (!this._assetIndex || !oldDirAbs || !newDirAbs) return;
+    const oldPrefix = path.resolve(oldDirAbs) + path.sep;
+    const newBase = path.resolve(newDirAbs) + path.sep;
+    for (const [name, set] of [...this._assetIndex]) {
+      const next = new Set();
+      let changed = false;
+      for (const p of set) {
+        const res = path.resolve(p);
+        if (res.startsWith(oldPrefix)) { next.add(newBase + res.slice(oldPrefix.length)); changed = true; }
+        else next.add(p);
+      }
+      if (changed) this._assetIndex.set(name, next);
+    }
+  }
+  /** 图谱文件夹被删除 / 移入回收站：去掉资源索引里这个目录下的路径 */
+  _removeDirFromAssetIndex(dirAbs) {
+    if (!this._assetIndex || !dirAbs) return;
+    const prefix = path.resolve(dirAbs) + path.sep;
+    for (const [name, set] of [...this._assetIndex]) {
+      for (const p of [...set]) { if (path.resolve(p).startsWith(prefix)) set.delete(p); }
+      if (!set.size) this._assetIndex.delete(name);
+    }
+  }
+  /**
+   * 写入图谱时保证：这张图谱正文引用到的每个资源，在它自己的 assets/ 里都有一份（硬链接 / 已存在就跳过）。
+   * 跨图谱引用（拆分节点 / 复制粘贴 / 共享图片）也能让每个图谱文件夹保持"自包含"。
+   */
+  _syncMapAssetLinks(rec, text) {
+    if (!rec || !this._isFolderized(rec) || typeof text !== 'string') return 0;
+    const dir = this._mapAssetsDir(rec);
+    const seen = new Set();
+    const re = /\/assets\/([a-f0-9]{8,64}\.[a-z0-9]{2,5})/gi;
+    let m;
+    while ((m = re.exec(text))) seen.add(m[1]);
+    let created = 0;
+    for (const name of seen) {
+      const target = path.join(dir, name);
+      try { if (fs.existsSync(target)) continue; } catch { continue; }
+      const src = this._findOtherAssetPath(name, target);
+      if (!src) continue;
+      if (this._linkAssetInto(src, target)) created++;
+    }
+    return created;
+  }
+
   assetPath(fileName) {
-    if (!/^[a-f0-9]{8,64}\.[a-z0-9]{2,5}$/i.test(String(fileName || ''))) return null;
-    const full = path.join(this.assetsDir, fileName);
-    if (!full.startsWith(this.assetsDir + path.sep) || !fs.existsSync(full)) return null;
-    return { path: full, mime: ASSET_MIME_BY_EXT[fileName.split('.').pop().toLowerCase()] || 'application/octet-stream' };
+    const name = String(fileName || '');
+    if (!this._assetNameValid(name)) return null;
+    const mime = ASSET_MIME_BY_EXT[name.split('.').pop().toLowerCase()] || 'application/octet-stream';
+    const set = this._assetIndex?.get(name);
+    if (set) {
+      for (const full of set) {
+        try {
+          if (fs.existsSync(full)) return { path: full, dir: path.dirname(full), mime };
+        } catch { /* ignore */ }
+      }
+    }
+    // 兜底：索引还没来得及收录 / 刚写进来的根 assets 文件
+    const fallback = path.join(this.assetsDir, name);
+    if (fs.existsSync(fallback)) return { path: fallback, dir: this.assetsDir, mime };
+    return null;
   }
 
   /** 把 xmind 内的图片引用（xap:resources/xxx.png / data:image/...）转成 vault 里的 asset */
@@ -1187,7 +1389,7 @@ export class Vault {
       ext = extFromName(hit);
     }
     const saved = this.saveAsset(buffer, { filename: `xmind.${ext || 'png'}` });
-    return { url: saved.url, width: saved.width || 240, height: saved.height || 160 };
+    return { url: saved.url, width: saved.width || 240, height: saved.height || 160, _isNew: saved._isNew === true };
   }
 
   /** 给记录挂上惰性 data 属性：首次访问 rec.data 时才读文件 + JSON.parse；data 是显式字段，不污染索引 */
@@ -1500,13 +1702,15 @@ export class Vault {
     const cacheFiles = cached && cached.version === INDEX_VERSION && cached.files && typeof cached.files === 'object' ? cached.files : null;
     const nextFiles = {};
     let cacheChanged = !cacheFiles;
-    const names = fs.readdirSync(this.dir).filter((name) => name.endsWith(MAP_EXT)).sort();
+    const items = this._listMapEntries();
+    const names = items.map((item) => item.fileName);
     if (cacheFiles) {
       for (const oldName of Object.keys(cacheFiles)) {
         if (!names.includes(oldName)) { cacheChanged = true; break; }
       }
     }
-    for (const name of names) {
+    for (const item of items) {
+      const name = item.fileName; // 相对库根的路径：旧平铺是 "xx.mind.json"，新布局是 "分类/图名-id/图名-id.mind.json"
       const full = path.join(this.dir, name);
       let stat;
       try { stat = fs.statSync(full); } catch { continue; }
@@ -1527,16 +1731,199 @@ export class Vault {
         nextFiles[name] = { sig, rec: this._storableRecord(rec) };
         cacheChanged = true;
       } catch (err) {
-        console.warn(`[vault] 跳过损坏的文件 ${name}: ${err.message}`);
+        console.warn('[vault] 跳过损坏的文件 ' + name + ': ' + err.message);
         this.corruptFiles.push({ file: name, error: String(err?.message || err) });
         cacheChanged = true;
       }
     }
     this._cachedIndex = { version: INDEX_VERSION, files: nextFiles };
     if (cacheChanged) this._scheduleIndexSave(0);
+    // 资源索引：根 assets 共享池 + 每张图谱文件夹里的 assets/
+    this._rebuildAssetIndex();
     for (const rec of this.maps.values()) this._addOutToIndex(rec.id, rec.links);
     this._linkVersion++;
     this._pairCache = null;
+    // 旧版平铺库：启动时一次性整理为「一图一文件夹」（已整理过直接跳过）
+    if ([...this.maps.values()].some((rec) => !this._isFolderized(rec))) this._migrateFlatMaps();
+  }
+
+  /** 扫描库里的全部知识图谱文件：根目录旧平铺文件 + 分类文件夹里的图谱文件夹（每个文件夹一个 .mind.json） */
+  _listMapEntries() {
+    const out = [];
+    let rootEntries = [];
+    try { rootEntries = fs.readdirSync(this.dir, { withFileTypes: true }); } catch { return out; }
+    for (const ent of rootEntries) {
+      if (ent.isFile() && ent.name.endsWith(MAP_EXT)) out.push({ fileName: ent.name });
+    }
+    const skipRoot = new Set(['assets', TRASH_DIR, HISTORY_DIR]);
+    for (const ent of rootEntries) {
+      if (!ent.isDirectory() || ent.isSymbolicLink()) continue;
+      if (ent.name.startsWith('.') || skipRoot.has(ent.name)) continue;
+      this._walkCategoryDir(path.join(this.dir, ent.name), ent.name, out, 0);
+    }
+    return out;
+  }
+
+  _walkCategoryDir(absDir, relPrefix, out, depth) {
+    if (depth > 10) return;
+    let entries;
+    try { entries = fs.readdirSync(absDir, { withFileTypes: true }); } catch { return; }
+    const mapFiles = entries.filter((e) => e.isFile() && e.name.endsWith(MAP_EXT)).map((e) => e.name);
+    if (mapFiles.length) {
+      // 图谱文件夹：只认它自己这一层的 .mind.json，不再往下钻（里面的 assets/ 只是资源）
+      for (const name of mapFiles) out.push({ fileName: relPrefix + '/' + name });
+      return;
+    }
+    for (const ent of entries) {
+      if (!ent.isDirectory() || ent.isSymbolicLink() || ent.name.startsWith('.')) continue;
+      this._walkCategoryDir(path.join(absDir, ent.name), relPrefix + '/' + ent.name, out, depth + 1);
+    }
+  }
+
+  /** 在库里分配一个新的图谱文件夹相对目录（已存在同名文件夹就加 -2 / -3 后缀） */
+  _allocateMapRelDir(parentRel, baseDirName, fileName) {
+    const base = safeFsSegment(baseDirName);
+    const parentAbs = parentRel ? path.join(this.dir, ...parentRel.split('/')) : this.dir;
+    let name = base;
+    let i = 1;
+    for (;;) {
+      const dirAbs = path.join(parentAbs, name);
+      let usable = false;
+      if (!fs.existsSync(dirAbs)) usable = true;
+      else {
+        try {
+          if (fs.statSync(dirAbs).isDirectory()) {
+            const entries = fs.readdirSync(dirAbs);
+            if (entries.includes(fileName)) usable = true; // 上次迁移中断留下的同一个图谱文件夹：接着用
+            else if (!entries.some((n) => n.endsWith(MAP_EXT))) usable = true; // 空壳目录（只有资源或空）可复用
+          }
+        } catch { /* ignore */ }
+      }
+      if (usable) return parentRel ? parentRel + '/' + name : name;
+      name = base + '-' + (i++);
+    }
+  }
+
+  /** 新建图谱时分配相对路径：分类物理目录/图名-id/图名-id.mind.json */
+  _allocateNewMapFileName(title, id, folder) {
+    const slug = slugify(title);
+    const parentRel = physicalFolderRel(folder || '');
+    const base = safeFsSegment(slug + '-' + String(id).slice(-4));
+    const parentAbs = parentRel ? path.join(this.dir, ...parentRel.split('/')) : this.dir;
+    let name = base;
+    let i = 1;
+    for (;;) {
+      const dirAbs = path.join(parentAbs, name);
+      let existsNonEmpty = false;
+      if (fs.existsSync(dirAbs)) {
+        try { existsNonEmpty = fs.readdirSync(dirAbs).length > 0; } catch { existsNonEmpty = true; }
+      }
+      if (!existsNonEmpty) break;
+      name = base + '-' + (i++);
+    }
+    const dirRel = parentRel ? parentRel + '/' + name : name;
+    return dirRel + '/' + name + MAP_EXT;
+  }
+
+  /**
+   * 一次性迁移：旧版「库根一排 .mind.json + 根 assets 一堆资源」→「按分类嵌套的图谱文件夹」
+   *  - 每张图谱：移进 分类/图名-id/图名-id.mind.json，并在旁边建 assets/
+   *  - 只被这一张图谱引用的资源：移进它的 assets/（不再占根 assets）
+   *  - 被多张图谱共用的资源：留在根 assets 当共享池，并在每个引用它的图谱文件夹 assets/ 里建硬链接（不额外占空间）
+   * 迁移可中断：加载同时兼容新旧两种位置；下次启动会接着迁移剩下的平铺图谱；单个文件失败只跳过不丢数据。
+   */
+  _migrateFlatMaps() {
+    if (this._migrating) return;
+    const flat = [...this.maps.values()].filter((rec) => !this._isFolderized(rec));
+    if (!flat.length) return;
+    this._migrating = true;
+    const started = Date.now();
+    try {
+      // 1) 先读每张图谱正文里的资源引用（迁移前一切文件都在原位）
+      const assetUsers = new Map(); // 资源文件名 -> Set<图谱 id>
+      for (const rec of this.maps.values()) {
+        let text = '';
+        try { text = fs.readFileSync(this._mapFile(rec), 'utf8'); } catch { continue; }
+        const re = /\/assets\/([a-f0-9]{8,64}\.[a-z0-9]{2,5})/gi;
+        const seen = new Set();
+        let m;
+        while ((m = re.exec(text))) seen.add(m[1]);
+        for (const name of seen) {
+          let set = assetUsers.get(name);
+          if (!set) { set = new Set(); assetUsers.set(name, set); }
+          set.add(rec.id);
+        }
+      }
+      // 2) 图谱文件搬进各自文件夹
+      let movedMaps = 0, failedMaps = 0;
+      for (const rec of flat) {
+        const baseName = path.basename(rec.fileName);
+        const base = baseName.replace(/\.mind\.json$/i, '');
+        const parentRel = physicalFolderRel(rec.folder || '');
+        const dirRel = this._allocateMapRelDir(parentRel, base, baseName);
+        const oldAbs = path.join(this.dir, rec.fileName);
+        const dirAbs = path.join(this.dir, ...dirRel.split('/'));
+        const newAbs = path.join(dirAbs, baseName);
+        try {
+          fs.mkdirSync(path.join(dirAbs, 'assets'), { recursive: true });
+          if (oldAbs !== newAbs) fs.renameSync(oldAbs, newAbs);
+          rec.fileName = dirRel + '/' + baseName;
+          movedMaps++;
+        } catch (err) {
+          console.warn('[vault] 迁移图谱文件失败（保留原位置）：' + rec.fileName + ': ' + err.message);
+          failedMaps++;
+          try { if (!fs.existsSync(oldAbs) && fs.existsSync(newAbs)) fs.renameSync(newAbs, oldAbs); } catch { /* ignore */ }
+        }
+      }
+      // 3) 资源归位
+      let movedAssets = 0, linkedAssets = 0, sharedAssets = 0;
+      let names = [];
+      try { names = fs.readdirSync(this.assetsDir); } catch { names = []; }
+      const rootAssetsAbs = this.assetsDir;
+      for (const name of names) {
+        if (!this._assetNameValid(name)) continue;
+        const src = path.join(rootAssetsAbs, name);
+        const users = assetUsers.get(name);
+        if (!users || !users.size) continue; // 没被任何图谱引用的资源：原样留在根 assets
+        const recs = [...users].map((id) => this.maps.get(id)).filter((r) => r && this._isFolderized(r));
+        if (!recs.length) continue;
+        if (users.size === 1 && recs.length === 1) {
+          const destDir = this._mapAssetsDir(recs[0]);
+          const dest = path.join(destDir, name);
+          try {
+            if (fs.existsSync(dest)) { try { fs.unlinkSync(src); } catch { /* ignore */ } }
+            else { fs.mkdirSync(destDir, { recursive: true }); fs.renameSync(src, dest); }
+            movedAssets++;
+          } catch (err) {
+            try { fs.copyFileSync(src, dest); fs.unlinkSync(src); movedAssets++; } catch { /* 搬不动就留原地，资源索引仍能找到 */ }
+          }
+        } else {
+          sharedAssets++;
+          for (const rec of recs) {
+            const dest = path.join(this._mapAssetsDir(rec), name);
+            if (this._linkAssetInto(src, dest)) linkedAssets++;
+          }
+        }
+      }
+      // 4) 重建资源 / 元信息 / 搜索索引（键从文件名变成相对路径）
+      this._rebuildAssetIndex();
+      try {
+        const files = {};
+        for (const rec of this.maps.values()) {
+          let st;
+          try { st = fs.statSync(this._mapFile(rec)); } catch { continue; }
+          files[rec.fileName] = { sig: this._indexSig(st), rec: this._storableRecord(rec) };
+        }
+        this._cachedIndex = { version: INDEX_VERSION, files };
+        this._scheduleIndexSave(0);
+        this.flushIndex();
+        this._searchIdx = { version: SEARCH_INDEX_VERSION, files: {} };
+        this._scheduleSearchIndexSave(0);
+      } catch { /* 索引失败不影响数据 */ }
+      console.log('[vault] 已整理为「一图一文件夹」：' + movedMaps + ' 张图谱、' + movedAssets + ' 个专属资源移入各自文件夹、' + linkedAssets + ' 个共享资源链接（根共享池 ' + sharedAssets + ' 个）' + (failedMaps ? '、' + failedMaps + ' 张迁移失败保留原位' : '') + '，用时 ' + (Date.now() - started) + 'ms');
+    } finally {
+      this._migrating = false;
+    }
   }
 
   addFolderPrefixes(folder) {
@@ -1559,6 +1946,7 @@ export class Vault {
     if (!folder) throw Object.assign(new Error('文件夹名不能为空'), { status: 400 });
     if (this.folders.has(folder)) return { folder, existed: true };
     this.addFolderPrefixes(folder);
+    try { fs.mkdirSync(path.join(this.dir, ...physicalFolderRel(folder).split('/')), { recursive: true }); } catch { /* 物理目录可选 */ }
     this.writeFolders();
     return { folder, existed: false };
   }
@@ -1586,10 +1974,45 @@ export class Vault {
     for (const p of [...next]) this.addFolderPrefixesTo(next, p);
     this.folders = next;
 
+    // 分类文件夹在磁盘上也是真实嵌套目录：一起重命名（旧的并进已存在的目标目录）
+    const oldPhys = physicalFolderRel(from);
+    const newPhys = physicalFolderRel(to);
+    const oldAbs = oldPhys ? path.join(this.dir, ...oldPhys.split('/')) : this.dir;
+    const newAbs = newPhys ? path.join(this.dir, ...newPhys.split('/')) : this.dir;
+    let movedPhys = false;
+    if (oldPhys && newPhys && oldPhys !== newPhys && fs.existsSync(oldAbs)) {
+      try {
+        fs.mkdirSync(path.dirname(newAbs), { recursive: true });
+        if (fs.existsSync(newAbs)) {
+          let empty = false;
+          try { empty = fs.readdirSync(newAbs).length === 0; } catch { /* ignore */ }
+          if (empty) { fs.rmdirSync(newAbs); fs.renameSync(oldAbs, newAbs); movedPhys = true; }
+          else { mergeMoveDir(oldAbs, newAbs); movedPhys = true; }
+        } else {
+          fs.renameSync(oldAbs, newAbs);
+          movedPhys = true;
+        }
+      } catch (err) {
+        console.warn('[vault] 重命名分类文件夹的磁盘目录失败：', err?.message || err);
+      }
+    }
+    if (movedPhys) this._rebaseAssetIndex(oldAbs, newAbs);
+
     let mapCount = 0;
+    const oldPrefix = oldPhys ? oldPhys + '/' : '';
+    const newPrefix = newPhys ? newPhys + '/' : '';
     for (const rec of this.maps.values()) {
       if (!rec.folder || (rec.folder !== from && !rec.folder.startsWith(`${from}/`))) continue;
       rec.folder = to + rec.folder.slice(from.length);
+      const oldKey = rec.fileName;
+      if (movedPhys && oldPrefix && rec.fileName.startsWith(oldPrefix)) {
+        rec.fileName = newPrefix + rec.fileName.slice(oldPrefix.length);
+        if (this._cachedIndex?.files && this._cachedIndex.files[oldKey]) {
+          this._cachedIndex.files[rec.fileName] = this._cachedIndex.files[oldKey];
+          delete this._cachedIndex.files[oldKey];
+        }
+        this._invalidateSearchEntry(oldKey);
+      }
       this.write(rec);
       mapCount++;
     }
@@ -1611,6 +2034,7 @@ export class Vault {
     const childMap = [...this.maps.values()].find((m) => m.folder === folder || m.folder?.startsWith(`${folder}/`));
     if (childMap) throw Object.assign(new Error(`文件夹里还有 ${childMap.folder === folder ? 1 : '多'} 张知识图谱，请先移走再删除`), { status: 409 });
     this.folders.delete(folder);
+    try { fs.rmdirSync(path.join(this.dir, ...physicalFolderRel(folder).split('/'))); } catch { /* 非空 / 不存在忽略 */ }
     this.writeFolders();
     return { folder };
   }
@@ -1619,6 +2043,34 @@ export class Vault {
     const rec = this.maps.get(mapId);
     if (!rec) throw Object.assign(new Error('知识图谱不存在'), { status: 404 });
     const folder = normalizeFolderPath(folderInput);
+    const oldAbsDir = this._mapDir(rec);
+    if (this._isFolderized(rec)) {
+      const parentRel = physicalFolderRel(folder);
+      const targetParentAbs = parentRel ? path.join(this.dir, ...parentRel.split('/')) : this.dir;
+      if (path.resolve(targetParentAbs) !== path.resolve(path.dirname(oldAbsDir))) {
+        fs.mkdirSync(targetParentAbs, { recursive: true });
+        const dirName = path.basename(oldAbsDir);
+        let newName = dirName;
+        let i = 1;
+        while (fs.existsSync(path.join(targetParentAbs, newName))) newName = dirName + '-' + (i++);
+        const newAbsDir = path.join(targetParentAbs, newName);
+        try {
+          fs.renameSync(oldAbsDir, newAbsDir);
+        } catch (err) {
+          throw Object.assign(new Error('移动图谱文件夹失败：' + (err?.message || err)), { status: 500 });
+        }
+        const baseName = path.basename(rec.fileName);
+        const oldKey = rec.fileName;
+        const newRel = path.relative(this.dir, path.join(newAbsDir, baseName)).split(path.sep).join('/');
+        rec.fileName = newRel;
+        if (this._cachedIndex?.files && this._cachedIndex.files[oldKey]) {
+          this._cachedIndex.files[newRel] = this._cachedIndex.files[oldKey];
+          delete this._cachedIndex.files[oldKey];
+        }
+        this._invalidateSearchEntry(oldKey);
+        this._rebaseAssetIndex(oldAbsDir, newAbsDir);
+      }
+    }
     if (folder) this.addFolderPrefixes(folder);
     rec.folder = folder;
     this.write(rec);
@@ -1963,9 +2415,14 @@ export class Vault {
   }
 
   write(rec, { skipHistorySnapshot = false } = {}) {
-    const full = path.join(this.dir, rec.fileName);
+    const full = this._mapFile(rec);
+    const folderized = this._isFolderized(rec);
+    if (folderized) {
+      try { fs.mkdirSync(path.dirname(full), { recursive: true }); } catch { /* 下面写盘失败会照常抛错 */ }
+    }
     rec._nodeCountValid = false; // 内容可能变了：下次取节点数时重算
     const text = this.serialize(rec); // 惰性记录在这里按需读文件
+    if (folderized) this._syncMapAssetLinks(rec, text); // 这张图谱用到的资源都挂进它自己的 assets/（硬链接，不重复占空间）
     if (!skipHistorySnapshot) this._snapshotHistory(rec, full); // 覆盖前先留一份旧版本（有最小间隔 / 上限，失败不影响保存）
     atomicWriteFileSync(full, text, { encoding: 'utf8' });
     this._reindexLinks(rec);
@@ -1978,16 +2435,6 @@ export class Vault {
       this._cachedIndex.files[rec.fileName] = { sig: this._indexSig(stat), rec: this._storableRecord(rec) };
       this._scheduleIndexSave();
     } catch { /* 索引只是加速缓存，失败不影响数据 */ }
-  }
-
-  uniqueFileName(title, id) {
-    const slug = slugify(title);
-    let candidate = `${slug}-${id.slice(-4)}${MAP_EXT}`;
-    let i = 1;
-    while (fs.existsSync(path.join(this.dir, candidate))) {
-      candidate = `${slug}-${id.slice(-4)}-${i++}${MAP_EXT}`;
-    }
-    return candidate;
   }
 
   createRecord(title, rootNode, opts = {}) {
@@ -2003,7 +2450,7 @@ export class Vault {
       id,
       title: cleanTitle,
       folder,
-      fileName: this.uniqueFileName(cleanTitle, id),
+      fileName: this._allocateNewMapFileName(cleanTitle, id, folder),
       createdAt: now,
       updatedAt: now,
       links: {},
@@ -2011,6 +2458,9 @@ export class Vault {
     };
     this._attachData(rec, { nodeData: rootNode ?? { id: randomHex(8), topic: cleanTitle }, direction: 1 });
     this.maps.set(id, rec);
+    if (this._isFolderized(rec)) {
+      try { fs.mkdirSync(this._mapAssetsDir(rec), { recursive: true }); } catch { /* ignore */ }
+    }
     this.write(rec);
     return rec;
   }
@@ -2483,36 +2933,64 @@ export class Vault {
     return path.join(this.dir, TRASH_DIR);
   }
 
-  /** 把要删除的知识图谱文件移进回收站（同盘 rename；失败时退化为复制后删除，保证不误删） */
+  /** 把要删除的知识图谱移进回收站：图谱文件夹整个搬走（资源和地图文件一起）；旧平铺单文件也兼容 */
   _moveToTrash(rec) {
     const trashDir = this._trashDirPath();
-    const entry = `${Date.now()}-${rec.fileName}`;
-    const from = path.join(this.dir, rec.fileName);
-    const to = path.join(trashDir, entry);
     try {
       fs.mkdirSync(trashDir, { recursive: true });
+      if (this._isFolderized(rec)) {
+        const mapDir = this._mapDir(rec);
+        const entry = Date.now() + '-' + path.basename(mapDir);
+        const to = path.join(trashDir, entry);
+        try {
+          fs.renameSync(mapDir, to);
+        } catch {
+          fs.cpSync(mapDir, to, { recursive: true });
+          fs.rmSync(mapDir, { recursive: true, force: true });
+        }
+        this._removeDirFromAssetIndex(mapDir);
+        return entry;
+      }
+      const entry = Date.now() + '-' + path.basename(rec.fileName);
+      const from = this._mapFile(rec);
+      const to = path.join(trashDir, entry);
       try {
         fs.renameSync(from, to);
       } catch {
         fs.copyFileSync(from, to);
         fs.rmSync(from, { force: true });
       }
+      return entry;
     } catch (err) {
       // 回收站不可写 / 移动失败：库内原文件保持不动，按服务端错误上报（500），避免被当成请求参数错误（400）
-      throw Object.assign(new Error(`移入回收站失败，文件未被删除：${err.message}`), { status: 500 });
+      throw Object.assign(new Error('移入回收站失败，文件未被删除：' + err.message), { status: 500 });
     }
-    return entry;
   }
 
   /** 回收站只保留最近 TRASH_MAX 条，超出后清理最旧的 */
   _pruneTrash() {
     let entries;
     try { entries = fs.readdirSync(this._trashDirPath()); } catch { return; }
-    const files = entries.filter((n) => n.endsWith(MAP_EXT)).sort();
-    if (files.length <= TRASH_MAX) return;
-    for (const name of files.slice(0, files.length - TRASH_MAX)) {
-      try { fs.rmSync(path.join(this._trashDirPath(), name), { force: true }); } catch { /* 清理失败不影响删除 */ }
+    const list = entries.filter((n) => !n.startsWith('.')).sort();
+    if (list.length <= TRASH_MAX) return;
+    for (const name of list.slice(0, list.length - TRASH_MAX)) {
+      try { fs.rmSync(path.join(this._trashDirPath(), name), { recursive: true, force: true }); } catch { /* 清理失败不影响删除 */ }
     }
+  }
+
+  /** 回收站条目 → 里面的 .mind.json 文件与体积（文件夹条目找里面第一张图谱） */
+  _trashEntryMapFile(full) {
+    const stat = fs.statSync(full);
+    if (stat.isDirectory()) {
+      const names = fs.readdirSync(full).filter((n) => n.endsWith(MAP_EXT)).sort();
+      if (!names.length) return null;
+      const mapFile = path.join(full, names[0]);
+      let size = 0;
+      try { size = fs.statSync(mapFile).size; } catch { /* ignore */ }
+      return { mapFile, size, kind: 'folder' };
+    }
+    if (stat.isFile() && full.endsWith(MAP_EXT)) return { mapFile: full, size: stat.size, kind: 'file' };
+    return null;
   }
 
   /** 回收站列表（新 → 旧）；损坏的条目跳过 */
@@ -2522,56 +3000,85 @@ export class Vault {
     try { names = fs.readdirSync(trashDir); } catch { return []; }
     const out = [];
     for (const entry of names) {
-      if (!entry.endsWith(MAP_EXT)) continue;
+      if (entry.startsWith('.')) continue;
       const full = path.join(trashDir, entry);
-      let stat;
-      try {
-        stat = fs.statSync(full);
-        if (!stat.isFile()) continue;
-      } catch { continue; }
+      let info;
+      try { info = this._trashEntryMapFile(full); } catch { continue; }
+      if (!info) continue;
       let parsed;
-      try { parsed = JSON.parse(fs.readFileSync(full, 'utf8')); } catch { continue; }
+      try { parsed = JSON.parse(fs.readFileSync(info.mapFile, 'utf8')); } catch { continue; }
       if (!parsed?.id || !parsed?.data?.nodeData) continue;
       const m = /^(\d+)-(.+)$/.exec(entry);
       const ts = m ? Number(m[1]) : 0;
+      const folder = normalizeFolderPath(parsed.folder || '');
+      const innerName = path.basename(info.mapFile);
+      let shownName = m ? m[2] : entry;
+      if (info.kind === 'folder') {
+        const parentRel = physicalFolderRel(folder);
+        shownName = (parentRel ? parentRel + '/' : '') + shownName + '/' + innerName;
+      }
+      let stat;
+      try { stat = fs.statSync(full); } catch { stat = null; }
       out.push({
         entry,
+        kind: info.kind,
         id: parsed.id,
         title: String(parsed.title || '未命名'),
-        folder: normalizeFolderPath(parsed.folder || ''),
+        folder,
         nodeCount: countNodes(parsed.data.nodeData),
-        size: stat.size,
-        deletedAt: new Date(Number.isFinite(ts) && ts > 0 ? ts : stat.mtimeMs).toISOString(),
-        fileName: m ? m[2] : entry,
+        size: info.size,
+        deletedAt: new Date(Number.isFinite(ts) && ts > 0 ? ts : (stat?.mtimeMs || Date.now())).toISOString(),
+        fileName: shownName,
       });
     }
     return out.sort((a, b) => String(b.deletedAt).localeCompare(String(a.deletedAt)));
   }
 
-  /** 从回收站恢复一张知识图谱：移回库目录并重新加载；ID 冲突 / 条目损坏时给出明确错误 */
+  /** 从回收站恢复一张知识图谱：移回库目录（按原分类路径）并重新加载；ID 冲突 / 条目损坏时给出明确错误 */
   restoreTrash(entryInput) {
     const entry = String(entryInput || '');
-    // 只接受纯文件名（禁止路径穿越 / 隐藏文件）
-    if (!entry || entry !== path.basename(entry) || /[\\/]/.test(entry) || !entry.endsWith(MAP_EXT) || entry.startsWith('.')) {
+    // 只接受纯条目名（禁止路径穿越 / 隐藏文件）
+    if (!entry || entry !== path.basename(entry) || /[\\/]/.test(entry) || entry.startsWith('.')) {
       throw Object.assign(new Error('无效的回收站条目'), { status: 400 });
     }
     const from = path.join(this._trashDirPath(), entry);
-    let stat;
-    try { stat = fs.statSync(from); } catch { throw Object.assign(new Error('回收站条目不存在'), { status: 404 }); }
-    if (!stat.isFile()) throw Object.assign(new Error('回收站条目不存在'), { status: 404 });
+    let info;
+    try { info = this._trashEntryMapFile(from); } catch { info = null; }
+    if (!info) throw Object.assign(new Error('回收站条目不存在'), { status: 404 });
     let parsed;
-    try { parsed = JSON.parse(fs.readFileSync(from, 'utf8')); } catch { throw Object.assign(new Error('回收站文件已损坏，无法恢复'), { status: 400 }); }
+    try { parsed = JSON.parse(fs.readFileSync(info.mapFile, 'utf8')); } catch { throw Object.assign(new Error('回收站文件已损坏，无法恢复'), { status: 400 }); }
     if (!parsed?.id || !parsed?.data?.nodeData) throw Object.assign(new Error('回收站文件内容不完整，无法恢复'), { status: 400 });
     if (this.maps.has(parsed.id)) throw Object.assign(new Error('库里已有同一张知识图谱（ID 相同），未重复恢复'), { status: 409 });
     const m = /^\d+-(.+)$/.exec(entry);
-    const origName = m ? m[1] : entry;
+    const origBase = m ? m[1] : entry;
     const title = String(parsed.title || '未命名');
-    const keepName = origName === path.basename(origName) && !origName.startsWith('.') && origName.endsWith(MAP_EXT) && !fs.existsSync(path.join(this.dir, origName));
-    const fileName = keepName ? origName : this.uniqueFileName(title, parsed.id);
-    fs.renameSync(from, path.join(this.dir, fileName));
+    const folder = normalizeFolderPath(parsed.folder || '');
+    let targetRel = '';
+    if (info.kind === 'folder') {
+      const dirName = safeFsSegment(origBase.replace(/\.mind\.json$/i, '') || '图谱');
+      const parentRel = physicalFolderRel(folder);
+      const parentAbs = parentRel ? path.join(this.dir, ...parentRel.split('/')) : this.dir;
+      let name = dirName;
+      let i = 1;
+      while (fs.existsSync(path.join(parentAbs, name))) name = dirName + '-' + (i++);
+      const dirRel = parentRel ? parentRel + '/' + name : name;
+      const targetAbs = path.join(this.dir, ...dirRel.split('/'));
+      try {
+        fs.mkdirSync(path.dirname(targetAbs), { recursive: true });
+        try { fs.renameSync(from, targetAbs); } catch { fs.cpSync(from, targetAbs, { recursive: true }); fs.rmSync(from, { recursive: true, force: true }); }
+      } catch (err) {
+        throw Object.assign(new Error('恢复失败：' + (err?.message || err)), { status: 500 });
+      }
+      targetRel = dirRel + '/' + path.basename(info.mapFile);
+    } else {
+      targetRel = this._allocateNewMapFileName(title, parsed.id, folder);
+      const targetAbs = path.join(this.dir, targetRel);
+      fs.mkdirSync(path.dirname(targetAbs), { recursive: true });
+      try { fs.renameSync(from, targetAbs); } catch { fs.copyFileSync(from, targetAbs); fs.rmSync(from, { force: true }); }
+    }
     this.loadAll();
     const rec = this.maps.get(parsed.id);
-    if (!rec) throw Object.assign(new Error('恢复后重新加载失败，文件已放回库目录：' + fileName), { status: 500 });
+    if (!rec) throw Object.assign(new Error('恢复后重新加载失败，文件已放回库目录：' + targetRel), { status: 500 });
     return { restored: true, map: this.summary(rec) };
   }
 
@@ -3980,6 +4487,7 @@ export class Vault {
     }
     // 图片引用了却不在 .xmind 包里 / 读取保存失败：不再只打 console.warn 静默丢图，计入导入明细交给调用方提示用户
     const images = { total: 0, imported: 0, missing: [], failed: [] };
+    const newAssetUrls = []; // 这次导入新写到根 assets 的资源（随后搬进对应图谱文件夹）
     const resolveImage = zipEntries
       ? (src) => {
           if (typeof src !== 'string' || !src) return null;
@@ -3988,6 +4496,7 @@ export class Vault {
             const resolved = this.resolveXmindImage(src, zipEntries);
             if (resolved) {
               images.imported++;
+              if (resolved._isNew && resolved.url) newAssetUrls.push(resolved.url);
               return resolved;
             }
             images.missing.push(xmindImageLabel(src));
@@ -4008,10 +4517,33 @@ export class Vault {
       // 画布名是 XMind 默认的「画布 1」时不要拿来当标题：按导入的文件名命名
       const title = pickXmindImportTitle(sheet.sheetTitle ?? sheet.title, sheet.rootNode?.topic, fileBase, index, total);
       const rec = this.createRecord(title, sheet.rootNode, { folder });
+      if (newAssetUrls.length) this._adoptImportedAssets(rec, newAssetUrls);
       created.push(this.summary(rec));
     });
     if (report) report.images = images;
     return created;
+  }
+
+  /** 把本次导入新写入根 assets 的资源搬进该图谱自己的 assets/（只搬正文里确实引用到的） */
+  _adoptImportedAssets(rec, urls) {
+    if (!rec || !this._isFolderized(rec) || !Array.isArray(urls) || !urls.length) return;
+    let text = '';
+    try { text = JSON.stringify(rec.data || {}); } catch { return; }
+    const dir = this._mapAssetsDir(rec);
+    for (const url of urls) {
+      if (!url || !text.includes(url)) continue;
+      const name = url.replace(/^\/assets\//, '');
+      if (!this._assetNameValid(name)) continue;
+      const src = path.join(this.assetsDir, name);
+      const dest = path.join(dir, name);
+      if (!fs.existsSync(src) || fs.existsSync(dest)) continue;
+      try {
+        fs.mkdirSync(dir, { recursive: true });
+        fs.renameSync(src, dest);
+        this._unregisterAssetPath(name, src);
+        this._registerAssetPath(name, dest);
+      } catch { /* 留在根共享池也能正常解析 */ }
+    }
   }
 
   importXmindPath(filePath, opts = {}) {
@@ -4042,11 +4574,13 @@ export class Vault {
     };
     const files = { [BACKUP_MANIFEST]: [strToU8(JSON.stringify(manifest)), { level: 6 }] };
     const addAsset = (name) => {
-      if (!/^[a-f0-9]{8,64}\.[a-z0-9]{2,5}$/i.test(name)) return;
-      const full = path.join(this.assetsDir, name);
-      if (!fs.existsSync(full) || files[`assets/${name}`]) return;
-      // 图片 / 视频等已压缩文件直接存储，避免白耗 CPU
-      files[`assets/${name}`] = [new Uint8Array(fs.readFileSync(full)), { level: 0 }];
+      if (!this._assetNameValid(name) || files[`assets/${name}`]) return;
+      const resolved = this.assetPath(name);
+      if (!resolved) return;
+      try {
+        // 图片 / 视频等已压缩文件直接存储，避免白耗 CPU
+        files[`assets/${name}`] = [new Uint8Array(fs.readFileSync(resolved.path)), { level: 0 }];
+      } catch { /* 单个资源读取失败不阻断导出 */ }
     };
     if (mapId) {
       for (const m of maps) {
@@ -4063,8 +4597,11 @@ export class Vault {
           }
         });
       }
-    } else if (fs.existsSync(this.assetsDir)) {
-      for (const name of fs.readdirSync(this.assetsDir)) addAsset(name);
+    } else {
+      // 全部导出：根共享池 + 所有图谱文件夹里的资源（资源索引里全都有）
+      const names = new Set(this._assetIndex ? this._assetIndex.keys() : []);
+      try { for (const name of fs.readdirSync(this.assetsDir)) names.add(name); } catch { /* ignore */ }
+      for (const name of names) addAsset(name);
     }
     return Buffer.from(zipSync(files));
   }
@@ -4112,7 +4649,7 @@ export class Vault {
         id: raw.id,
         title,
         folder: normalizeFolderPath(raw.folder || ''),
-        fileName: existing ? existing.fileName : this.uniqueFileName(title, raw.id),
+        fileName: existing ? existing.fileName : this._allocateNewMapFileName(title, raw.id, normalizeFolderPath(raw.folder || '')),
         createdAt: raw.createdAt || now,
         updatedAt: raw.updatedAt || now,
         links: raw.links && typeof raw.links === 'object' ? raw.links : {},

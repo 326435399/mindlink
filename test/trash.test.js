@@ -55,7 +55,11 @@ test('回收站：删除移入 .trash、列表可见、可恢复回库（保留�
   // 库里已有同 ID 时拒绝重复恢复（不覆盖现有数据）
   assert.ok(vault.delete(a.id));
   const entry = vault.listTrash()[0].entry;
-  fs.copyFileSync(path.join(dir, TRASH_DIR, entry), path.join(dir, fileName));
+  // 回收站条目现在是整个图谱文件夹：把它里面的 .mind.json 复制回库里原位置，模拟同 ID 冲突
+  const trashFull = path.join(dir, TRASH_DIR, entry);
+  const inner = fs.statSync(trashFull).isDirectory() ? path.join(trashFull, path.basename(fileName)) : trashFull;
+  fs.mkdirSync(path.dirname(path.join(dir, fileName)), { recursive: true });
+  fs.copyFileSync(inner, path.join(dir, fileName));
   vault.loadAll();
   assert.throws(() => vault.restoreTrash(entry), (err) => err.status === 409);
   assert.equal(vault.get(a.id).title, '回收站测试');
@@ -77,7 +81,7 @@ test('回收站：损坏条目与缺字段条目跳过且报明确错误；超�
   }
   const tmp = vault.create('触发清理');
   assert.ok(vault.delete(tmp.id));
-  const remain = fs.readdirSync(trashDir).filter((n) => n.endsWith('.mind.json'));
+  const remain = fs.readdirSync(trashDir).filter((n) => !n.startsWith('.'));
   assert.equal(remain.length, 200);
   assert.equal(fs.existsSync(path.join(trashDir, '1100000000000-批量0.mind.json')), false, '最旧的条目应被清理');
   assert.equal(fs.existsSync(path.join(trashDir, '1100000000204-批量204.mind.json')), true, '最新的条目应保留');

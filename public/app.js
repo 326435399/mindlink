@@ -609,6 +609,12 @@ function buildMapItem(meta, depth = 0) {
     saveMapAsFile(meta.id);
   });
   item.appendChild(exp);
+  item.appendChild(make('button', 'mi-reveal', '📂')).title = '在文件管理器中打开这张图谱的文件夹（含 .mind.json 和它的 assets 资源）';
+  item.lastElementChild.type = 'button';
+  item.lastElementChild.addEventListener('click', (e) => {
+    e.stopPropagation();
+    openVaultFolder(meta.id);
+  });
   const del = make('button', 'mi-del', '×');
   del.title = '删除知识图谱';
   del.type = 'button';
@@ -5147,7 +5153,9 @@ async function uploadAssetFile(file) {
   }
   let res;
   try {
-    res = await fetch('/api/assets', {
+    // 带 mapId：资源直接存进当前图谱自己的 assets/（一张图谱一个文件夹，不再全堆在库根 assets）
+    const uploadMapId = state.currentMapId || '';
+    res = await fetch('/api/assets' + (uploadMapId ? '?mapId=' + encodeURIComponent(uploadMapId) : ''), {
       method: 'POST',
       headers: {
         'Content-Type': file.type || 'application/octet-stream',
@@ -6044,6 +6052,12 @@ function setupMapItemMenuUI() {
     if (meta.id === state.currentMapId) return;
     openMap(meta.id, { pushHistory: true });
   });
+  document.getElementById('miReveal')?.addEventListener('click', () => {
+    const meta = state.mapItemMenuCtx;
+    closeMapItemMenu();
+    if (!meta) return;
+    openVaultFolder(meta.id);
+  });
   els.miExportOffline?.addEventListener('click', () => {
     const meta = state.mapItemMenuCtx;
     closeMapItemMenu();
@@ -6142,20 +6156,273 @@ async function openVaultFolder(mapId = null) {
     });
     const data = await res.json().catch(() => ({}));
     if (!res.ok) throw new Error(data.error || 'HTTP ' + res.status);
-    toast(mapId ? '已在文件管理器中定位这张知识图谱的文件' : '已在文件管理器中打开库文件夹');
+    toast(mapId ? '已在文件管理器中打开该图谱的文件夹（并选中 .mind.json）' : '已在文件管理器中打开知识库文件夹');
   } catch (err) {
     toast('打开文件夹失败：' + (err?.message || err));
   }
 }
 
+// ============================================================
+// 知识库位置（硬盘上的真实文件夹）：查看 / 打开 / 切换 / 整体迁移
+// ============================================================
+let vaultInfoState = { dir: '', count: 0 };
+let vaultBrowseState = { path: '', parent: null, looksLikeVault: false, exists: true };
+let vaultSwitchBusy = false;
+
+function vaultModalEls() {
+  const byId = (id) => document.getElementById(id);
+  return {
+    modal: byId('vaultModal'), curPath: byId('vaultCurPath'), openBtn: byId('vaultOpenBtn'), copyBtn: byId('vaultCopyBtn'),
+    changeBtn: byId('vaultChangeBtn'), closeBtn: byId('vaultModalClose'), pickPane: byId('vaultPickPane'),
+    input: byId('vaultPathInput'), nativeBtn: byId('vaultPickNative'), browse: byId('vaultBrowse'), browseUp: byId('vaultBrowseUp'),
+    browsePath: byId('vaultBrowsePath'), browseRoots: byId('vaultBrowseRoots'), browseList: byId('vaultBrowseList'),
+    browseFlag: byId('vaultBrowseVaultFlag'), browseChoose: byId('vaultBrowseChoose'), hint: byId('vaultPickHint'),
+    switchBtn: byId('vaultSwitchBtn'), moveBtn: byId('vaultMoveBtn'), cancelBtn: byId('vaultPickCancel'),
+  };
+}
+
+function vaultPathKey(p) {
+  return String(p || '').trim().split(String.fromCharCode(92)).join('/').replace(/[/]+$/, '').toLowerCase();
+}
+
 async function loadVaultInfo() {
   try {
     const info = await api('/api/vault-info');
+    vaultInfoState = info || {};
+    const dir = info.dir || '';
+    const tip = '知识库文件夹（硬盘上的真实位置）：\n' + dir + '\n\n每张图谱一个文件夹：分类/图名-编号/图名-编号.mind.json，它用的图片 / 视频 / 文档在旁边自己的 assets/ 里\n（点击查看 / 更改位置）';
     if (els.vaultPath) {
-      els.vaultPath.textContent = info.dir || '';
-      els.vaultPath.title = `每个 Weave 都是这个文件夹里的一个单独文件（.mind.json）；图片 / 视频 / 文档在旁边的 assets 子文件夹：\n${info.dir}`;
+      els.vaultPath.textContent = dir;
+      els.vaultPath.title = tip;
     }
+    const modalCur = document.getElementById('vaultCurPath');
+    if (modalCur) modalCur.textContent = dir || '（未知）';
   } catch { /* ignore */ }
+}
+
+function updateVaultPickHint() {
+  const m = vaultModalEls();
+  if (!m.hint) return;
+  const cur = String(vaultInfoState.dir || '');
+  const target = String(m.input?.value || '').trim();
+  if (!target) { m.hint.textContent = '在硬盘上选一个文件夹，或直接输入完整路径（不存在的路径会自动新建）。'; return; }
+  if (cur && vaultPathKey(target) === vaultPathKey(cur)) {
+    m.hint.textContent = '这就是当前知识库文件夹。';
+    return;
+  }
+  const browsed = vaultBrowseState.path && vaultPathKey(vaultBrowseState.path) === vaultPathKey(target);
+  if (browsed && vaultBrowseState.looksLikeVault) {
+    m.hint.textContent = '这个文件夹里已有 Weave 知识库：点「打开 / 切换到这个文件夹」会直接打开它（当前库的文件不会被删除）。';
+  } else if (browsed && vaultBrowseState.exists === false) {
+    m.hint.textContent = '这个文件夹还不存在：点「打开 / 切换」会自动创建它作为空知识库；也可以点「迁移当前知识库到这里」把当前整个知识库搬过来。';
+  } else if (browsed) {
+    m.hint.textContent = '这个文件夹里没有 Weave 数据：点「打开 / 切换」会把它作为新的空知识库；点「迁移当前知识库到这里」会把当前所有图谱和资源搬过来（仅支持空文件夹或新路径）。';
+  } else {
+    m.hint.textContent = '点「打开 / 切换」使用这个路径；点「迁移」把当前知识库整体搬过去（目标必须是空文件夹或新路径）。';
+  }
+}
+
+function renderVaultBrowse(data) {
+  const m = vaultModalEls();
+  vaultBrowseState = { path: data.path, parent: data.parent, looksLikeVault: !!data.looksLikeVault, exists: true };
+  if (m.browsePath) m.browsePath.textContent = data.path || '';
+  if (m.browseRoots) {
+    m.browseRoots.innerHTML = '';
+    for (const r of data.roots || []) {
+      const b = make('button', 'vault-root-btn' + (String(data.path).toLowerCase().startsWith(String(r.path).toLowerCase()) ? ' on' : ''), r.name);
+      b.type = 'button';
+      b.title = '查看磁盘 ' + r.name;
+      b.addEventListener('click', () => { m.input.value = r.path; browseVaultFolder(r.path); });
+      m.browseRoots.appendChild(b);
+    }
+  }
+  if (m.browseList) {
+    m.browseList.innerHTML = '';
+    const dirs = data.dirs || [];
+    if (!dirs.length) m.browseList.appendChild(make('div', 'vault-browse-empty', '（这个文件夹里没有子文件夹）'));
+    for (const d of dirs) {
+      const row = make('button', 'vault-dir-row', '📁 ' + d.name);
+      row.type = 'button';
+      row.title = d.path + '（单击进入）';
+      row.addEventListener('click', () => { m.input.value = d.path; browseVaultFolder(d.path); });
+      m.browseList.appendChild(row);
+    }
+    if (data.truncated) m.browseList.appendChild(make('div', 'vault-browse-empty', '子文件夹太多，仅显示前 600 个；可直接在上面的路径框输入完整路径。'));
+  }
+  if (m.browseFlag) {
+    m.browseFlag.textContent = data.looksLikeVault ? '✅ 这是一个 Weave 知识库' : (data.isCurrent ? '当前知识库位置' : '');
+  }
+  if (m.browseUp) m.browseUp.disabled = !data.parent;
+  updateVaultPickHint();
+  return data;
+}
+
+async function browseVaultFolder(target) {
+  const m = vaultModalEls();
+  if (!m.browse) return null;
+  m.browse.classList.remove('hidden');
+  if (m.browseList) m.browseList.innerHTML = '<div class="vault-browse-empty">读取中…</div>';
+  let data = null;
+  let ok = false;
+  try {
+    const res = await fetch('/api/vault/browse?path=' + encodeURIComponent(target || ''));
+    data = await res.json().catch(() => ({}));
+    ok = res.ok;
+    if (!res.ok) throw new Error(data.error || ('HTTP ' + res.status));
+  } catch {
+    // 路径不存在（例如打算新建的文件夹）或读不了：仍允许作为目标路径，提示会自动创建
+    vaultBrowseState = { path: String(target || ''), parent: null, looksLikeVault: false, exists: false };
+    if (m.browsePath) m.browsePath.textContent = String(target || '');
+    if (m.browseRoots) m.browseRoots.innerHTML = '';
+    if (m.browseList) m.browseList.innerHTML = '';
+    if (m.browseFlag) m.browseFlag.textContent = '文件夹还不存在（将自动创建）';
+    if (m.browseUp) m.browseUp.disabled = true;
+    updateVaultPickHint();
+    return null;
+  }
+  if (data && data.path) m.input.value = data.path;
+  return ok ? renderVaultBrowse(data) : null;
+}
+
+function showVaultPickPane(show = true) {
+  const m = vaultModalEls();
+  if (!m.pickPane) return;
+  m.pickPane.classList.toggle('hidden', !show);
+  if (show) { updateVaultPickHint(); setTimeout(() => m.input?.focus(), 0); }
+}
+
+async function openVaultLocationModal() {
+  const m = vaultModalEls();
+  if (!m.modal) return;
+  m.modal.classList.remove('hidden');
+  if (m.curPath) m.curPath.textContent = vaultInfoState.dir || '读取中…';
+  showVaultPickPane(false);
+  if (m.browse) m.browse.classList.add('hidden');
+  await loadVaultInfo();
+  if (m.curPath) m.curPath.textContent = vaultInfoState.dir || '（未知）';
+}
+
+async function openVaultChangeFlow() {
+  const m = vaultModalEls();
+  if (!m.modal) return;
+  const cur = String(vaultInfoState.dir || '');
+  // 桌面版：用系统文件夹选择框在硬盘上直接挑文件夹
+  const desktop = window.neuronDesktop;
+  if (desktop?.isDesktop && typeof desktop.pickDirectory === 'function') {
+    let picked = null;
+    try {
+      picked = await desktop.pickDirectory({ title: '选择知识库文件夹', defaultPath: cur || undefined, buttonLabel: '选择这个文件夹' });
+    } catch { picked = null; }
+    if (!picked) return;
+    showVaultPickPane(true);
+    m.input.value = picked;
+    await browseVaultFolder(picked);
+    return;
+  }
+  // 浏览器：展开服务端目录浏览器（从当前知识库位置开始，可切磁盘 / 上一级 / 进入子文件夹）
+  showVaultPickPane(true);
+  m.input.value = cur;
+  await browseVaultFolder(cur);
+}
+
+async function submitVaultLocation(move) {
+  const m = vaultModalEls();
+  if (vaultSwitchBusy) return;
+  const dir = String(m.input?.value || '').trim();
+  if (!dir) { toast('请先选择或填写知识库文件夹'); m.input?.focus(); return; }
+  const cur = String(vaultInfoState.dir || '');
+  if (!move && cur && vaultPathKey(dir) === vaultPathKey(cur)) { toast('这就是当前知识库文件夹', 1800); return; }
+  if (move) {
+    const ok = window.confirm('把当前整个知识库（所有图谱和资源文件）移动到：\n' + dir + '\n\n目标必须是空文件夹或还不存在的新路径；移动完成后 Weave 会自动重新加载新位置。');
+    if (!ok) return;
+  }
+  vaultSwitchBusy = true;
+  if (m.switchBtn) m.switchBtn.disabled = true;
+  if (m.moveBtn) m.moveBtn.disabled = true;
+  try {
+    const res = await fetch('/api/vault/switch', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ dir, move: !!move }),
+    });
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok) throw new Error(data.error || ('HTTP ' + res.status));
+    if (m.curPath) m.curPath.textContent = data.dir || dir;
+    if (els.vaultPath) els.vaultPath.textContent = data.dir || dir;
+    toast(data.moved ? '知识库已整体迁移到：' + data.dir : '已切换知识库：' + data.dir, 2400);
+    setTimeout(() => { location.href = '/'; }, 650);
+  } catch (err) {
+    toast('操作失败：' + (err?.message || err), 6500);
+  } finally {
+    vaultSwitchBusy = false;
+    if (m.switchBtn) m.switchBtn.disabled = false;
+    if (m.moveBtn) m.moveBtn.disabled = false;
+  }
+}
+
+function setupVaultLocationUI() {
+  const m = vaultModalEls();
+  if (!m.modal) return;
+  const closeModal = () => m.modal.classList.add('hidden');
+  document.getElementById('btnVaultLocation')?.addEventListener('click', (e) => { e.stopPropagation(); openVaultLocationModal(); });
+  document.getElementById('vaultPath')?.addEventListener('click', () => openVaultLocationModal());
+  document.getElementById('vaultPath')?.addEventListener('keydown', (e) => {
+    if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); openVaultLocationModal(); }
+  });
+  m.closeBtn?.addEventListener('click', closeModal);
+  m.modal.addEventListener('mousedown', (e) => { if (e.target === m.modal) closeModal(); });
+  m.openBtn?.addEventListener('click', () => openVaultFolder());
+  m.copyBtn?.addEventListener('click', async () => {
+    const dir = String(vaultInfoState.dir || '');
+    if (!dir) return;
+    try {
+      await navigator.clipboard.writeText(dir);
+      toast('已复制知识库文件夹路径', 1600);
+    } catch {
+      toast('复制失败，请手动选中路径复制', 2200);
+    }
+  });
+  m.changeBtn?.addEventListener('click', () => { openVaultChangeFlow(); });
+  m.cancelBtn?.addEventListener('click', () => { showVaultPickPane(false); });
+  m.nativeBtn?.addEventListener('click', () => {
+    if (window.neuronDesktop?.isDesktop && typeof window.neuronDesktop.pickDirectory === 'function') { openVaultChangeFlow(); return; }
+    const val = String(m.input?.value || '').trim() || String(vaultInfoState.dir || '');
+    if (m.browse) m.browse.classList.remove('hidden');
+    browseVaultFolder(val);
+  });
+  m.browseUp?.addEventListener('click', () => {
+    if (!vaultBrowseState.path) return;
+    const parentPath = vaultBrowseState.parent;
+    if (parentPath && parentPath !== vaultBrowseState.path) browseVaultFolder(parentPath);
+  });
+  m.browseChoose?.addEventListener('click', () => {
+    if (!vaultBrowseState.path) return;
+    m.input.value = vaultBrowseState.path;
+    updateVaultPickHint();
+    toast('已填入当前浏览的文件夹，点下面按钮确认', 1800);
+  });
+  m.input?.addEventListener('input', () => { updateVaultPickHint(); });
+  m.input?.addEventListener('keydown', async (e) => {
+    if (e.key !== 'Enter') return;
+    e.preventDefault();
+    const val = String(m.input.value || '').trim();
+    if (!val) return;
+    if (m.browse && !m.browse.classList.contains('hidden')) {
+      if (vaultPathKey(val) !== vaultPathKey(vaultBrowseState.path)) await browseVaultFolder(val);
+    } else updateVaultPickHint();
+  });
+  m.input?.addEventListener('change', async () => {
+    const val = String(m.input.value || '').trim();
+    if (!val) { updateVaultPickHint(); return; }
+    if (vaultPathKey(val) === vaultPathKey(vaultBrowseState.path)) return;
+    if (m.browse && !m.browse.classList.contains('hidden')) await browseVaultFolder(val);
+    else updateVaultPickHint();
+  });
+  m.switchBtn?.addEventListener('click', () => submitVaultLocation(false));
+  m.moveBtn?.addEventListener('click', () => submitVaultLocation(true));
+  document.addEventListener('keydown', (e) => {
+    if (e.key === 'Escape' && !m.modal.classList.contains('hidden')) { e.stopPropagation(); closeModal(); }
+  }, true);
 }
 
 // 启动时检查库健康：有无法解析而被跳过的 .mind.json 时提示一次（只提示，不改动 / 不移动原文件）
@@ -6448,6 +6715,7 @@ function fileMenuItems() {
     { id: 'new', icon: '🆕', label: '新建知识图谱', desc: '新建一张空白 Weave（应用内对话框，默认取库）', run: () => createNewMap() },
     { id: 'template', icon: '🧩', label: '从模板新建…', desc: '用现成模板快速开始（读书笔记 / 周报 / 复盘 / 会议纪要 / 旅行规划 等）', run: () => openTemplateDialog() },
     { id: 'open', icon: '📂', label: '打开 .lcyx / 备份…', desc: '打开单文件 .lcyx（兼容旧 .neuron / .mlpack 备份）', key: 'Ctrl+O', run: () => openWeaveFile() },
+    { id: 'vaultloc', icon: '🗂', label: '知识库位置…', desc: '查看 / 打开 / 更改硬盘上的知识库文件夹（每张图谱一个文件夹，资源跟着图谱走）', run: () => openVaultLocationModal() },
     { id: 'import', icon: '📥', label: '导入 XMind…', desc: '导入 .xmind 文件（每张画布变成一张知识图谱）', run: () => pickXmindFile() },
     { sep: true },
     { id: 'save', icon: '💾', label: '保存', desc: '把当前 Weave 保存到本地 vault（平时也会自动保存）', key: 'Ctrl+S', run: () => manualSave() },
@@ -10126,6 +10394,11 @@ function setupSync() {
         state.pendingExternalMapId = state.currentMapId;
         applyPendingExternal();
       }
+    } else if (msg.type === 'vault-changed') {
+      // 知识库文件夹被切换 / 迁移：整个窗口换到新的知识库
+      if (window.__weaveVaultReloading) return;
+      window.__weaveVaultReloading = true;
+      setTimeout(() => { location.href = '/'; }, 500);
     }
   };
   es.onerror = () => { /* 浏览器会自动重连 */ };
@@ -10154,6 +10427,7 @@ async function boot() {
   setupHistoryShortcuts();
   setupRefWindowEvents();
   setupFileMenuUI();
+  setupVaultLocationUI();
   setupHelpMenuUI();
   setupMapItemMenuUI();
   setupSidebarUI();

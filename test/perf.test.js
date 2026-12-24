@@ -40,7 +40,7 @@ test('性能：元信息索引 + 惰性加载（重启读索引不解析正文�
   assert.ok(fs.existsSync(indexPath), '应生成 .neuron-index.json');
   const rawText = fs.readFileSync(indexPath, 'utf8');
   const idx = JSON.parse(rawText);
-  assert.equal(idx.version, 1);
+  assert.equal(idx.version, 2);
   const fileNameA = v1.get(a.id).fileName;
   assert.equal(idx.files[fileNameA].rec.nodeCount, 3);
   assert.equal(idx.files[fileNameA].rec.data, undefined, '索引只存元信息，不存知识图谱正文');

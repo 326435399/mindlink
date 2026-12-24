@@ -95,7 +95,15 @@ async function startServer(dir) {
   const vaultMod = await import(pathToFileURL(path.join(APP_ROOT, 'server', 'vault.js')).href);
   const httpMod = await import(pathToFileURL(path.join(APP_ROOT, 'server', 'http.js')).href);
   const vault = new vaultMod.Vault(dir);
-  const server = httpMod.createHttpServer(vault);
+  const server = httpMod.createHttpServer(vault, {
+    // 页面里「知识库位置」切换 / 迁移了文件夹：更新内存路径并写进桌面配置，下次启动直接打开新位置
+    onVaultDirChanged: (nextDir) => {
+      if (!nextDir) return;
+      vaultDir = nextDir;
+      process.env.MINDLINK_VAULT = nextDir;
+      try { writeConfig({ ...readConfig(), vaultDir: nextDir }); } catch { /* ignore */ }
+    },
+  });
   const preferredPort = Number(process.env.MINDLINK_PORT);
   await new Promise((resolve, reject) => {
     server.once('error', reject);
@@ -348,6 +356,16 @@ if (!gotLock) {
   ipcMain.handle('neuron:open-data-folder', async () => {
     if (vaultDir) await shell.openPath(vaultDir);
     return true;
+  });
+  ipcMain.handle('neuron:pick-directory', async (_e, opts) => {
+    const o = opts && typeof opts === 'object' ? opts : {};
+    const res = await dialog.showOpenDialog(mainWindow, {
+      title: String(o.title || '选择文件夹'),
+      defaultPath: String(o.defaultPath || app.getPath('documents')),
+      properties: ['openDirectory', 'createDirectory'],
+      buttonLabel: String(o.buttonLabel || '选择此文件夹'),
+    });
+    return res.canceled || !res.filePaths[0] ? null : res.filePaths[0];
   });
 
   app.whenReady().then(async () => {

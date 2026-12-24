@@ -16,3 +16,5 @@ vault/.neuron-*.json*
 vault/.trash/
 vault/.history/
 vault/.history.git/
+# 「知识库位置」在界面里切换后记住的路径（本机运行时配置）
+.weave-location.json

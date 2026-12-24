@@ -53,10 +53,11 @@
         </div>
         <div id="libCrumb" class="lib-crumb" aria-label="当前文件夹路径"></div>
         <div id="mapList" class="map-list"></div>
-        <div id="vaultFoot" class="vault-foot" title="每个 Weave 都是这个文件夹里的一个单独文件（.mind.json）；图片 / 视频 / 文档在旁边的 assets 子文件夹">
-          <span class="vf-label">库文件夹</span>
-          <span id="vaultPath" class="vf-path">读取中…</span>
-          <button id="btnOpenVault" class="icon-btn small" type="button" title="在文件管理器中打开库文件夹">📂</button>
+        <div id="vaultFoot" class="vault-foot" title="知识库在硬盘上的真实位置：每张图谱一个文件夹（分类/图名-编号/），里面是 .mind.json 和它用的资源 assets/">
+          <span class="vf-label">知识库</span>
+          <span id="vaultPath" class="vf-path" role="button" tabindex="0" title="点击查看 / 更改知识库文件夹在硬盘上的位置">读取中…</span>
+          <button id="btnVaultLocation" class="icon-btn small" type="button" title="知识库位置：查看 / 打开 / 更改硬盘上的知识库文件夹">⚙</button>
+          <button id="btnOpenVault" class="icon-btn small" type="button" title="在文件管理器中打开知识库文件夹">📂</button>
         </div>
         <div id="sidebarResizer" class="sidebar-resizer" title="拖动调整 Weave 库宽度（160–460px），双击恢复默认"></div>
       </aside>
@@ -214,6 +215,7 @@
     <!-- 左侧库文件条目右键菜单 -->
     <div id="mapItemMenu" class="img-menu hidden" role="menu">
       <button id="miOpen" class="im-item" type="button">📂 打开这张知识图谱</button>
+      <button id="miReveal" class="im-item" type="button">🗂 打开所在文件夹（含资源）</button>
       <button id="miExportOffline" class="im-item" type="button">📦 导出离线知识点（HTML）…</button>
       <div class="im-tip">把整张知识图谱导出成一个自包含 HTML 文件：发到手机用浏览器即可离线查看（备注 / 图片 / 文档 / 小视频内嵌，不依赖 Weave）</div>
     </div>
@@ -261,6 +263,54 @@
         <div class="url-actions">
           <button id="promptCancel" class="btn" type="button">取消</button>
           <button id="promptOk" class="btn primary" type="button">确定</button>
+        </div>
+      </div>
+    </div>
+
+    <!-- 知识库位置：查看 / 打开 / 更改硬盘上的知识库文件夹 -->
+    <div id="vaultModal" class="modal hidden" role="dialog" aria-label="知识库位置">
+      <div class="modal-box vault-modal-box">
+        <div class="modal-head">
+          <span>知识库位置（硬盘上的真实文件夹）</span>
+          <button id="vaultModalClose" class="icon-btn" type="button" title="关闭">×</button>
+        </div>
+        <div class="vault-modal-body">
+          <div class="vault-cur">
+            <div class="vault-cur-label">当前知识库文件夹</div>
+            <div id="vaultCurPath" class="vault-path-box">读取中…</div>
+            <div class="vault-actions">
+              <button id="vaultOpenBtn" class="btn small" type="button" title="在文件管理器中打开当前知识库文件夹">📂 打开此文件夹</button>
+              <button id="vaultCopyBtn" class="btn small" type="button" title="复制知识库文件夹路径">📋 复制路径</button>
+              <button id="vaultChangeBtn" class="btn small primary" type="button" title="在硬盘上另选一个文件夹作为知识库位置">更改位置…</button>
+            </div>
+            <div class="vault-layout-hint">整理方式：<b>每张知识图谱一个文件夹</b>——<code>分类/图名-编号/</code> 里放 <code>图名-编号.mind.json</code>，它用到的图片 / 视频 / 文档都在旁边的 <code>assets/</code> 子文件夹里。多张图谱共用的资源会在各自文件夹里放一份硬链接，不重复占空间。</div>
+          </div>
+          <div id="vaultPickPane" class="vault-pick hidden">
+            <div class="vault-pick-title">选择新的知识库文件夹（硬盘上的位置）</div>
+            <div class="vault-path-row">
+              <input id="vaultPathInput" type="text" placeholder="例如 D:\Weave知识库（必须是完整的绝对路径）" autocomplete="off" spellcheck="false">
+              <button id="vaultPickNative" class="btn small" type="button" title="用系统文件夹选择框选一个文件夹">浏览…</button>
+            </div>
+            <div id="vaultBrowse" class="vault-browse hidden">
+              <div class="vault-browse-bar">
+                <button id="vaultBrowseUp" class="btn small" type="button" title="上一级文件夹">⬆ 上一级</button>
+                <span id="vaultBrowsePath" class="vault-browse-path"></span>
+              </div>
+              <div id="vaultBrowseRoots" class="vault-browse-roots"></div>
+              <div id="vaultBrowseList" class="vault-browse-list"></div>
+              <div class="vault-browse-foot">
+                <span id="vaultBrowseVaultFlag" class="vault-flag"></span>
+                <button id="vaultBrowseChoose" class="btn small" type="button" title="把当前浏览的文件夹填到上面的路径框里">选这个文件夹</button>
+              </div>
+            </div>
+            <div id="vaultPickHint" class="vault-pick-hint"></div>
+            <div class="vault-pick-actions">
+              <button id="vaultSwitchBtn" class="btn primary" type="button" title="切换到这个文件夹：空文件夹会新建空知识库；已有 Weave 数据会直接打开它">打开 / 切换到这个文件夹</button>
+              <button id="vaultMoveBtn" class="btn" type="button" title="把当前整个知识库（所有图谱 + 资源）移动到上面填的空文件夹 / 新路径">迁移当前知识库到这里</button>
+              <span class="vault-pick-sp"></span>
+              <button id="vaultPickCancel" class="btn" type="button">取消</button>
+            </div>
+          </div>
         </div>
       </div>
     </div>

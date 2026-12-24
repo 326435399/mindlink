@@ -137,7 +137,8 @@ async function main() {
   const linkedAssets = new Set();
   for (const meta of chosen) {
     const src = path.join(REAL_VAULT, meta.fileName);
-    const dst = path.join(tmpVault, meta.fileName);
+    // 先按旧平铺位置放进临时库根目录，临时库首次启动会自动整理成 分类/图名-id/ 文件夹布局（与真实库相对路径一致）
+    const dst = path.join(tmpVault, path.basename(meta.fileName));
     fs.copyFileSync(src, dst);
     const obj = JSON.parse(fs.readFileSync(src, 'utf8'));
     const assets = new Set();
@@ -149,9 +150,11 @@ async function main() {
     walk(obj.data?.nodeData);
     for (const a of assets) {
       if (linkedAssets.has(a)) continue;
-      const ap = path.join(REAL_VAULT, 'assets', a);
+      // 真实库里的资源可能在图谱自己的 assets/（专属资源）或根 assets/（共享池）
+      const ap = [path.join(path.dirname(src), 'assets', a), path.join(REAL_VAULT, 'assets', a)].find((p) => fs.existsSync(p));
+      if (!ap) continue;
       const dp = path.join(tmpVault, 'assets', a);
-      if (!fs.existsSync(ap)) continue;
+      if (fs.existsSync(dp)) { linkedAssets.add(a); continue; }
       try { fs.linkSync(ap, dp); } catch { fs.copyFileSync(ap, dp); }
       linkedAssets.add(a);
     }
@@ -2265,7 +2268,7 @@ async function main() {
     }
   });
 
-  await step('C26', '顶栏「文件 ▾」文件菜单（新建 / 打开 / 导入 XMind / 保存 / 另存为 .lcyx / 历史版本 / 回收站，无导出全部）+ 「保存」按钮 + 菜单互斥 / Esc 关闭', async () => {
+  await step('C26', '顶栏「文件 ▾」文件菜单（新建 / 打开 / 知识库位置 / 导入 XMind / 保存 / 另存为 .lcyx / 历史版本 / 回收站，无导出全部）+ 「保存」按钮 + 菜单互斥 / Esc 关闭', async () => {
     const created = await mutApi('/api/maps', jsonOpt('POST', { title: '文件菜单测试', folder: '' }));
     const data = { nodeData: { id: 'fr', topic: '文件根', children: [{ id: 'f1', topic: '文件节点一' }, { id: 'f2', topic: '文件节点二' }] }, direction: 1 };
     await mutApi('/api/maps/' + created.id, jsonOpt('PUT', { title: '文件菜单测试', data, links: {} }));
@@ -2289,7 +2292,7 @@ async function main() {
         sep: document.querySelectorAll('.file-menu .dm-sep').length,
         text: document.querySelector('.file-menu')?.textContent || '',
       }));
-      assert(fm.open && fm.items.map((i) => i.id).join(',') === 'new,template,open,import,save,saveas,exportmd,history,trash' && fm.sep >= 2 && fm.items.every((i) => i.desc), 'File 菜单项不完整（应为 新建 / 从模板新建 / 打开 / 导入 XMind / 保存 / 另存为 / 导出 Markdown / 历史版本 / 回收站）：' + JSON.stringify(fm));
+      assert(fm.open && fm.items.map((i) => i.id).join(',') === 'new,template,open,vaultloc,import,save,saveas,exportmd,history,trash' && fm.sep >= 2 && fm.items.every((i) => i.desc), 'File 菜单项不完整（应为 新建 / 从模板新建 / 打开 / 知识库位置 / 导入 XMind / 保存 / 另存为 / 导出 Markdown / 历史版本 / 回收站）：' + JSON.stringify(fm));
       assert(!/导出全部|export/i.test(fm.text) && !fm.items.some((i) => i.id === 'export'), '「导出全部」已移除，不应出现在 File 菜单：' + fm.text);
       assert(fm.items.find((i) => i.id === 'open').key === 'Ctrl+O' && fm.items.find((i) => i.id === 'save').key === 'Ctrl+S' && fm.items.find((i) => i.id === 'saveas').key === 'Ctrl+Shift+S', 'File 菜单快捷键标注缺失：' + JSON.stringify(fm.items.map((i) => [i.id, i.key])));
       // Esc 关闭菜单；点外面关闭菜单
@@ -4167,6 +4170,80 @@ async function main() {
       await p.close().catch(() => {});
       await mutApi('/api/folders?path=' + encodeURIComponent('E2E默认/子目录'), { method: 'DELETE' }).catch(() => {});
       await mutApi('/api/folders?path=' + encodeURIComponent('E2E默认'), { method: 'DELETE' }).catch(() => {});
+    }
+  });
+
+  await step('C45', '知识库位置与「一图一文件夹」：新图谱落进 分类/图名-id/ + 自有 assets · 带 mapId 上传资源随图落盘 · /api/reveal 指向图谱文件夹 · 知识库位置弹窗可打开/展开目录浏览/切换文件夹 · 地图行可打开所在文件夹', async () => {
+    const created = await mutApi('/api/maps', jsonOpt('POST', { title: 'C45位置布局', folder: 'C45分类/子' }));
+    const locPort = 5245;
+    const locVault = path.join(tmpRoot, 'c45-vault');
+    const locNew = path.join(tmpRoot, 'c45-新知识库');
+    let locSrv = null;
+    let p = null;
+    try {
+      // 1) 新图谱按分类落盘进自己的文件夹
+      assert(created.fileName.startsWith('C45分类/子/') && created.fileName.endsWith('.mind.json'), '新图谱应按分类放进图谱文件夹：' + created.fileName);
+      const mapAbs = path.join(tmpVault, created.fileName);
+      assert(fs.existsSync(mapAbs), '图谱文件不在预期的分类文件夹里：' + created.fileName);
+      assert(fs.existsSync(path.join(path.dirname(mapAbs), 'assets')), '图谱旁边应有自己的 assets 文件夹');
+      // 2) 上传带 mapId：资源直接进这张图谱的 assets/，不放到根 assets 平铺
+      const c45Pic = Buffer.concat([fs.readFileSync(PIC), Buffer.from('C45-unique-suffix')]); // 唯一内容，避免与其它用例上传的同一张图共享哈希
+      const up = await fetch(mutBase + '/api/assets?mapId=' + encodeURIComponent(created.id), {
+        method: 'POST', headers: { 'Content-Type': 'image/png', 'X-File-Name': encodeURIComponent('c45.png') }, body: c45Pic,
+      }).then((r) => r.json());
+      assert(up.url && fs.existsSync(path.join(path.dirname(mapAbs), 'assets', up.fileName)), '上传资源未落进图谱文件夹：' + JSON.stringify(up).slice(0, 120));
+      assert(!fs.existsSync(path.join(tmpVault, 'assets', up.fileName)), '新上传资源不应再放进根 assets');
+      await mutApi('/api/maps/' + created.id, jsonOpt('PUT', {
+        title: 'C45位置布局',
+        data: { nodeData: { id: 'r', topic: '位置布局根', children: [{ id: 'p', topic: '带图', image: { url: up.url, width: 120, height: 80 } }] }, direction: 1 },
+        links: {},
+      }));
+      const imgRes = await fetch(mutBase + up.url);
+      assert(imgRes.status === 200, '按 /assets/<hash> 访问图谱文件夹里的资源失败');
+      // 3) 定位：返回这张图谱自己的文件夹和 .mind.json
+      const rv = await mutApi('/api/reveal', jsonOpt('POST', { mapId: created.id }));
+      assert(rv.dir === path.dirname(mapAbs) && rv.file === mapAbs, 'reveal 未指向图谱文件夹：' + JSON.stringify(rv));
+      // 4) 目录浏览接口：识别 Weave 知识库、返回磁盘根
+      const br = await mutApi('/api/vault/browse?path=' + encodeURIComponent(tmpVault));
+      assert(br.path === path.resolve(tmpVault) && br.looksLikeVault === true && br.roots.length >= 1, 'browse 返回异常：' + JSON.stringify(br).slice(0, 160));
+      // 5) 独立临时服务 + 浏览器：页脚 ⚙ → 知识库位置弹窗 → 更改位置展开目录浏览 → 填新路径切换 → 自动重载
+      locSrv = await startServer(locPort, locVault);
+      p = await newPage('http://127.0.0.1:' + locPort + '/');
+      await p.waitForFunction(() => window.MindLinkHost && document.getElementById('vaultPath')?.textContent?.length > 3, { timeout: 15000 });
+      await sleep(500);
+      await p.click('#btnVaultLocation');
+      await p.waitForFunction(() => !document.getElementById('vaultModal').classList.contains('hidden'), { timeout: 5000 });
+      const modal = await p.evaluate(() => ({
+        cur: document.getElementById('vaultCurPath').textContent,
+        hasOpen: !!document.getElementById('vaultOpenBtn'),
+        hasChange: !!document.getElementById('vaultChangeBtn'),
+        layoutHint: document.querySelector('.vault-layout-hint')?.textContent || '',
+      }));
+      assert(modal.cur === locVault && modal.hasOpen && modal.hasChange, '知识库位置弹窗内容异常：' + JSON.stringify(modal));
+      assert(/每张知识图谱一个文件夹/.test(modal.layoutHint) && /assets/.test(modal.layoutHint), '弹窗缺少整理方式说明');
+      await p.click('#vaultChangeBtn');
+      await p.waitForFunction(() => !document.getElementById('vaultPickPane').classList.contains('hidden') && !document.getElementById('vaultBrowse').classList.contains('hidden'), { timeout: 8000 });
+      await p.waitForFunction(() => document.querySelectorAll('.vault-root-btn').length >= 1 && document.getElementById('vaultBrowsePath').textContent.length > 0, { timeout: 8000 });
+      const browseShown = await p.evaluate(() => ({
+        path: document.getElementById('vaultBrowsePath').textContent,
+        roots: document.querySelectorAll('.vault-root-btn').length,
+        flag: document.getElementById('vaultBrowseVaultFlag').textContent,
+        hint: document.getElementById('vaultPickHint').textContent,
+      }));
+      assert(browseShown.roots >= 1 && path.resolve(browseShown.path) === path.resolve(locVault), '目录浏览器未展开 / 路径不对：' + JSON.stringify(browseShown));
+      await p.evaluate((dir) => { const i = document.getElementById('vaultPathInput'); i.value = dir; i.dispatchEvent(new Event('input', { bubbles: true })); }, locNew);
+      await p.click('#vaultSwitchBtn');
+      await p.waitForNavigation({ waitUntil: 'domcontentloaded', timeout: 15000 }).catch(() => {});
+      await sleep(900);
+      const locInfo = await fetch('http://127.0.0.1:' + locPort + '/api/vault-info').then((r) => r.json());
+      assert(path.resolve(locInfo.dir) === path.resolve(locNew) && fs.existsSync(locNew), 'UI 切换知识库位置失败：' + JSON.stringify(locInfo));
+      const footer = await p.evaluate(() => document.getElementById('vaultPath')?.textContent || '');
+      assert(footer === locNew, '切换后页脚未显示新位置：' + footer);
+      return '分类/图名-id 文件夹 + 自有 assets ✓ · 带 mapId 上传随图落盘 ✓ · reveal 指向图谱文件夹 ✓ · browse ✓ · 弹窗切换位置并重载 ✓';
+    } finally {
+      await p?.close?.().catch(() => {});
+      try { locSrv?.kill('SIGTERM'); } catch { /* ignore */ }
+      await mutApi('/api/maps/' + created.id, { method: 'DELETE' }).catch(() => {});
     }
   });
 

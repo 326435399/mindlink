@@ -254,7 +254,45 @@ function serveFile(res, filePath, options = {}) {
   fs.createReadStream(filePath).pipe(res);
 }
 
-export function createHttpServer(vault) {
+/** 目录看起来是不是一个 Weave 知识库（有图谱文件 / folders.json / 图谱文件夹） */
+function looksLikeWeaveVault(dir) {
+  try {
+    if (!dir || !fs.existsSync(dir) || !fs.statSync(dir).isDirectory()) return false;
+    const ents = fs.readdirSync(dir, { withFileTypes: true });
+    if (ents.some((e) => e.isFile() && (e.name === 'folders.json' || e.name.endsWith('.mind.json')))) return true;
+    for (const e of ents) {
+      if (!e.isDirectory() || e.isSymbolicLink() || e.name.startsWith('.') || e.name === 'assets') continue;
+      try {
+        const inner = fs.readdirSync(path.join(dir, e.name), { withFileTypes: true });
+        if (inner.some((x) => x.isFile() && x.name.endsWith('.mind.json'))) return true;
+        if (inner.some((x) => x.isDirectory() && !x.name.startsWith('.') && x.name !== 'assets')) {
+          // 分类文件夹：再看一层
+          for (const sub of inner) {
+            if (!sub.isDirectory() || sub.name.startsWith('.') || sub.name === 'assets') continue;
+            try {
+              if (fs.readdirSync(path.join(dir, e.name, sub.name)).some((n) => n.endsWith('.mind.json'))) return true;
+            } catch { /* ignore */ }
+          }
+        }
+      } catch { /* ignore */ }
+    }
+    return false;
+  } catch { return false; }
+}
+
+function listRootPaths() {
+  if (process.platform === 'win32') {
+    const roots = [];
+    for (let c = 65; c <= 90; c++) {
+      const p = String.fromCharCode(c) + ':\\';
+      try { if (fs.existsSync(p)) roots.push({ name: String.fromCharCode(c) + ':', path: p }); } catch { /* ignore */ }
+    }
+    return roots;
+  }
+  return [{ name: '/', path: '/' }];
+}
+
+export function createHttpServer(vault, options = {}) {
   if (!(vault instanceof Vault)) vault = new Vault(vault);
 
   // ---- 多窗口实时同步：SSE 事件流 ----
@@ -728,21 +766,116 @@ export function createHttpServer(vault) {
         const rawName = String(req.headers['x-file-name'] || '');
         let filename = rawName;
         try { filename = decodeURIComponent(rawName); } catch { /* keep raw */ }
-        // 大视频不再整块读进内存：先流式落到 assets 里的临时文件（最多 2GB），再按哈希入库
+        // 大视频不再整块读进内存：先流式落到 assets 里的临时文件（最多 20GB），再按哈希入库
         fs.mkdirSync(vault.assetsDir, { recursive: true });
         const tmpPath = path.join(vault.assetsDir, `.upload-${process.pid}-${Date.now()}-${Math.random().toString(16).slice(2)}.tmp`);
+        const mapId = String(url.searchParams.get('mapId') || req.headers['x-weave-map'] || '').trim();
         const { size } = await receiveToTempFile(req, tmpPath, MAX_UPLOAD_BYTES);
         if (!size) {
           try { fs.unlinkSync(tmpPath); } catch { /* ignore */ }
           return sendJson(res, 400, { error: '文件内容为空' });
         }
-        const saved = await vault.saveAssetFromFile(tmpPath, { mime, filename, size });
+        const saved = await vault.saveAssetFromFile(tmpPath, { mime, filename, size, mapId });
         return sendJson(res, 201, saved);
       }
 
-      // ---------- 数据文件夹信息 / 在文件管理器中打开 ----------
+      // ---------- 数据文件夹信息 / 在文件管理器中打开 / 切换位置 ----------
       if (method === 'GET' && pathname === '/api/vault-info') {
-        return sendJson(res, 200, { dir: vault.dir, assetsDir: vault.assetsDir, count: vault.maps.size });
+        return sendJson(res, 200, {
+          dir: vault.dir,
+          assetsDir: vault.assetsDir,
+          count: vault.maps.size,
+          layout: 'map-folders', // 一张图谱一个文件夹：分类/图名-id/ 内含 .mind.json 与 assets/
+        });
+      }
+      // 浏览硬盘上的文件夹（给浏览器端的「知识库位置」选择器用；只返回目录列表，不读文件内容）
+      if (method === 'GET' && pathname === '/api/vault/browse') {
+        try {
+          const raw = String(url.searchParams.get('path') || '').trim();
+          let cur = raw ? path.resolve(raw) : vault.dir;
+          if (!fs.existsSync(cur)) return sendJson(res, 404, { error: '文件夹不存在：' + cur });
+          if (!fs.statSync(cur).isDirectory()) cur = path.dirname(cur);
+          let entries = [];
+          try {
+            entries = fs.readdirSync(cur, { withFileTypes: true });
+          } catch (err) {
+            return sendJson(res, 400, { error: '无法读取这个文件夹：' + (err?.message || err) });
+          }
+          const dirs = entries
+            .filter((e) => e.isDirectory() && !e.isSymbolicLink())
+            .map((e) => ({ name: e.name, path: path.join(cur, e.name) }))
+            .sort((a, b) => a.name.localeCompare(b.name, 'zh-CN', { numeric: true }));
+          const parent = path.dirname(cur);
+          return sendJson(res, 200, {
+            path: cur,
+            parent: parent !== cur ? parent : null,
+            roots: listRootPaths(),
+            dirs: dirs.slice(0, 600),
+            truncated: dirs.length > 600,
+            looksLikeVault: looksLikeWeaveVault(cur),
+            isCurrent: path.resolve(cur) === path.resolve(vault.dir),
+          });
+        } catch (err) {
+          return sendJson(res, 500, { error: err?.message || '浏览文件夹失败' });
+        }
+      }
+      // 设置知识库文件夹：切到指定文件夹（空的新库 / 已有库直接打开），或把当前整个知识库搬到新文件夹
+      if (method === 'POST' && pathname === '/api/vault/switch') {
+        try {
+          const body = await readJson(req).catch(() => ({}));
+          const raw = String(body?.dir || '').trim();
+          const move = body?.move === true;
+          if (!raw) return sendJson(res, 400, { error: '请先选择或填写知识库文件夹' });
+          if (!path.isAbsolute(raw)) return sendJson(res, 400, { error: '请填写完整的绝对路径（例如 D:////Weave知识库）' });
+          const target = path.resolve(raw);
+          if (fs.existsSync(target) && !fs.statSync(target).isDirectory()) {
+            return sendJson(res, 400, { error: '这个路径是一个文件，不是文件夹' });
+          }
+          const oldDir = vault.dir;
+          let moved = false;
+          if (path.resolve(target) === path.resolve(oldDir)) {
+            return sendJson(res, 200, { ok: true, dir: oldDir, maps: vault.maps.size, moved: false, unchanged: true });
+          }
+          if (move) {
+            if (oldDir.startsWith(target + path.sep)) {
+              return sendJson(res, 400, { error: '不能把知识库移动到它自己的子文件夹里' });
+            }
+            let targetEmpty = true;
+            if (fs.existsSync(target)) {
+              try { targetEmpty = fs.readdirSync(target).length === 0; } catch { targetEmpty = false; }
+            }
+            if (!targetEmpty) {
+              return sendJson(res, 409, { error: '目标文件夹不是空的：迁移只能选空文件夹或还不存在的新路径（不会覆盖已有文件）' });
+            }
+            try {
+              vault.flushIndex?.();
+              if (fs.existsSync(target)) fs.rmdirSync(target);
+              fs.mkdirSync(path.dirname(target), { recursive: true });
+              fs.renameSync(oldDir, target);
+              moved = true;
+            } catch (err) {
+              if (err && err.code === 'EXDEV') {
+                return sendJson(res, 400, { error: '目标位置和当前知识库不在同一个磁盘，无法直接搬移：请先在资源管理器里把整个知识库文件夹复制 / 移动到目标磁盘，再在这里选择它的新位置' });
+              }
+              return sendJson(res, 500, { error: '移动知识库文件夹失败：' + (err?.message || err) });
+            }
+          } else {
+            fs.mkdirSync(target, { recursive: true });
+          }
+          let nextVault;
+          try {
+            nextVault = new Vault(target);
+          } catch (err) {
+            if (moved) { try { fs.renameSync(target, oldDir); } catch { /* ignore */ } }
+            return sendJson(res, 500, { error: '打开新知识库文件夹失败：' + (err?.message || err) });
+          }
+          vault = nextVault;
+          try { options.onVaultDirChanged?.(vault.dir); } catch { /* ignore */ }
+          broadcast({ type: 'vault-changed', dir: vault.dir }, clientOf(req));
+          return sendJson(res, 200, { ok: true, dir: vault.dir, maps: vault.maps.size, moved });
+        } catch (err) {
+          return sendJson(res, err?.status || 500, { error: err?.message || '切换知识库文件夹失败' });
+        }
       }
       if (method === 'POST' && pathname === '/api/reveal') {
         const body = await readJson(req).catch(() => ({}));
@@ -753,13 +886,14 @@ export function createHttpServer(vault) {
         if (mapId) {
           filePath = vault.mapFilePath(mapId);
           if (!filePath) return sendJson(res, 404, { error: '知识图谱不存在' });
+          dir = path.dirname(filePath);
         } else if (rawUrl) {
-          // 定位库里的某个附件（图片 / 视频 / 文档）：打开 assets 文件夹并选中该文件
+          // 定位库里的某个附件（图片 / 视频 / 文档）：打开它所在的文件夹并选中该文件
           const m = rawUrl.match(/^\/assets\/([^/?#]+)(?:[?#].*)?$/);
           if (!m) return sendJson(res, 400, { error: '只支持定位库里的附件（/assets/…）' });
           const asset = vault.assetPath(m[1]);
           if (!asset) return sendJson(res, 404, { error: '附件不存在' });
-          dir = vault.assetsDir;
+          dir = asset.dir || path.dirname(asset.path);
           filePath = asset.path;
         }
         const opened = revealInFileManager(dir, filePath);
@@ -773,7 +907,7 @@ export function createHttpServer(vault) {
         if (!m) return sendJson(res, 400, { error: '只支持库里的附件（/assets/…）' });
         const asset = vault.assetPath(m[1]);
         if (!asset) return sendJson(res, 404, { error: '附件不存在' });
-        return sendJson(res, 200, { ok: true, path: asset.path, dir: vault.assetsDir, name: m[1] });
+        return sendJson(res, 200, { ok: true, path: asset.path, dir: asset.dir || path.dirname(asset.path), name: m[1] });
       }
 
       // ---------- 用系统默认程序打开附件（Shift+单击 / 右键菜单） ----------
