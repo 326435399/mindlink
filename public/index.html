@@ -81,63 +81,61 @@
           </div>
           <aside id="inspector">
             <div class="side-head">
-              <span>节点</span>
+              <span data-tip="选中节点后在这里编辑它的主题、标签、别名、图片、音视频 / 文档、备注与链接。统一约定：单击 = 内置打开 / 跳转；Shift+单击 = 系统默认程序 / 新窗口；右键 = 更多菜单。">节点</span>
             </div>
-            <div id="inspectorEmpty" class="hint">选中一个节点，查看它的备注、跳转链接和反向引用。<br><br>统一约定：<b>单击</b> = 内置查看 / 跳转 · <b>Shift+单击</b> = 用系统默认程序 / 新窗口打开 · <b>右键</b> = 更多菜单</div>
+            <div id="inspectorEmpty" class="hint">选中节点后在这里编辑</div>
             <div id="inspectorBody" class="hidden">
               <div class="field">
                 <div class="label">主题</div>
                 <div id="nodeTopic" class="topic-text"></div>
               </div>
               <div class="field">
-                <div class="label">标签 <span class="label-tip">（标签聚合 / 搜索 tag:）</span></div>
+                <div class="label" data-tip="标签用于归类和检索：左栏 🏷 可按标签聚合查看；搜索框用 tag:标签 精确筛选。输入后回车添加，可用逗号一次加多个；空输入框按 Backspace 删最后一个。">标签</div>
                 <div id="nodeTags" class="label-chips"></div>
-                <input id="nodeTagInput" class="label-input" type="text" placeholder="输入标签后回车（逗号分隔可一次加多个）" autocomplete="off" spellcheck="false">
+                <input id="nodeTagInput" class="label-input" type="text" placeholder="添加标签…" autocomplete="off" spellcheck="false">
               </div>
               <div class="field">
-                <div class="label">别名 <span class="label-tip">（也用于搜索与未链接提及）</span></div>
+                <div class="label" data-tip="别名是节点的其他叫法（可多个）：用于全局搜索，也参与「未链接提及」匹配。输入后回车添加，可用逗号一次加多个。">别名</div>
                 <div id="nodeAliases" class="label-chips"></div>
-                <input id="nodeAliasInput" class="label-input" type="text" placeholder="输入别名后回车（逗号分隔可一次加多个）" autocomplete="off" spellcheck="false">
+                <input id="nodeAliasInput" class="label-input" type="text" placeholder="添加别名…" autocomplete="off" spellcheck="false">
               </div>
               <div class="field">
-                <div class="label">图片 / GIF</div>
+                <div class="label" data-tip="支持 PNG / JPG / GIF 动图 / WebP / SVG / BMP，也可 Ctrl+V 粘贴或把图片文件拖到节点上。单击节点里的图片：原位放大；Shift+单击或右键：查看大图 / 用系统默认程序打开 / 复制。">图片 / GIF</div>
                 <div id="nodeImageBox" class="image-box"></div>
                 <div class="img-actions">
-                  <button id="btnPickImage" class="btn small" type="button">＋ 添加图片 / GIF</button>
-                  <button id="btnRemoveImage" class="btn small hidden" type="button">移除图片</button>
+                  <button id="btnPickImage" class="btn small" type="button" data-tip="选择图片添加（PNG / JPG / GIF / WebP / SVG / BMP）；也可 Ctrl+V 粘贴或把图片拖到节点上">＋ 添加图片 / GIF</button>
+                  <button id="btnRemoveImage" class="btn small hidden" type="button" title="移除这个节点的图片">移除图片</button>
                 </div>
                 <input id="imageFileInput" type="file" accept="image/png,image/jpeg,image/gif,image/webp,image/svg+xml,image/bmp" hidden>
-                <div class="hint-inline">支持 PNG / JPG / GIF 动图；<b>单击图片</b>：内置放大 · <b>Shift+单击</b>：用系统默认程序打开 · 右键：查看大图 / 外部打开 / 复制；也可 Ctrl+V 粘贴或把图片拖到节点上</div>
               </div>
               <div class="field">
-                <div class="label">视频 / 音频与文档</div>
+                <div class="label" data-tip="视频：mp4 / webm / m4v / mov / mkv / ts / m2ts / mts / avi / wmv / flv / ogv / 3gp / mpg / mpeg（部分格式自动转 mp4 播放）；音频：mp3 / wav / m4a / aac / ogg / flac / opus；文档：Markdown / TXT / PDF / Word(.docx) / 旧版 .doc。也可把文件拖到节点上。单击节点里的音视频：原位播放 / 放大；Shift+单击或 ⤢：进资料窗口；文档单击在资料窗口阅读；右键 = 更多菜单。">视频 / 音频与文档</div>
                 <div id="mediaList" class="media-list"></div>
                 <div class="media-actions">
-                  <button id="btnPickVideo" class="btn small" type="button">＋ 视频</button>
-                  <button id="btnPickAudio" class="btn small" type="button">＋ 音频</button>
-                  <button id="btnPickDoc" class="btn small" type="button">＋ 文档</button>
+                  <button id="btnPickVideo" class="btn small" type="button" data-tip="添加视频（mp4 / webm / mov / mkv / avi 等常见格式）；也可把视频文件拖到节点上">＋ 视频</button>
+                  <button id="btnPickAudio" class="btn small" type="button" data-tip="添加音频（mp3 / wav / m4a / aac / ogg / flac / opus）；也可把音频文件拖到节点上">＋ 音频</button>
+                  <button id="btnPickDoc" class="btn small" type="button" data-tip="添加文档（Markdown / TXT / PDF / DOCX / DOC）；也可把文件拖到节点上">＋ 文档</button>
                 </div>
-                <button id="btnAddUrl" class="btn small wide" type="button">＋ 外部视频链接（B站 / YouTube / 直链）</button>
+                <button id="btnAddUrl" class="btn small wide" type="button" data-tip="支持 B 站视频页、YouTube 链接和 mp4 / webm 直链；会在节点里生成一张链接卡片（单击在资料窗口播放；右键用浏览器打开网页）。B 站短链 b23.tv 请先打开取完整链接。">＋ 外部视频链接（B站 / YouTube / 直链）</button>
                 <input id="videoFileInput" type="file" accept="video/*,.mp4,.webm,.m4v,.mov,.mkv,.ts,.m2ts,.mts,.avi,.wmv,.flv,.ogv,.ogg,.3gp,.mpg,.mpeg" hidden>
                 <input id="audioFileInput" type="file" accept="audio/*,.mp3,.wav,.m4a,.aac,.ogg,.flac,.opus" hidden>
                 <input id="docFileInput" type="file" accept=".md,.markdown,.txt,.pdf,.docx,.doc" hidden>
-                <div class="hint-inline">文档支持 Markdown / TXT / PDF / Word(.docx)；视频支持 mp4 / webm / mkv / ts / avi / mov / flv / wmv 等常见格式（部分格式自动转成 mp4 播放）；音频支持 mp3 / wav / m4a / aac / ogg / flac / opus（节点内直接播放），也可把文件拖到节点上。<br><b>单击</b>：内置阅读 / 播放 · <b>Shift+单击</b>：用系统默认程序打开 · <b>右键</b>：更多菜单</div>
               </div>
               <div class="field">
-                <div class="label">备注 <span class="label-tip">（可被全局搜索）</span></div>
-                <textarea id="nodeNote" rows="4" placeholder="给这个节点写点补充说明…"></textarea>
+                <div class="label" data-tip="备注显示在节点下方，也会进入全局搜索、未链接提及匹配，并会导出到离线知识点 / Markdown。">备注</div>
+                <textarea id="nodeNote" rows="4" placeholder="写点补充说明…"></textarea>
               </div>
               <div class="field">
-                <div class="label">跳转链接（出链）<span class="label-tip">（双向：对方出链里也有它）</span></div>
+                <div class="label" data-tip="从这个节点跳转到的其他节点或网页（出链）；双向链接会同时写进对方的出链。单击在当前窗口跳转，Shift+单击在新窗口打开。">跳转链接（出链）</div>
                 <div id="outLinks" class="link-list"></div>
-                <button id="btnAddLink" class="btn small">＋ 添加跳转链接 / 引用整张 Neuron</button>
+                <button id="btnAddLink" class="btn small" data-tip="搜索并选择全库任意节点建立跳转链接（双向），或引用整张 Neuron 文件">＋ 添加跳转链接 / 引用整张 Neuron</button>
               </div>
               <div class="field">
-                <div class="label">反向链接<span class="label-tip">（仅单向引用它的节点；双向链接见上方出链）</span></div>
+                <div class="label" data-tip="单向引用本节点的节点：它指向这里，但本节点还没有指回去。双向链接同时显示在上方「出链」里。">反向链接</div>
                 <div id="backLinks" class="link-list"></div>
               </div>
               <div class="field">
-                <div class="label">未链接提及 <span class="label-tip">（提到标题 / 别名但还没链接）</span></div>
+                <div class="label" data-tip="在全部 Neuron 的标题 / 备注 / 别名中提到当前节点标题或别名、但双方还没有链接的节点（至少 2 个字才参与匹配）。单击跳转；点 🔗 一键建立双向链接。">未链接提及</div>
                 <div id="unlinkedMentions" class="link-list"></div>
               </div>
             </div>

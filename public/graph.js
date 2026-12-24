@@ -4,6 +4,7 @@
 // - 文件内部（scope=outline）= 双链图谱：参与双链的本文件节点 + 被链接到的其他文件节点，按所属分支 / 外部文件分簇，只画双链边
 // - 旧版能力保留：悬停节点内容预览卡（图片/富文本/附件）、右侧节点内容预览、聚焦 N 层链条、与主窗口跳转联动
 import { openWithSystemApp } from '/static/open-utils.js';
+import { initHoverTips } from '/static/hover-tip.js';
 
 const PAGE = new URLSearchParams(location.search);
 const INIT_MAP_ID = PAGE.get('mapId') || '';
@@ -772,7 +773,7 @@ async function showHoverCard(nodeId) {
   els.hover.innerHTML = '';
   const head = make('div', 'gh-head');
   head.appendChild(make('span', 'gh-map', `${node.external ? '↗ ' : ''}${node.external ? (node.mapTitle || '其他文件') : (state.data?.map?.title || '本文件')}`));
-  head.appendChild(make('em', 'gh-hint', '节点预览 · 单击看详情 · 双击主视图定位'));
+  head.appendChild(make('em', 'gh-hint', '节点预览'));
   els.hover.appendChild(head);
   const body = make('div', 'gh-body');
   els.hover.appendChild(body);
@@ -3159,6 +3160,16 @@ function onSearchPick(m) {
 }
 
 // ---------------- 详情面板 ----------------
+/** 给元素挂悬停提示（data-tip：全局 hover-tip.js 负责显示，替代常驻说明段落） */
+function withTip(el, text) {
+  if (el && text) el.dataset.tip = text;
+  return el;
+}
+/** 详情栏小标题：点击 / 交互说明放进 data-tip，不再常驻占版面 */
+function gdSection(label, tipText = '') {
+  return withTip(make('div', 'gd-section', label), tipText);
+}
+
 function detailHead(label, color, onClose = null) {
   const head = make('div', 'gd-head');
   const dot = make('i');
@@ -3206,8 +3217,7 @@ function renderPlaceholder() {
     meta.appendChild(make('span', '', `${c.mapLinks ?? 0} 组文件间双链`));
     meta.appendChild(make('span', '', `画布 ${state.edges.length} 组跨领域连线`));
     els.detail.appendChild(meta);
-    els.detail.appendChild(make('div', 'gd-hint', '领域只是文件分组（归属）；发光弧线才是双链：跨领域文件之间的跳转链接。悬停下方领域可在画布上高亮它；单击在右侧预览该领域详情（再点「进入这个星系」）；双击领域行或点击画布星系进入。'));
-    els.detail.appendChild(make('div', 'gd-section', `领域（${doms.length} 个 · 单击预览，双击进入）`));
+    els.detail.appendChild(gdSection(`领域（${doms.length} 个）`, '领域只是文件分组（归属）；发光弧线才是双链：跨领域文件之间的跳转链接。悬停下方领域可在画布上高亮它；单击在右侧预览该领域详情（再点「进入这个星系」）；双击领域行或点击画布星系进入。'));
     const list = make('div', 'gd-rel');
     for (const d of doms) {
       const row = make('button', 'gd-rel-row');
@@ -3223,7 +3233,6 @@ function renderPlaceholder() {
       list.appendChild(row);
     }
     els.detail.appendChild(list);
-    els.detail.appendChild(make('div', 'gd-hint', '滚轮缩放 · 拖动空白平移 · 拖天体可摆位 · F 适应视野 · Ctrl+K 搜索文件；右键任意星系 / 文件有更多操作（在主视图打开、参考窗、进入等）。'));
     return;
   }
   if (scope === 'file') {
@@ -3239,6 +3248,7 @@ function renderPlaceholder() {
     meta.appendChild(make('span', '', `${fmt(m.nodeCount || 0)} 个节点`));
     meta.appendChild(make('span', '', `${rel.size} 个关联文件`));
     meta.appendChild(make('span', '', `${total} 条跨文件双链`));
+    meta.dataset.tip = '发光弧线和数字 = 跨文件双链条数；单击关联文件在右侧看对应神经元，双击进入它的星系网络。点画布中心或上方按钮继续进入文件双链图谱。';
     els.detail.appendChild(meta);
     const actions = make('div', 'gd-actions');
     const inside = make('button', 'btn primary', '↓ 进入文件双链图谱（更小星系）');
@@ -3255,7 +3265,6 @@ function renderPlaceholder() {
     ref.addEventListener('click', () => openRefForMap(m.id));
     actions.appendChild(ref);
     els.detail.appendChild(actions);
-    els.detail.appendChild(make('div', 'gd-hint', '发光弧线和数字是跨文件双链的条数；单击关联文件在右侧看对应神经元，双击进入它的星系网络。点画布中心或上方按钮继续进入文件双链图谱（文件内部节点级双链）。'));
     return;
   }
   // 文件双链图谱 · 信息预览 / 空态
@@ -3263,7 +3272,7 @@ function renderPlaceholder() {
   const c = data.counts || {};
   els.detail.appendChild(homeHead('文件双链图谱 · 信息预览', '#3f8f63'));
   els.detail.appendChild(make('div', 'gd-topic', map.title || '（未命名文件）'));
-  els.detail.appendChild(make('div', 'gd-path', (map.folder || '未分类') + ' · 只显示跳转双链，不显示脑图父子层级'));
+  els.detail.appendChild(withTip(make('div', 'gd-path', map.folder || '未分类'), '文件双链图谱：只显示跳转双链（节点链接 / 行内 mindlink:// 链接），不显示脑图父子层级。'));
   const meta = make('div', 'gd-meta');
   meta.appendChild(make('span', '', `${c.linkedNodes ?? 0} 个双链节点（本文件 ${c.localNodes ?? 0} · 外部 ${c.externalNodes ?? 0}）`));
   meta.appendChild(make('span', '', `${c.links ?? 0} 条双链（跨文件 ${c.crossLinks ?? 0} · 文件内 ${c.internalLinks ?? 0}）`));
@@ -3286,13 +3295,16 @@ function renderPlaceholder() {
   actions.appendChild(up);
   els.detail.appendChild(actions);
   if (!(c.links > 0)) {
-    els.detail.appendChild(make('div', 'gd-rel-empty', `这个文件（共 ${fmt(c.neurons || 0)} 个神经元）还没有建立任何「跳转双链」：没有节点链接、没有行内 mindlink:// 链接，也没有其他文件链接到它。去主视图给节点加上链接后，这里就会出现双链关系图。`));
-    els.detail.appendChild(make('div', 'gd-hint', '脑图主视图侧重整理（父子层级），网络图侧重关联（只画双链）；两者互补，这里不会用父子树凑数。'));
+    els.detail.appendChild(withTip(
+      make('div', 'gd-rel-empty', `共 ${fmt(c.neurons || 0)} 个神经元 · 还没有建立任何「跳转双链」`),
+      '这个文件还没有节点链接、行内 mindlink:// 链接，也没有其他文件链接到它。去主视图给节点加上链接后，这里就会出现双链关系图。'
+    ));
     return;
   }
-  els.detail.appendChild(make('div', 'gd-hint', '圆点 = 本文件节点（按所属分支着色）；菱形 ↗ = 被链接到的其他文件节点。弧线只表示双链：单向带箭头、双向两端箭头、行内链接为虚线。单击节点在右侧看它的出链 / 入链，双击在主视图定位这个神经元。'));
   const allLinks = data.links || [];
-  els.detail.appendChild(make('div', 'gd-section', `双链（${Math.min(60, allLinks.length)} / ${allLinks.length} 条 · 单击选中起点）`));
+  const linksTip = '圆点 = 本文件节点（按所属分支着色）；菱形 ↗ = 被链接到的其他文件节点；弧线只表示双链：单向带箭头、双向两端箭头、行内链接为虚线。单击节点在右侧看它的出链 / 入链，双击在主视图定位这个神经元。'
+    + (allLinks.length > 60 ? ` 列表只列出前 60 条，还有 ${allLinks.length - 60} 条：可用上方搜索框搜节点，或点任意节点看完整出链 / 入链。` : '');
+  els.detail.appendChild(gdSection(`双链（${Math.min(60, allLinks.length)} / ${allLinks.length} 条）`, linksTip));
   const list = make('div', 'gd-rel');
   const label = (n) => (n.external ? `↗${n.mapTitle || '外部'} · ` : '') + (n.mark ? '🏷 ' + n.mark : n.topic);
   for (const l of allLinks.slice(0, 60)) {
@@ -3309,7 +3321,6 @@ function renderPlaceholder() {
     list.appendChild(row);
   }
   els.detail.appendChild(list);
-  if (allLinks.length > 60) els.detail.appendChild(make('div', 'gd-hint', `还有 ${allLinks.length - 60} 条没列出：用上方搜索框搜节点，或点任意节点在右侧看它的完整出链 / 入链。`));
 }
 
 function renderSearchPanel() {
@@ -3325,12 +3336,12 @@ function renderSearchPanel() {
   close.addEventListener('click', () => { clearSearch(); renderDetail(); renderStats(); draw(); });
   head.appendChild(close);
   els.detail.appendChild(head);
-  els.detail.appendChild(make('div', 'gd-topic', `${hits.length} 个匹配`));
-  els.detail.appendChild(make('div', 'gd-hint', state.scope === 'domains'
+  const hitsTip = state.scope === 'domains'
     ? '点结果进入它的星系网络（或按回车进入第一个）。'
     : state.scope === 'outline'
       ? '在双链图谱里定位这个节点并选中（或按回车定位第一个）。'
-      : '点结果在图中定位；在文件夹分组里会选中分组并在下方列出成员。'));
+      : '点结果在图中定位；在文件夹分组里会选中分组并在下方列出成员。';
+  els.detail.appendChild(withTip(make('div', 'gd-topic', `${hits.length} 个匹配`), hitsTip));
   if (!hits.length) {
     els.detail.appendChild(make('div', 'gd-rel-empty', state.scope === 'outline'
       ? '当前双链图谱里没有匹配的节点（可以搜节点标题、标记名、分支名或外部文件名）。'
@@ -3378,29 +3389,34 @@ function renderDomainDetail(node) {
   if (incN) meta.appendChild(make('span', '', `${incN} 组跨领域链接 · ${incW} 条`));
   els.detail.appendChild(meta);
 
+  const direct = (d.fileCount || 0) <= DOMAIN_DIRECT_MAX;
+  const domainCtx = { domainKey: d.key, domainLabel: d.label, groupKey: null, groupLabel: null };
+  const expandTip = direct
+    ? `这个领域只有 ${d.fileCount} 个文件：进入后直接显示全部文件恒星。`
+    : `进入后按一级文件夹归成 ${state.domainGroups.get(d.key)?.length || 0} 个小星系。`;
+  const insideTip = direct
+    ? '已进入这个领域星系：周围直接是文件恒星。点文件进入它的星系网络；点上方层级返回。'
+    : '已进入这个领域星系：周围是文件夹小星系。点文件夹星系继续进入，或点上方层级返回。';
+
   const actions = make('div', 'gd-actions');
   if (expanded) {
     const back = make('button', 'btn', '↩ 回到全部星系');
     back.type = 'button';
+    back.dataset.tip = '镜头拉远，回到全部星系总览';
     back.addEventListener('click', () => exitDomainsToAll());
     actions.appendChild(back);
   } else {
     const btn = make('button', 'btn primary', `✦ 进入这个星系（${d.fileCount} 个文件）`);
     btn.type = 'button';
+    btn.dataset.tip = expandTip;
     btn.addEventListener('click', () => enterDomain(node.key));
     actions.appendChild(btn);
   }
   els.detail.appendChild(actions);
 
-  const direct = (d.fileCount || 0) <= DOMAIN_DIRECT_MAX;
-  const domainCtx = { domainKey: d.key, domainLabel: d.label, groupKey: null, groupLabel: null };
-  els.detail.appendChild(make('div', 'gd-hint', expanded
-    ? (direct ? '已进入这个领域星系：周围直接是文件恒星。点文件进入它的星系网络；点上方层级返回。' : '已进入这个领域星系：周围是文件夹小星系。点文件夹星系继续进入，或点上方层级返回。')
-    : (direct ? `这个领域只有 ${d.fileCount} 个文件：进入后直接显示全部文件恒星。` : `进入后按一级文件夹归成 ${state.domainGroups.get(d.key)?.length || 0} 个小星系。`)));
-
   if (direct) {
     const files = (state.data?.maps || []).filter((m) => m.domain === d.key).sort((a, b) => String(a.title || '').localeCompare(String(b.title || ''), 'zh'));
-    els.detail.appendChild(make('div', 'gd-section', `文件（${files.length}）`));
+    els.detail.appendChild(gdSection(`文件（${files.length}）`, expanded ? insideTip : '单击文件进入它的星系网络'));
     const list = make('div', 'gd-rel');
     for (const m of files) {
       const row = make('button', 'gd-rel-row');
@@ -3417,9 +3433,10 @@ function renderDomainDetail(node) {
     if (groups.length === 1) {
       // 只有一个文件夹：直接列出里面的文件，省一次点击
       const files = groups[0].files;
-      els.detail.appendChild(make('div', 'gd-section', `文件夹：${groups[0].label}（${files.length} 个文件）`));
-      const list = make('div', 'gd-rel');
       const MAX_ROWS = 60;
+      const shownLabel = files.length > MAX_ROWS ? `前 ${MAX_ROWS} / 共 ${files.length}` : `${files.length}`;
+      els.detail.appendChild(gdSection(`文件夹：${groups[0].label}（${shownLabel} 个文件）`, expanded ? insideTip : '单击文件进入它的星系网络'));
+      const list = make('div', 'gd-rel');
       const ctx = { domainKey: d.key, domainLabel: d.label, groupKey: groups[0].key, groupLabel: groups[0].label };
       for (const m of files.slice(0, MAX_ROWS)) {
         const row = make('button', 'gd-rel-row');
@@ -3431,10 +3448,9 @@ function renderDomainDetail(node) {
         list.appendChild(row);
       }
       els.detail.appendChild(list);
-      if (files.length > MAX_ROWS) els.detail.appendChild(make('div', 'gd-hint', `还有 ${files.length - MAX_ROWS} 个文件没列出，用上方搜索定位。`));
       return;
     }
-    els.detail.appendChild(make('div', 'gd-section', `下面的文件夹星系（${groups.length}）`));
+    els.detail.appendChild(gdSection(`文件夹星系（${groups.length} 个）`, (expanded ? insideTip + ' ' : '') + '点文件夹行：进入该领域星系并拉近到文件夹；也可以先进入领域再点画布上的文件夹星系。'));
     const list = make('div', 'gd-rel');
     for (const g of groups) {
       const row = make('button', 'gd-rel-row');
@@ -3449,7 +3465,6 @@ function renderDomainDetail(node) {
       list.appendChild(row);
     }
     els.detail.appendChild(list);
-    if (!expanded) els.detail.appendChild(make('div', 'gd-hint', '点文件夹行：进入该领域星系并拉近到文件夹；也可以先进入领域再点画布上的文件夹星系。'));
   }
 }
 
@@ -3488,11 +3503,11 @@ function renderGroupDetail(node) {
       actions.appendChild(sel);
     }
     els.detail.appendChild(actions);
-    els.detail.appendChild(make('div', 'gd-hint', isCore
-      ? '这是关联文件夹星系内部：周围是组内文件恒星（与当前文件有知识链接）。单击文件恒星看它和当前文件的「关联神经元」；双击文件恒星（或右侧按钮）进入那个文件的星系网络——一直钻到单个文件为止。点上方层级里的「文件」或按 Esc ↑ 回到上层。'
-      : '关联文件较多时按文件夹归组，避免几十上百个点挤在画布上。点文件夹星系拉近进入看组内文件；也可以直接从下面列表进入某个文件的星系网络。'));
-    els.detail.appendChild(make('div', 'gd-section', `组内文件（${files.length} 个 · 点一下进入它的星系网络）`));
     const MAX_ROWS = 80;
+    const shown = files.length > MAX_ROWS ? `前 ${MAX_ROWS} / 共 ${files.length}` : `${files.length}`;
+    els.detail.appendChild(gdSection(`组内文件（${shown} 个）`, isCore
+      ? '这是关联文件夹星系内部：周围是组内文件恒星（与当前文件有知识链接）。单击文件恒星看它和当前文件的「关联神经元」；双击文件恒星（或右侧按钮）进入那个文件的星系网络——一直钻到单个文件为止。点上方层级里的「文件」或按 Esc ↑ 回到上层。'
+      : '关联文件较多时按文件夹归组，避免几十上百个点挤在画布上。点文件夹星系拉近进入看组内文件；也可以直接从下面列表进入某个文件的星系网络。单击一行进入它的星系网络。'));
     const list = make('div', 'gd-rel');
     for (const m of files.slice(0, MAX_ROWS)) {
       const row = make('button', 'gd-rel-row');
@@ -3506,7 +3521,6 @@ function renderGroupDetail(node) {
       list.appendChild(row);
     }
     els.detail.appendChild(list);
-    if (files.length > MAX_ROWS) els.detail.appendChild(make('div', 'gd-hint', `还有 ${files.length - MAX_ROWS} 个文件没列出，可用上方搜索或在画布上放大查看。`));
     return;
   }
   // 领域内的文件夹星系（当前已进入）
@@ -3527,9 +3541,9 @@ function renderGroupDetail(node) {
   back.addEventListener('click', () => enterDomain(node.domainKey));
   actions.appendChild(back);
   els.detail.appendChild(actions);
-  els.detail.appendChild(make('div', 'gd-hint', '这是文件夹星系内部：周围是组内文件恒星。点文件进入它的跨文件星系网络；点上方层级 ↑ 可回到领域星系或全部星系。文件较多时默认不逐个显示文件名：滚轮放大或把鼠标悬停在恒星上即可看到。'));
-  els.detail.appendChild(make('div', 'gd-section', `组内文件（${files.length} 个）`));
   const MAX_ROWS = 80;
+  const shown = files.length > MAX_ROWS ? `前 ${MAX_ROWS} / 共 ${files.length}` : `${files.length}`;
+  els.detail.appendChild(gdSection(`组内文件（${shown} 个）`, '这是文件夹星系内部：周围是组内文件恒星。点文件进入它的跨文件星系网络；点上方层级 ↑ 可回到领域星系或全部星系。文件较多时默认不逐个显示文件名：滚轮放大或把鼠标悬停在恒星上即可看到。'));
   const list = make('div', 'gd-rel');
   const sorted = [...files].sort((a, b) => ((b.nodeCount || 0) - (a.nodeCount || 0)) || String(a.title || '').localeCompare(String(b.title || ''), 'zh'));
   for (const m of sorted.slice(0, MAX_ROWS)) {
@@ -3543,7 +3557,6 @@ function renderGroupDetail(node) {
     list.appendChild(row);
   }
   els.detail.appendChild(list);
-  if (files.length > MAX_ROWS) els.detail.appendChild(make('div', 'gd-hint', `还有 ${files.length - MAX_ROWS} 个文件没列出，用上方搜索定位。`));
 }
 
 function loadPairs(section, box, aId, bId) {
@@ -3649,7 +3662,17 @@ function renderFileDetail(node) {
     ? [...rel.values()].sort((a, b) => (b.strength - a.strength)
       || String(state.mapsById.get(a.mapId)?.title || '').localeCompare(String(state.mapsById.get(b.mapId)?.title || ''), 'zh'))
     : (cur ? [cur] : []);
-  els.detail.appendChild(make('div', 'gd-section', relFull ? `关联文件（${relList.length} 个 · 点一下在图中定位）` : '与当前文件'));
+  let relTip = '单击在图中定位这个文件；进入它的星系网络后可继续钻取。';
+  if (!relFull) {
+    if (inFileScope && !isCenter) {
+      relTip = '这个文件与当前主视图文件的关联条数；单击在图中定位当前文件。';
+    } else if ((state.data?.maps || []).length > RELATED_DIRECT_MAX) {
+      relTip = '关联文件较多，已按文件夹归成「关联文件夹星系」：点画布上的文件夹星系拉近进入，里面是组内文件恒星；再点 / 双击单个文件进入它的星系网络。单击某个文件恒星仍可在右侧看它与当前文件的神经元对应。点中心文件星系进入文件双链图谱。';
+    } else {
+      relTip = '点一个关联文件（画布上的恒星，或上面的「关联文件」列表）看它与当前文件具体哪些神经元在对应；双击或右侧按钮进入它的星系网络。点中心文件星系进入文件双链图谱。';
+    }
+  }
+  els.detail.appendChild(gdSection(relFull ? `关联文件（${relList.length} 个）` : '与当前文件', relTip));
   if (!relList.length) {
     els.detail.appendChild(make('div', 'gd-rel-empty', '这个文件暂时没有和其它文件建立跨文件知识链接。'));
   } else {
@@ -3675,18 +3698,12 @@ function renderFileDetail(node) {
   }
 
   if (inFileScope && !isCenter && cur) {
-    const section = make('div', 'gd-section', '关联神经元（读取中…）');
+    const section = gdSection('关联神经元（读取中…）', '每一对是「本文件里的神经元 → 对方文件里的神经元」；点任意一边可在主视图定位它。');
     els.detail.appendChild(section);
     const box = make('div', 'gd-pairs');
     box.appendChild(make('div', 'gd-pair-msg', '读取节点对应…'));
     els.detail.appendChild(box);
-    els.detail.appendChild(make('div', 'gd-hint', '每一对是「本文件里的神经元 → 对方文件里的神经元」；点任意一边可在主视图定位它。'));
     loadPairs(section, box, state.mapId, m.id);
-  } else if (inFileScope && isCenter && (state.data?.maps || []).length) {
-    const grouped = (state.data?.maps || []).length > RELATED_DIRECT_MAX;
-    els.detail.appendChild(make('div', 'gd-hint', grouped
-      ? '关联文件较多，已按文件夹归成「关联文件夹星系」：点画布上的文件夹星系拉近进入，里面是组内文件恒星；再点 / 双击单个文件进入它的星系网络。单击某个文件恒星仍可在右侧看它与当前文件的神经元对应。点中心文件星系进入文件双链图谱。'
-      : '点一个关联文件（画布上的恒星，或上面的「关联文件」列表）看它与当前文件具体哪些神经元在对应；双击或右侧按钮进入它的星系网络。点中心文件星系进入文件双链图谱。'));
   }
 }
 
@@ -3708,6 +3725,7 @@ function renderLinkNodeDetail(node) {
   meta.appendChild(make('span', '', `共 ${node.degree} 条双链`));
   if (node.mark) meta.appendChild(make('span', '', '🏷 已打标记'));
   meta.appendChild(make('span', '', isExt ? '↗ 属于其他文件' : `属于《${map.title || ''}》`));
+  meta.dataset.tip = '双链有方向：→ 这个节点指向对方；← 对方指向它；⇄ 双向；行内 mindlink:// 链接用虚线 / ⇢。单击下面任意一行可选中并居中那个节点；双击节点或在主视图定位。';
   els.detail.appendChild(meta);
   const actions = make('div', 'gd-actions');
   const go = make('button', 'btn primary', '🎯 在主视图定位这个神经元');
@@ -3724,7 +3742,6 @@ function renderLinkNodeDetail(node) {
   ref.addEventListener('click', () => openRefForMap(node.mapId, node.nodeId));
   actions.appendChild(ref);
   els.detail.appendChild(actions);
-  els.detail.appendChild(make('div', 'gd-hint', '双链有方向：→ 是这个节点指向对方，← 是对方指向它，⇄ 是双向；行内 mindlink:// 链接用虚线 / ⇢。点下面任意一行可选中并居中那个节点；双击节点或在主视图定位。'));
 
   // 从可见双链边汇总该节点的出链 / 入链
   const outRows = [];
@@ -3756,7 +3773,7 @@ function renderLinkNodeDetail(node) {
     return out;
   };
   const addList = (title, rows, emptyText) => {
-    els.detail.appendChild(make('div', 'gd-section', `${title}（${rows.length} 条）`));
+    els.detail.appendChild(gdSection(`${title}（${rows.length} 条）`, '单击某一行在图中选中并居中对方；双击节点或在主视图定位它。'));
     if (!rows.length) { els.detail.appendChild(make('div', 'gd-rel-empty', emptyText)); return; }
     const list = make('div', 'gd-rel');
     for (const r of rows.slice(0, 60)) {
@@ -3771,7 +3788,6 @@ function renderLinkNodeDetail(node) {
       list.appendChild(row);
     }
     els.detail.appendChild(list);
-    if (rows.length > 60) els.detail.appendChild(make('div', 'gd-hint', `还有 ${rows.length - 60} 条没列出。`));
   };
   addList('链接到（出链）', uniq(outRows), '这个节点没有指向其他节点的双链。');
   addList('被链接（入链）', uniq(inRows), '没有其他节点链接到这个节点。');
@@ -3781,7 +3797,7 @@ function renderMoreDetail(node) {
   els.detail.appendChild(detailHead('更多', node.color || '#7f9587'));
   els.detail.appendChild(make('div', 'gd-topic', node.topic));
   if (node.moreKind === 'groups') {
-    els.detail.appendChild(make('div', 'gd-hint', `这个领域的文件夹较多，画布只画出前 44 个文件夹星系；下面列出其余 ${node.groups?.length || 0} 个，点击进入。`));
+    els.detail.appendChild(gdSection(`其余文件夹星系（${node.groups?.length || 0} 个）`, '这个领域的文件夹较多，画布只画出前 44 个文件夹星系；下面列出其余部分，点击进入。'));
     const list = make('div', 'gd-rel');
     for (const g of node.groups || []) {
       const row = make('button', 'gd-rel-row');
@@ -3793,7 +3809,7 @@ function renderMoreDetail(node) {
     }
     els.detail.appendChild(list);
   } else {
-    els.detail.appendChild(make('div', 'gd-hint', `这个文件夹的文件较多，画布只画出前 80 个；下面列出其余 ${node.files?.length || 0} 个，点击进入它的星系网络。`));
+    els.detail.appendChild(gdSection(`其余文件（${node.files?.length || 0} 个）`, '这个文件夹的文件较多，画布只画出前 80 个；下面列出其余部分，点击进入它的星系网络。'));
     const list = make('div', 'gd-rel');
     const ctx = currentDomainsCtx();
     for (const m of (node.files || []).slice(0, 120)) {
@@ -4503,6 +4519,7 @@ function setupLiveSync() {
 }
 
 function boot() {
+  initHoverTips();
   updateNarrow();
   if (INIT_MAP_ID) {
     state.scope = INIT_SCOPE === 'outline' ? 'outline' : 'file';

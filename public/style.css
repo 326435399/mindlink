@@ -257,7 +257,14 @@ body.side-collapsed .sidebar-resizer { display: none; }
 #inspectorBody { padding: 0 14px; }
 .field { margin-top: 12px; }
 .field .label { font-size: 11px; font-weight: 600; color: var(--muted); letter-spacing: .3px; margin-bottom: 5px; }
-.label-tip { font-weight: 400; }
+.field .label[data-tip], .side-head span[data-tip], .img-meta[data-tip] { cursor: help; }
+/* 全局悬停提示（public/hover-tip.js）：替代常驻说明文字 */
+.ui-hover-tip {
+  position: fixed; z-index: 10000; max-width: 320px; padding: 7px 10px;
+  background: #22372b; color: #f4faf6; font-size: 12px; line-height: 1.65;
+  border-radius: 8px; box-shadow: 0 8px 24px rgba(20, 40, 28, .28);
+  pointer-events: none; white-space: normal; word-break: break-word;
+}
 .topic-text {
   padding: 8px 10px; background: var(--panel-2); border: 1px solid var(--border); border-radius: 8px;
   font-weight: 500; line-height: 1.5; word-break: break-word;

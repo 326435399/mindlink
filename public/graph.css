@@ -151,7 +151,7 @@ body.embed #gDock { display: none !important; }
   height: 28px; display: flex; align-items: center; justify-content: center; font-size: 11.5px; color: var(--g-accent-strong);
   background: var(--g-accent-soft); border: 1px dashed #a9cdb8; border-radius: 8px;
 }
-.gd-hint { font-size: 11px; color: var(--g-muted); margin-top: 8px; line-height: 1.7; }
+.gd-section[data-tip], .gd-meta[data-tip], .gd-path[data-tip], .gd-rel-empty[data-tip] { cursor: help; }
 .gd-section { font-size: 11px; font-weight: 600; color: #4c6555; letter-spacing: .3px; margin: 15px 0 6px; display: flex; align-items: center; gap: 5px; }
 .gd-section em { font-style: normal; font-weight: 400; color: var(--g-dim); }
 .gd-rel { display: flex; flex-direction: column; gap: 3px; }

@@ -1178,6 +1178,7 @@ async function main() {
         sel: document.getElementById('gScope').value,
         stats: document.getElementById('gStats').textContent,
         detail: document.getElementById('gDetail').textContent,
+        hasPathTip: Boolean(document.querySelector('#gDetail .gd-path[data-tip*="只显示跳转双链"]')),
       };
     });
     assert(oinfo.kinds === 'lnode' && oinfo.nodes >= 2 && oinfo.linkEdges >= 1 && oinfo.edges === oinfo.linkEdges, JSON.stringify({ ...oinfo, detail: undefined }));
@@ -1186,7 +1187,7 @@ async function main() {
     assert(oinfo.sel === 'outline' && /双链图谱/.test(oinfo.stats), JSON.stringify({ sel: oinfo.sel, stats: oinfo.stats }));
     assert(oinfo.crumbs.join('>') === 'all>domain>file>insideRoot' && oinfo.labels.some((x) => x.includes('双链图谱')), '双链图谱层级缺失：' + JSON.stringify(oinfo.labels));
     assert(oinfo.dir === 'in', '进入双链图谱应使用进入方向（in）：' + oinfo.dir);
-    assert(/文件双链图谱 · 信息预览/.test(oinfo.detail) && /只显示跳转双链/.test(oinfo.detail), '双链图谱右侧信息预览缺失');
+    assert(/文件双链图谱 · 信息预览/.test(oinfo.detail) && oinfo.hasPathTip, '双链图谱右侧信息预览缺失');
     // 悬停预览 + 单击双链节点 → 右侧显示出链 / 入链（恢复的「悬停预览 + 右侧信息预览」）
     const lnKey = await g.evaluate(() => window.__neuronGraph.state.nodes.find((n) => n.kind === 'lnode')?.id);
     const lp = await g.evaluate((k) => window.__neuronGraph.screenPos(k), lnKey);
@@ -3480,6 +3481,82 @@ async function main() {
     }
   });
 
+  await step('C39', '节点面板 / 网络图详情栏精简：常驻说明改为悬停 data-tip 提示；画布科学计数法 transform 下缩放不再把画布甩飞', async () => {
+    const meta = pick('', 'Maya汇总');
+    const pp = await newPage(`${realBase}/?mapId=${meta.id}`);
+    try {
+      await pp.waitForFunction(() => window.MindLinkHost && document.querySelectorAll('#map .me-tpc').length > 20, { timeout: 30000 });
+      await sleep(500);
+      const dom = await pp.evaluate(() => ({
+        labelTips: document.querySelectorAll('#inspector .label-tip').length,
+        hintInline: document.querySelectorAll('#inspector .hint-inline').length,
+        tipLabels: [...document.querySelectorAll('#inspector .field .label[data-tip]')].length,
+        hintText: document.getElementById('inspectorEmpty')?.textContent || '',
+      }));
+      assert(dom.labelTips === 0 && dom.hintInline === 0 && dom.tipLabels >= 8 && !/统一约定/.test(dom.hintText), '节点面板精简不符合：' + JSON.stringify(dom));
+      await pp.evaluate(() => {
+        const el = document.querySelector('#inspector .label[data-tip]');
+        const r = el.getBoundingClientRect();
+        el.dispatchEvent(new MouseEvent('mouseover', { bubbles: true, clientX: r.left + 4, clientY: r.top + 4 }));
+      });
+      await sleep(260);
+      const tip = await pp.evaluate(() => {
+        const t = document.getElementById('uiHoverTip');
+        return t ? { hidden: t.classList.contains('hidden'), text: t.textContent } : null;
+      });
+      assert(tip && !tip.hidden && /标签/.test(tip.text), '节点面板悬停提示未显示：' + JSON.stringify(tip));
+      // 画布 transform 含科学计数法（宽度适配时浮点误差会出现 e-14px）：缩放进去再缩回来应回到原位，不能被误读成 (0,0)
+      const blank = await pp.evaluate(async () => {
+        const canvas = document.querySelector('#map .map-canvas');
+        const m = window.__mindlink.mind;
+        canvas.style.transformOrigin = '0 0';
+        canvas.style.transform = 'translate3d(2.84217e-14px, 200px, 0px) scale(0.6)';
+        m.scaleVal = 0.6;
+        const container = document.querySelector('#map .map-container');
+        container.dispatchEvent(new WheelEvent('wheel', { deltaY: -100, ctrlKey: true, clientX: 500, clientY: 400, bubbles: true, cancelable: true }));
+        await new Promise((r) => setTimeout(r, 180));
+        const mid = { transform: canvas.style.transform, scale: m.scaleVal };
+        container.dispatchEvent(new WheelEvent('wheel', { deltaY: 100, ctrlKey: true, clientX: 500, clientY: 400, bubbles: true, cancelable: true }));
+        await new Promise((r) => setTimeout(r, 180));
+        const t = canvas.style.transform;
+        const parse = (raw) => {
+          const mt = /translate3d\(([-\d.e+]+)px,\s*([-\d.e+]+)px/.exec(raw);
+          const ms = /scale\(([-\d.e+]+)\)/.exec(raw);
+          return { x: mt ? Number(mt[1]) : NaN, y: mt ? Number(mt[2]) : NaN, scale: ms ? Number(ms[1]) : NaN };
+        };
+        return { mid, back: parse(t), raw: t, hasExp: /(?:translate3d|scale)\([^)]*\d(?:\.\d+)?e[+-]?\d/i.test(t) };
+      });
+      assert(blank.mid.scale > 0.65 && blank.mid.scale < 0.75, '缩放未生效：' + JSON.stringify(blank.mid));
+      assert(Math.abs(blank.back.x) < 0.6 && Math.abs(blank.back.y - 200) < 0.6 && Math.abs(blank.back.scale - 0.6) < 0.02 && !blank.hasExp, '科学计数法 transform 下缩放把画布甩飞：' + JSON.stringify(blank));
+      const gp = await newPage(`${realBase}/graph?mapId=${meta.id}&scope=outline`);
+      let gdom = null;
+      let gtip = null;
+      try {
+        await gp.waitForFunction(() => window.__neuronGraph && document.getElementById('gDetail')?.children.length > 0, { timeout: 30000 });
+        await sleep(500);
+        gdom = await gp.evaluate(() => ({
+          hints: document.querySelectorAll('#gDetail .gd-hint').length,
+          tips: document.querySelectorAll('#gDetail [data-tip]').length,
+        }));
+        assert(gdom.hints === 0 && gdom.tips >= 1, '网络图详情栏精简不符合：' + JSON.stringify(gdom));
+        gtip = await gp.evaluate(async () => {
+          const el = document.querySelector('#gDetail [data-tip]');
+          const r = el.getBoundingClientRect();
+          el.dispatchEvent(new MouseEvent('mouseover', { bubbles: true, clientX: r.left + 3, clientY: r.top + 3 }));
+          await new Promise((res) => setTimeout(res, 260));
+          const t = document.getElementById('uiHoverTip');
+          return t ? { hidden: t.classList.contains('hidden'), text: t.textContent } : null;
+        });
+        assert(gtip && !gtip.hidden && gtip.text.length > 5, '网络图悬停提示未显示：' + JSON.stringify(gtip));
+      } finally {
+        await gp.close().catch(() => {});
+      }
+      return `节点面板 ${dom.tipLabels} 处悬停提示（0 常驻说明）· 科学计数法 transform 缩放后回到 (${blank.back.x}, ${blank.back.y}) scale ${blank.back.scale} · 网络图详情 ${gdom.tips} 处悬停提示（0 gd-hint）`;
+    } finally {
+      await pp.close().catch(() => {});
+    }
+  });
+
   // ============================================================
   beginGroup('D. 真实库只读：Maya汇总 媒体卡片与文档预览（浏览器）');
   await step('D1', '真实 Maya汇总：文档单元格 / 视频卡片 / 图片节点渲染', async () => {
@@ -3610,6 +3687,7 @@ async function main() {
         crumbs: g.crumbKinds(),
         dir: g.lastDir(),
         detail: document.getElementById('gDetail').textContent,
+        hasPathTip: Boolean(document.querySelector('#gDetail .gd-path[data-tip*="只显示跳转双链"]')),
       };
     });
     assert(inside.lnode && inside.linkEdges && inside.nodes > 50 && inside.nodes === inside.counts.linkedNodes && inside.edges === inside.counts.links, JSON.stringify({ ...inside, detail: undefined }));
@@ -3617,7 +3695,7 @@ async function main() {
     assert(inside.counts.localNodes > 0 && inside.counts.externalNodes > 0 && inside.counts.truncated === true && inside.counts.totalLinks > inside.counts.links, 'Maya汇总应包含本文件 + 外部节点并截断显示');
     assert(/双链图谱/.test(inside.stats) && /显示双链最密集部分/.test(inside.stats), inside.stats);
     assert(inside.crumbs.join('>') === 'all>domain>file>insideRoot' && inside.dir === 'in', JSON.stringify(inside.crumbs));
-    assert(/文件双链图谱 · 信息预览/.test(inside.detail) && /只显示跳转双链/.test(inside.detail), '双链图谱信息预览缺失');
+    assert(/文件双链图谱 · 信息预览/.test(inside.detail) && inside.hasPathTip, '双链图谱信息预览缺失');
     // 悬停 + 单击双链节点 → 右侧出链 / 入链（主视图定位按钮在）
     const firstLn = await p2.evaluate(() => window.__neuronGraph.state.nodes.find((n) => n.kind === 'lnode' && n.degree >= 1)?.id);
     const lnp = await p2.evaluate((k) => window.__neuronGraph.screenPos(k), firstLn);

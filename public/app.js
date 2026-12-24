@@ -11,6 +11,8 @@ import {
   diffRuns,
 } from '/static/rich-runs.js';
 import { assetPathOf, openWithSystemApp } from '/static/open-utils.js';
+import { parseCanvasTransform, formatCanvasTransform } from '/static/view-transform.js';
+import { initHoverTips } from '/static/hover-tip.js';
 import { PERSONAL_TEMPLATES, buildTemplateData } from '/static/templates.js';
 import { createDock } from '/static/dock.js';
 import {
@@ -883,23 +885,18 @@ function destroyMind() {
 const VIEW_ORIGIN = '0 0';
 
 function readCanvasView() {
-  const raw = getMapTransformEl()?.style.transform || '';
-  const t = raw.match(/translate(?:3d)?\(\s*(-?[\d.]+)px,\s*(-?[\d.]+)px/);
-  const s = raw.match(/scale\(\s*([\d.]+)\s*\)/);
-  return {
-    x: t ? Number(t[1]) : 0,
-    y: t ? Number(t[2]) : 0,
-    scale: s ? Number(s[1]) : (mind?.scaleVal || 1),
-  };
+  return parseCanvasTransform(getMapTransformEl()?.style.transform || '', mind?.scaleVal || 1);
 }
 
 function applyCanvasView(x, y, scale) {
   if (!mind) return;
   const c = getMapTransformEl();
   if (!c) return;
+  const nextScale = Number(scale);
+  const s = Number.isFinite(nextScale) && nextScale > 0 ? nextScale : 1;
   c.style.transformOrigin = VIEW_ORIGIN;
-  c.style.transform = `translate3d(${x}px, ${y}px, 0) scale(${scale})`;
-  mind.scaleVal = scale;
+  c.style.transform = formatCanvasTransform(x, y, s); // 归一化：坐标不出现科学计数法
+  mind.scaleVal = s;
 }
 
 function zoomCanvasTo(next, pivot) {
@@ -924,10 +921,12 @@ function zoomCanvasTo(next, pivot) {
 const MIN_FIT_SCALE = 0.45; // 超大图不要把整张图缩成一条线：保底缩放到根节点可读，再让用户自己平移 / 缩放
 function fitCanvasView() {
   if (!mind?.container || !mind.nodes?.isConnected) return;
-  const cw = mind.container.clientWidth || 1;
-  const ch = mind.container.clientHeight || 1;
-  const nw = mind.nodes.offsetWidth || 1;
-  const nh = mind.nodes.offsetHeight || 1;
+  const cw = mind.container.clientWidth;
+  const ch = mind.container.clientHeight;
+  if (cw < 20 || ch < 20) return; // 面板隐藏 / 尚未布局：不算出错误缩放，等显示后（onShow）再适配
+  const nw = mind.nodes.offsetWidth;
+  const nh = mind.nodes.offsetHeight;
+  if (nw < 20 || nh < 20) return;
   const fit = Math.min(1, cw / nw, ch / nh);
   if (fit < MIN_FIT_SCALE) {
     // 整图太大：保持可读缩放，并把根节点放在视野中央（拖动 / 滚轮继续浏览）
@@ -1916,9 +1915,9 @@ function renderImageSection(node) {
     });
     els.nodeImageBox.appendChild(preview);
     const isGif = /\.gif(\?|$)/i.test(img.url);
-    els.nodeImageBox.appendChild(
-      make('div', 'img-meta', `已嵌入 ${img.width}×${img.height}${isGif ? ' · GIF 动图' : ''} · 单击 / Shift+单击：资料窗口查看 · 右键：本地程序打开`)
-    );
+    const imgMeta = make('div', 'img-meta', `${img.width}×${img.height}${isGif ? ' · GIF' : ''}`);
+    imgMeta.dataset.tip = '已嵌入节点图片 · 单击：原位放大 · Shift+单击：用系统默认程序打开 · 右键：更多';
+    els.nodeImageBox.appendChild(imgMeta);
     els.btnRemoveImage.classList.remove('hidden');
   } else {
     els.nodeImageBox.appendChild(make('div', 'img-empty', '还没有图片'));
@@ -3791,7 +3790,7 @@ async function loadBacklinks(nodeId) {
       .filter((l) => l.type === 'node')
       .map((l) => `${l.mapId}:${l.nodeId}`));
     const oneWay = backlinks.filter((b) => !outSet.has(`${b.mapId}:${b.nodeId}`));
-    if (!oneWay.length) return renderLinkEmpty(els.backLinks, '没有单向引用它的节点（双向链接见上方出链）');
+    if (!oneWay.length) return renderLinkEmpty(els.backLinks, '没有单向引用的节点');
     for (const b of oneWay) {
       const row = make('div', 'link-row');
       const labelBox = make('div', 'lr-label');
@@ -3937,11 +3936,11 @@ async function loadMentions(nodeId) {
     const mentions = Array.isArray(data?.mentions) ? data.mentions : [];
     const terms = Array.isArray(data?.terms) ? data.terms : [];
     if (!terms.length) {
-      renderLinkEmpty(boxEl, '标题少于 2 个字且没有别名，无法按名称匹配提及');
+      renderLinkEmpty(boxEl, '标题少于 2 个字，无法匹配提及');
       return;
     }
     if (!mentions.length) {
-      renderLinkEmpty(boxEl, '没有未链接的提及（按标题与别名在全部 Neuron 中查找）');
+      renderLinkEmpty(boxEl, '没有未链接的提及');
       return;
     }
     if (data.total > mentions.length) {
@@ -8174,10 +8173,10 @@ async function reloadCurrentMapFromServer(mapId, { preserveView = true, reason =
     // mountMind 会 scaleFit，把本窗口原来看到的位置 / 缩放还原回去
     const mapEl = getMapTransformEl();
     if (preserveView && oldTransform && mapEl) {
-      const m = /scale\(([\d.]+)\)/.exec(oldTransform);
-      if (m && mind) mind.scaleVal = Number(m[1]);
+      const parsed = parseCanvasTransform(oldTransform, mind?.scaleVal || 1);
+      if (mind) mind.scaleVal = parsed.scale;
       mapEl.style.transformOrigin = VIEW_ORIGIN;
-      mapEl.style.transform = oldTransform;
+      mapEl.style.transform = formatCanvasTransform(parsed.x, parsed.y, parsed.scale);
       state.autoFitView = wasAutoFit; // 同步刷新不是用户手动平移：保留原来的「自动适应」状态
     }
     await nextFrame();
@@ -8289,6 +8288,7 @@ function setupSync() {
 
 async function boot() {
   initRefModeUI();
+  initHoverTips();
   bindEvents();
   setupUnsavedGuard();
   applyEditModeUI();
