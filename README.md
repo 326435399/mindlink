@@ -159,11 +159,10 @@ npm test           # 仓库层 + HTTP 接口 + 网络图 + SSE 同步测试
 
 ### 未做 / 后续
 - 未链接提及、标签聚合视图、别名
-- 导出 PNG/SVG/Markdown、Markdown 大纲导入、高级搜索语法（tag:/file:/OR）
+- 导出 PNG/SVG、Markdown 大纲导入、高级搜索语法（tag:/file:/OR）
 - 冲突合并（当前是服务端后写覆盖 + 其它窗口自动重读；同一节点同时改可能后保存者胜出）
 - 历史版本只按「保存前自动存快照 + 保留 15 天」提供（没有手动打标签 / 对比两版差异 / 手动清理入口）；`.history.git` 占用大小暂未在界面显示（需要时可手动删掉整个 `.history.git` 目录，不影响脑图）
 
-- **随机抽卡复习（顶栏 `🎴 抽卡`）**：像抽卡一样随机抽节点先回想再看答案（备注 / 子节点 / 标签 / 附件数）；范围可选 **当前图 / 全库 / 部分库（按文件夹勾选，含子文件夹）**；本轮不重复抽，选「没记住 / 记住了」统计本轮命中，空格看答案 / 抽下一张、Esc 关闭；可一键「在脑图中定位」该节点。接口 `POST /api/review/cards`（服务端按范围随机、加权选图、`exclude` 去重）
 - **导出 Markdown**：`文件 ▾ → 导出 Markdown…` 导出当前 Neuron 整棵（`#` 标题层级 + 备注引用 + 子节点 + 标签 + 附件链接 + 超链接）；节点右键 `📝 导出 Markdown（当前分支）` 只导出该节点子树（根为该节点）；接口 `GET /api/export/markdown?mapId=&nodeId=`；浏览器走文件保存框 / 下载
 
 ## 数据格式
@@ -282,10 +281,10 @@ docs/台账.md             踩坑与正确做法台账
 
 ## 验证记录（2026-12-24，最新）
 
-- **第 35 轮（0.3.8 续：随机抽卡复习 + Markdown 导出）：**
-  - **随机抽卡**：`server/vault.js` 新增 `randomCards({scope, mapId, folders, count, exclude})`（map / all / folders 含子文件夹，按节点数加权随机；排除已抽避免一轮重复；返回 `mapId/mapTitle/nodeId/topic/path/note/children/tags/mediaCount`）；`server/http.js` 新增 `POST /api/review/cards`；顶栏新增 `#btnReview`「🎴 抽卡」打开 `#reviewModal`：范围三选一（当前图 / 全库 / 部分库按文件夹勾选 + 搜索筛选）、卡片正反面、`😵 没记住 / 😎 记住了` 统计、`🔀 再抽一张 / ↻ 重新开始`、空格 / Esc 快捷键、「在脑图中定位」；不写入任何数据。
+- **第 35 轮（0.3.8 续：Markdown 导出；随机抽卡复习已按用户要求移除）：**
   - **Markdown 导出**：`vault.exportMarkdown(mapId, nodeId?)`（标题层级、备注引用、标签、附件链接、hyperLink）；`GET /api/export/markdown`；`文件 ▾ → 导出 Markdown…`（菜单现 9 项）与节点右键 `#ml-ctx-md`「导出 Markdown（当前分支）」；E2E C26 菜单断言已同步。
-  - 测试：`npm test` **92/92**（新增 `test/review-markdown.test.js` 2 项：范围 / 抽完一轮 / exclude 去重 / 部分库根目录与子文件夹；Markdown 整图 / 子树 / 错误语义）；`node tools/e2e-full.mjs` **63/63**；无头浏览器实测：当前图抽卡→看答案→记住了→再抽，部分库勾选文件夹→抽到卡，Esc 关闭，文件菜单 9 项，0 pageerror。
+  - 测试：`npm test` **91/91**（`test/markdown-export.test.js` 1 项：整图 / 子树 / 错误语义）；`node tools/e2e-full.mjs` **63/63**。
+  - 说明：曾实现的「随机抽卡复习」（`randomCards` / `POST /api/review/cards` / 顶栏 `🎴 抽卡` / `#reviewModal`）已整体撤销，只保留 Markdown 导出。
 
 - **第 34 轮（0.3.8 续：个人模板库 + 音频资产）：**
   - **模板库**：新增 `public/templates.js`（`PERSONAL_TEMPLATES` 12 个：读书笔记 / 课程讲座 / 考试复习 / 学习路线 / 周报月报 / 项目复盘 / 会议纪要 / SOP 清单 / 决策对比 / 旅行规划 / 装修采购 / 年度目标；`buildTemplateData` 生成 MindElixir data，节点 id 每次唯一）；`文件 ▾` 新增 `#fm-template`「🧩 从模板新建…」（共 8 项），弹窗 `#templateModal` 复用列表弹窗骨架列出模板，点「使用」→ POST 建图 → PUT 写入模板数据 → 打开新图；单测 `test/templates.test.js`。
