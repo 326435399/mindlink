@@ -48,7 +48,7 @@ npm test           # 仓库层 + HTTP 接口 + 星空图谱 + SSE 同步测试
 | 产品名与术语口径 | 产品名定为 **Weave**（窗口标题 / 浏览器标签 / 打包名 / 文档统一为 Weave；图标沿用作者的 Unity Architect 图标）；默认主视图叫 **知识图谱**，星系视图叫 **星空图谱**；XMind 只作为兼容导入格式出现，Weave 自己的单文件格式是 **`.lcyx`**。内部兼容标识保留：`mindlink://` 行内链接方案、`.mind.json` 文件、`X-MindLink-Client` 请求头、`neuron:*` 事件名与旧备份 manifest `MindLink`，已有 vault 无需迁移 |
 | 🏷 打标记 = 星空图谱最终节点 | 右键节点「打标记」后该节点在星空图谱「当前文件 · 双链图谱」里作为**最终节点（终点）**：默认不展开它的子树、也不沿它继续向外展开双链，可防止星图过于庞大；指向它的链接仍保留，即使没有任何链接也会作为孤立最终节点显示。星空图谱顶栏勾选「展开标记节点」（`/api/graph?scope=outline&mapId=…&expandMarks=1`）可临时恢复完整双链；知识图谱里仍显示 🏷 角标，节点自身与父子层级不受影响 |
 | 节点右键快捷查看（星空图谱 / 参考窗） | 节点右键新增：**「✦ 在星空图谱中显示」** → 打开独立星空图谱（`/graph?scope=outline&mapId=…&node=…`）并定位、选中、居中该节点；即使它没有任何双链也会作为孤立节点显示（`vault.graph({ scope:'outline', mapId, node })` → `_graphOutline(mapId, includeNodeId)`）。**「🪟 在参考窗中打开（居中显示）」** → 新开完整参考窗口（`/?ref=1&mapId=…&nodeId=…`）并居中聚焦该节点。适合快速在星空图谱 / 参考窗里选参考资料 |
-| 视频学习工具台（片段 / 逐帧 / 截图） | 本地视频附件可保存大量片段：`media[].regions = [{ id, label, start, end, parent?, thumb? }]`（**最多 2000 个**，支持「在已切开的片段里继续切」——`parent` 指向父片段形成嵌套切片，子片段范围必须在父片段内，最多嵌套 8 层；**片段只是原视频时间区间引用，不复制视频**）。节点内视频与资料窗口视频下方都有工具台：`◀帧 / 帧▶` 按帧率逐帧前后（自动探测帧率，默认 30fps）、`设起点` + `设终点` 新建片段（选中片段时为子片段；`✕` 取消选中回顶层；无 pending 时设终点可改当前片段终点）、`🔁 循环`（到终点回到起点继续播）、`⇤ 开头 / 结尾 ⇥`、`📷 截图`（当前帧 PNG 复制到剪贴板，不可用时下载 PNG）。每个片段自动截取**第一帧作缩略图**，标签显示缩略图 + 名称 + 起止时间，子片段缩进显示在父片段下；双击标签或点「＋ 片段」打开编辑器（批量改名称 / 起止 / 试播 / 删除，保留嵌套并给缺图片段补缩略图） |
+| 视频片段子节点（学习切片） | 本地视频节点的学习工具台把原视频按时间切成**子节点**：`◀帧 / 帧▶` 逐帧前后（自动探测帧率，默认 30fps）、`设起点` + `设终点` 会在当前节点下生成一个「片段子节点」`media[].clip = { start, end }`（子节点视频与父节点**共用同一份原视频**，不复制文件；只播放这一段，到终点自动暂停，开循环则回到起点继续播）；在片段子节点里继续设起点 / 设终点，就能继续切出更小的孙节点，形成视频解析树，每个片段节点下都可以继续写笔记 / 贴截图。片段子节点自动带第一帧封面 `poster` 和 `🎬 片段 起止` 徽标；`⇤ 开头 / 结尾 ⇥` 跳片段首尾、`🔁 循环`、`📷 截图`（当前帧 PNG 复制到剪贴板，同时写入 `text/html`，不可用时下载 PNG）、`✕` 放弃未完成起点。旧版 `media[].regions` 区域标签仍兼容显示 / 编辑，并可点「⇄ 转为子节点」一次性转成片段子节点树（保留父子嵌套，最多 2000 个）。**粘贴截图**：选中节点直接 `Ctrl+V`、正在编辑节点标题（`#input-box`）时 `Ctrl+V`、正在写备注时 `Ctrl+V` 都会把截图嵌入该节点（`node.image`）；截图从剪贴板取图支持 `items` / `files` / HTML `data:image` 三种来源。资料窗口与右侧附件同样只播片段区间（资料窗口 key 含 clip 区间） |
 | 视频字幕（.srt / .vtt） | 资料窗口视频工具栏 **「💬 加载字幕… / 更换字幕…」**：选本地 `.srt` / `.vtt` → 自动转成 WebVTT（UTF-8；GBK 中文字幕自动按 GB18030 兜底识别）→ 保存为 `assets/*.vtt` 并记到 `media[].subtitle = { url, name }` → 节点内播放与资料窗口播放都挂 `<track kind="subtitles">`（默认显示，可在控制条开关 CC）；字幕 chip 的 × 可移除、工具栏可更换 |
 | 界面说明收纳（悬停提示） | 节点面板与星空图谱详情栏不再常驻大段说明文字：说明改为全局悬停气泡 `data-tip`（`public/hover-tip.js`，70ms 出现、自动避让边缘、Esc / 滚动 / 点击隐藏）；字段名 `标签 / 别名 / 图片 / 视频·音频与文档 / 备注 / 出链 / 反向链接 / 未链接提及` 与各按钮、星空图谱小标题都带提示，更详细说明在本 README 与 `docs/使用说明.md`。输入框 placeholder 只留最短提示（添加标签… / 添加别名…）；空态只留一句状态 |
 | 画布缩放 / 打开空白修复 | `public/view-transform.js`：旧 `readCanvasView` 用正则 `[\d.]+` 解析 `.map-canvas` 的 transform，宽度适配时浮点误差会让坐标变成科学计数法（如 `2.84217e-14px`）导致整段失配、平移被读成 (0,0)，下一次缩放 / 聚焦 / 居中按错误坐标算把画布甩出视野（看起来空白，重新点开才恢复）。现用 `parseCanvasTransform`（支持科学计数法 / `matrix` / `matrix3d` 与回退）读取，`formatCanvasTransform` 归一化输出（坐标保留 2 位、极小值归零，不出现 e 记号）；`fitCanvasView` 在容器 <20px（隐藏 / 未布局）时跳过，`reloadCurrentMapFromServer` 恢复视图也走解析归一 |
@@ -255,7 +255,7 @@ public/dock.css          停靠布局、资料窗口（.docp-*）、File/窗口/
 public/app.js            前端交互：编辑、跳转、反链、搜索、导入、参考窗、SSE 同步、聚焦、画布视图、资料窗口、底部书签页（回收站 / 历史版本列表弹窗共用 openListDialog 骨架）
 public/view-transform.js  画布 transform 解析与归一化（科学计数法 / matrix 兼容，防缩放后空白）
 public/hover-tip.js      全局 data-tip 悬停提示（替代常驻说明文字）
-public/video-study.js    视频区域标签（片段时间解析 / 清洗）与字幕（SRT→WebVTT、GBK 兜底）
+public/video-study.js    视频片段区间 / 旧版区域标签（时间解析、清洗、嵌套校验）与字幕（SRT→WebVTT、GBK 兜底）
 public/guide.html         新手指引页（功能卡 / 快捷键 / 范例知识图谱入口；可独立窗口或拼入面板）
 public/demo/              范例知识图谱的演示素材（图片 / 视频 / 文档）
 public/rich-runs.js      行内富文本片段纯函数
@@ -265,7 +265,7 @@ public/graph.css         星空图谱样式（浅绿主题）
 public/player.html       独立视频播放页（支持「拼入主窗口」）
 test/vault.test.js       仓库层测试（rich/media、文档预览、备份往返、书签持久化与清理）
 test/view-transform.test.js 画布 transform 解析 / 格式化测试（科学计数法、matrix 往返）
-test/video-study.test.js   视频区域标签清洗 + 字幕 SRT→VTT / 编码兜底 + Vault 保存往返测试
+test/video-study.test.js   视频片段区间 / 区域标签清洗 + 字幕 SRT→VTT / 编码兜底 + Vault 片段与封面保存往返测试
 test/history.test.js     历史版本（git 仓库）测试（快照 / 60s 间隔 / 15 天过期与 gc 回收 / 恢复 / 错误语义）
 test/history-http.test.js 历史版本接口测试（GET 列表 / POST 恢复 / 400·404·405 语义）
 test/http.test.js        接口测试（Range、预览、备份导出恢复）
@@ -311,6 +311,12 @@ docs/台账.md             踩坑与正确做法台账
 - **自写确定式环形 / 扇形布局 + Canvas 星系绘制**：星空图谱不需要引入 d3 或物理模拟；每个星系层只排当前这一层的节点，层级切换用镜头平滑缩放转场
 
 ## 验证记录（2026-12-24，最新）
+
+- **第 40 轮（0.5.0：视频片段 = 子节点，可继续嵌套拆分 + 截图粘贴进节点）：**
+  - **片段子节点**：`media[].clip = { start, end }` + `poster`；`public/video-study.js` 新增 `normalizeVideoClip / videoClipBounds / formatClipTime`；`server/vault.js` `sanitizeMedia` 保留 / 校验 `clip`（0≤start<end≤24h）与 `poster`（仅 `/assets/`）；`public/materials.js` 视频 `buildDocSpec` 保留 clip 等字段、`materialPanelKey` 把 clip 区间纳入 key（同一原视频的多个片段在资料窗口互不覆盖）；`public/app.js` 新增 `attachVideoClipGuard`（只播 `[start,end]`：首次加载摆到起点、拖出区间自动夹回、到终点暂停 / 循环回起点；`armed` 标志防止播放结束后延迟 `canplay` 把画面拉回起点）、`createSegmentChildNode`（`mind.addChild` 生成子节点并滚动居中 + 脉冲提示）、`convertRegionsToChildNodes`（旧版区域标签一键转为子节点树，保留父子嵌套）。`set-start` / `set-end` 改为生成子节点，旧版 `regions` 只保留兼容显示 / 编辑 / 转换；节点内与资料窗口视频都挂 `attachVideoClipGuard`；右侧附件列表显示片段区间；`renderNodeMedia` 重建签名加入 `clip / poster`。
+  - **截图粘贴修复**：`clipboardImageFile`（`clipboardData.items` → `files` → HTML `data:image` 兜底）；`paste` 监听支持三种场景：选中节点直接粘贴、正在编辑节点标题（先 `blur` 提交标题再贴进该节点）、正在写备注时把截图嵌入当前节点；`captureFrameForClipboard` 复制时同时写入 `image/png` 与 `text/html`（data URL），其它软件与贴回 Weave 都更稳。
+  - **测试**：`npm test` **107/107**（`test/video-study.test.js` 新增片段区间 / 封面清洗 2 项）；E2E C40 重写（子节点片段 0.02–1.4s 自动停在终点 + 循环、片段内继续切孙节点 0.4–0.9s、越界起点被拒、封面落盘、资料窗口守卫区间、选中 / 编辑标题粘贴截图落盘）并全量通过；`dist/Weave-0.5.0-win-x64.exe` 打包 + 桌面冒烟。
+
 
 
 - **第 38 轮（0.3.9：节点右键星空图谱直达 / 参考窗居中 + 视频区域标签 + 本地字幕 + 术语更名与口径统一）：**
