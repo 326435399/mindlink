@@ -314,7 +314,7 @@ docs/台账.md             踩坑与正确做法台账
 
 - **第 41 轮（0.5.1：片段自定义控制条只覆盖片段时长 + 继承父视频尺寸/字幕 + 字幕按钮 + 移除未链接提及 UI）：**
   - **片段自定义控制条**：原生 `<video controls>` 只能显示整段原视频（如 15:57）与整条进度条；片段子节点 / 资料窗口片段视频改用 `buildClipControls`：`video.controls = false`，自定义控制条 `.clip-ctl`（播放 / 暂停、相对时间 `0:00 / 0:28.3`、只覆盖片段时长的进度条 `0 ~ end-start`、CC 字幕开关、静音、全屏）+ 居中大播放键 `.clip-bigplay`；点画面播放 / 暂停；进度条拖动映射回原视频绝对时间 `start + rel`；与 `attachVideoClipGuard`、循环、逐帧、跳转、`vclip-chip` 联动；CSS `.clip-mode` 含全屏样式。
-  - **继承父节点设置**：`createSegmentChildNode` / `convertRegionsToChildNodes` 复制父视频 `width / height`（显示尺寸）与 `subtitle`；父节点加载字幕后自动同步给已有片段 / 孙片段（已单独设过字幕的不覆盖），移除字幕同步移除；片段节点 `.ml-video-wrap` 高度自适应（视频本身保持父尺寸，控制条占额外高度）。
+  - **继承父节点设置**：`createSegmentChildNode` / `convertRegionsToChildNodes` 复制父视频 `width / height`（显示尺寸）与 `subtitle`；`effectiveVideoMeta` 让 0.5.0 之前创建的旧片段节点也在渲染时自动继承祖先视频尺寸 / 字幕；父节点加载字幕 / 移除字幕同步到片段 / 孙片段（单独设过的不覆盖）；父视频拖动调整大小时同步跟随已有片段（单独拖过不同尺寸的片段保持不动）；片段节点 `.ml-video-wrap` 高度自适应（视频本身保持父尺寸，控制条占额外高度）。
   - **字幕入口**：学习工具台新增 **`💬 字幕` / `💬 换字幕`** 按钮（节点内直接加载本地 `.srt` / `.vtt`）；资料窗口工具栏入口保留。
   - **移除未链接提及 UI**：`public/index.html` 删除「未链接提及」字段与 `#unlinkedMentions`；`app.js` 删除 `loadMentions` 及刷新调用；`style.css` 清理 `.mention-*`；后端 `/api/mentions` 与 `test/organize.test.js` 保留。
   - **测试**：`npm test` **107/107**；`e2e-full` **66/66**（C38 改为断言未链接提及区块已移除；C40 增加自定义控制条、进度条映射、播放按钮、尺寸 / 字幕继承、CC 开关、资料窗口控制条断言）；`dist/Weave-0.5.1-win-x64.exe` 打包 + 桌面冒烟。

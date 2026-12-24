@@ -3165,6 +3165,17 @@ function startVideoResize(e, wrap, handle) {
     if (nextW === startW && nextH === startH) return;
     item.width = nextW;
     item.height = nextH;
+    // 父视频调整大小后：它的片段子节点（含孙片段）一起跟随（自己单独拖过不同尺寸的片段保持不动）
+    let followed = 0;
+    eachClipDescendantMedia(node, item.url, (m) => {
+      const hasOwn = Number(m.width) > 0 || Number(m.height) > 0;
+      if (!hasOwn || (Number(m.width) === startW && Number(m.height) === startH)) {
+        m.width = nextW;
+        m.height = nextH;
+        followed++;
+      }
+    });
+    if (followed) scheduleApply();
     if (state.selectedNodeId !== node.id) {
       state.selectedNodeId = node.id;
       try { mind?.selectNode(tpc, false); } catch { /* ignore */ }
@@ -3173,7 +3184,7 @@ function startVideoResize(e, wrap, handle) {
     scheduleSave();
     scheduleRelink();
     syncImageResizer();
-    toast(`视频已调整为 ${nextW}×${nextH}`);
+    toast(followed ? `视频已调整为 ${nextW}×${nextH}（${followed} 个片段子节点同步）` : `视频已调整为 ${nextW}×${nextH}`);
   };
   handle.addEventListener('pointermove', onMove);
   handle.addEventListener('pointerup', onUp);
@@ -3278,6 +3289,31 @@ function findMediaOwnerForItem(item) {
 
 function getVideoClip(item) {
   return normalizeVideoClip(item?.clip);
+}
+
+/**
+ * 片段视频的「有效设置」：优先用片段自己的 width / height / subtitle；
+ * 没设置时沿父链找同一视频的祖先（老版本创建的片段节点也能自动跟随父节点设置）。
+ */
+function effectiveVideoMeta(node, item) {
+  const out = {
+    width: Number(item?.width) > 0 ? Number(item.width) : 0,
+    height: Number(item?.height) > 0 ? Number(item.height) : 0,
+    subtitle: item?.subtitle?.url ? item.subtitle : null,
+  };
+  if (!getVideoClip(item)) return out;
+  let cur = node?.parent;
+  while (cur) {
+    const src = (Array.isArray(cur.media) ? cur.media : []).find((m) => m && m.url === item.url);
+    if (src) {
+      if (!out.width && Number(src.width) > 0) out.width = Number(src.width);
+      if (!out.height && Number(src.height) > 0) out.height = Number(src.height);
+      if (!out.subtitle && src.subtitle?.url) out.subtitle = src.subtitle;
+      if (out.width && out.height && out.subtitle) break;
+    }
+    cur = cur.parent;
+  }
+  return out;
 }
 
 function eachClipDescendantCount(node, url) {
@@ -3563,10 +3599,11 @@ async function createSegmentChildNode({ owner, item, start, end, poster, index }
   const parentEl = owner.el;
   const n = index || countClipChildren(parentEl) + 1;
   const mediaItem = { kind: 'video', url: item.url, name: item.name || '视频', clip: { start, end } };
-  if (item.subtitle?.url) mediaItem.subtitle = { ...item.subtitle };
-  // 跟随父节点设置：父视频调整过的显示尺寸（宽 / 高）直接继承，片段子节点不用再拖一次
-  if (Number(item.width) > 0) mediaItem.width = Number(item.width);
-  if (Number(item.height) > 0) mediaItem.height = Number(item.height);
+  // 跟随父节点设置：字幕 + 显示宽高直接继承（老片段没存过尺寸时沿祖先链找父视频设置），不用再设一遍
+  const eff = effectiveVideoMeta(parentEl.nodeObj, item);
+  if (eff.subtitle) mediaItem.subtitle = { ...eff.subtitle };
+  if (eff.width > 0) mediaItem.width = eff.width;
+  if (eff.height > 0) mediaItem.height = eff.height;
   if (poster) mediaItem.poster = poster;
   const child = {
     id: newClipNodeId(),
@@ -3599,9 +3636,10 @@ async function convertRegionsToChildNodes({ item, video, owner }) {
     const parentEl = (r.parent && created.get(r.parent)) || owner.el;
     if (!parentEl) continue;
     const mediaItem = { kind: 'video', url: item.url, name: item.name || '视频', clip: { start: r.start, end: r.end } };
-    if (item.subtitle?.url) mediaItem.subtitle = { ...item.subtitle };
-    if (Number(item.width) > 0) mediaItem.width = Number(item.width);
-    if (Number(item.height) > 0) mediaItem.height = Number(item.height);
+    const eff = effectiveVideoMeta(owner.el.nodeObj, item);
+    if (eff.subtitle) mediaItem.subtitle = { ...eff.subtitle };
+    if (eff.width > 0) mediaItem.width = eff.width;
+    if (eff.height > 0) mediaItem.height = eff.height;
     if (r.thumb) mediaItem.poster = r.thumb;
     const child = { id: newClipNodeId(), topic: r.label || `片段 ${count + 1}`, media: [mediaItem] };
     await mind.addChild(parentEl, child);
@@ -4404,6 +4442,14 @@ function openVideoRegionEditor({ item, video, owner }) {
 
 function renderNodeMedia(el, node) {
   const media = Array.isArray(node?.media) ? node.media : [];
+  // 老版本创建的片段节点没存过尺寸 / 字幕：渲染前从祖先视频补上（之后保存会一并落盘）
+  for (const m of media) {
+    if (!m || m.kind !== 'video' || !getVideoClip(m)) continue;
+    const eff = effectiveVideoMeta(node, m);
+    if (!(Number(m.width) > 0) && eff.width > 0) m.width = eff.width;
+    if (!(Number(m.height) > 0) && eff.height > 0) m.height = eff.height;
+    if (!m.subtitle?.url && eff.subtitle) m.subtitle = { ...eff.subtitle };
+  }
   // 结构签名只含会影响「媒体元素本身」的字段：片段 regions / 字幕 subtitle 改动不重建 <video>（保留播放进度与选中状态），由学习面板刷新
   const sig = media.length
     ? JSON.stringify(media.map((m) => ({
