@@ -5,6 +5,7 @@ import crypto from 'node:crypto';
 import { spawn, spawnSync } from 'node:child_process';
 import os from 'node:os';
 import { unzipSync, zipSync, strToU8, strFromU8 } from 'fflate';
+import { normalizeStudy, normalizePriority, normalizeIconTags } from '../public/badge-logic.js';
 
 const MAP_EXT = '.mind.json';
 export const FOLDERS_FILE = 'folders.json';
@@ -781,6 +782,22 @@ function sanitizeNode(raw) {
   }
   // 星空图谱分组标记：打了标记的节点在「章节结构」星空图谱里与全部子节点合并成一个 🏷 节点显示
   if (typeof raw.mark === 'string' && raw.mark.trim()) out.mark = raw.mark.trim().slice(0, 60);
+  // 图示标签：学习进度（艾宾浩斯遗忘曲线）/ 重要程度 1–5 / 通用图标标签（白名单 key）
+  if (raw.study !== undefined) {
+    const study = normalizeStudy(raw.study);
+    if (study) out.study = study;
+    else delete out.study;
+  }
+  if (raw.priority !== undefined) {
+    const priority = normalizePriority(raw.priority);
+    if (priority !== null) out.priority = priority;
+    else delete out.priority;
+  }
+  if (raw.iconTags !== undefined) {
+    const iconTags = normalizeIconTags(raw.iconTags);
+    if (iconTags.length) out.iconTags = iconTags;
+    else delete out.iconTags;
+  }
   if (raw.rich !== undefined) {
     const rich = sanitizeRich(raw.rich);
     if (rich) out.rich = rich;

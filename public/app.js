@@ -46,6 +46,24 @@ import {
   classifyMaterialFile,
   materialTitle,
 } from '/static/materials.js';
+import {
+  STUDY_ICON,
+  PRIORITIES,
+  ICON_TAGS,
+  MAX_ICON_TAGS,
+  priorityInfo,
+  iconTagInfo,
+  studyState,
+  studyBadgeTitle,
+  startStudy,
+  reviewStudy,
+  normalizeStudy,
+  normalizePriority,
+  normalizeIconTags,
+  reviewToast,
+  startToast,
+  formatDuration,
+} from '/static/badge-logic.js';
 
 const PAGE_PARAMS = new URLSearchParams(location.search);
 // 所有窗口（主窗口 / 参考窗）都是完整功能的工作窗口（可编辑、可连主窗）；ref 只标记「从链接 / 参考窗打开」
@@ -1196,6 +1214,31 @@ function decorateNodeContextMenu(nodeId) {
     list.appendChild(li);
   };
   addMarkItem();
+  // 图示标签（学习进度 / 重要程度 / 通用图标标签）弹层
+  {
+    const li = document.createElement('li');
+    li.id = 'ml-ctx-badges';
+    li.dataset.mlCtx = '1';
+    li.title = '给节点打图示标签：学习进度（艾宾浩斯遗忘曲线提醒复习）、重要程度（1–5 档小人举牌）、通用图标标签（高频 / 易错 / 疑问 / 灵感 / 常看）；都可以不打。与上面的「打标记」不同：打标记是星空图谱的最终节点分组，这里是节点卡片上的一排小图标';
+    const s1 = document.createElement('span');
+    s1.className = 'ml-ctx-label';
+    s1.textContent = '🎖 图示标签（学习进度 / 重要程度 / 图标）';
+    const s2 = document.createElement('span');
+    s2.className = 'key';
+    s2.textContent = '…';
+    li.appendChild(s1);
+    li.appendChild(s2);
+    li.addEventListener('click', (e) => {
+      e.preventDefault();
+      e.stopPropagation();
+      closeMindMenu();
+      const el = findNodeElement(nodeId);
+      if (!el) return;
+      const r = el.getBoundingClientRect();
+      openBadgeMenu(el, { left: r.left + 24, right: r.left + 24, top: r.top + 12, bottom: r.top + 12 });
+    });
+    list.appendChild(li);
+  }
   addBookmarkMenuItems(list, nodeId);
   {
     const sep = document.createElement('li');
@@ -1409,6 +1452,443 @@ function syncMarkBadges() {
   }
 }
 
+// ---------------- 节点图示标签（学习进度 · 重要程度 · 通用图标标签） ----------------
+// 一排 clay 图标徽章浮在节点卡片下边沿（不占布局、不影响节点尺寸）：
+//   · 学习进度：按艾宾浩斯遗忘曲线（1→2→4→7→15→30 天）自动从「已学习」变「已遗忘」；点遗忘图标 = 复习并重新计时
+//   · 重要程度：1–5 档小人举牌，点徽章弹出选择菜单
+//   · 通用图标标签：高频 / 易错 / 疑问 / 灵感 / 常看，可多选；点徽章即取消
+//   · 「+」小圆按钮（hover / 选中节点时出现）打开全部标签菜单
+function badgeImg(src, extra) {
+  const img = document.createElement('img');
+  img.src = src;
+  img.alt = '';
+  img.draggable = false;
+  if (extra) img.className = extra;
+  return img;
+}
+
+function closeBadgeMenu() {
+  const menu = document.getElementById('badgeMenu');
+  if (menu) menu.classList.add('hidden');
+}
+
+function afterIconBadgeChange(nodeId, msg) {
+  closeBadgeMenu();
+  applyNodeEnhancements();
+  scheduleSave();
+  const node = findNodeElement(nodeId)?.nodeObj;
+  if (node && state.selectedNodeId === nodeId) renderBadgePanel(node);
+  if (msg) toast(msg, 3200);
+}
+
+function applyStudyStart(nodeId) {
+  const node = findNodeElement(nodeId)?.nodeObj;
+  if (!node) return;
+  node.study = startStudy(Date.now());
+  afterIconBadgeChange(nodeId, startToast(node.study));
+}
+
+function applyStudyReview(nodeId) {
+  const node = findNodeElement(nodeId)?.nodeObj;
+  if (!node || !normalizeStudy(node.study)) return;
+  node.study = reviewStudy(node.study, Date.now());
+  afterIconBadgeChange(nodeId, reviewToast(node.study));
+}
+
+function removeStudyBadge(nodeId) {
+  const node = findNodeElement(nodeId)?.nodeObj;
+  if (!node || !node.study) return;
+  delete node.study;
+  afterIconBadgeChange(nodeId, '已移除学习进度标签');
+}
+
+function applyPriority(nodeId, level) {
+  const node = findNodeElement(nodeId)?.nodeObj;
+  if (!node) return;
+  const info = level == null ? null : priorityInfo(level);
+  if (level == null || node.priority === level) {
+    if (node.priority === undefined) return;
+    delete node.priority;
+    afterIconBadgeChange(nodeId, '已清除重要程度');
+    return;
+  }
+  if (!info) return;
+  node.priority = info.level;
+  afterIconBadgeChange(nodeId, `重要程度：${info.level} · ${info.label}`, 2400);
+}
+
+function toggleIconTag(nodeId, key) {
+  const node = findNodeElement(nodeId)?.nodeObj;
+  const info = iconTagInfo(key);
+  if (!node || !info) return;
+  const tags = normalizeIconTags(node.iconTags);
+  const i = tags.indexOf(key);
+  if (i >= 0) {
+    tags.splice(i, 1);
+    if (tags.length) node.iconTags = tags;
+    else delete node.iconTags;
+    afterIconBadgeChange(nodeId, `已移除图示标签：${info.label}`, 2200);
+    return;
+  }
+  if (tags.length >= MAX_ICON_TAGS) {
+    toast(`图示标签最多 ${MAX_ICON_TAGS} 个`);
+    return;
+  }
+  tags.push(key);
+  node.iconTags = tags;
+  afterIconBadgeChange(nodeId, `已添加图示标签：${info.label}`, 2200);
+}
+
+function onBadgeStripClick(btn, tpc) {
+  const node = tpc?.nodeObj;
+  if (!node) return;
+  if (btn.classList.contains('ml-ib-add')) {
+    openBadgeMenu(tpc, btn.getBoundingClientRect());
+    return;
+  }
+  const kind = btn.dataset.kind;
+  if (kind === 'study') {
+    const st = studyState(node.study, Date.now());
+    if (st?.forgotten) applyStudyReview(node.id);
+    else openBadgeMenu(tpc, btn.getBoundingClientRect(), { kind: 'study' });
+  } else if (kind === 'priority') {
+    openBadgeMenu(tpc, btn.getBoundingClientRect(), { kind: 'priority' });
+  } else if (kind === 'tag') {
+    toggleIconTag(node.id, btn.dataset.tag);
+  }
+}
+
+// 节点卡片下边沿的一排图标徽章：结构变化才重建，时间文案（title）每次刷新
+function syncIconBadges() {
+  if (!mind || !els.map) return;
+  const now = Date.now();
+  for (const el of els.map.querySelectorAll('.me-tpc')) {
+    const node = el.nodeObj;
+    if (!node) continue;
+    const study = normalizeStudy(node.study);
+    const st = study ? studyState(study, now) : null;
+    const priority = normalizePriority(node.priority);
+    const tags = normalizeIconTags(node.iconTags);
+    const sig = JSON.stringify([study ? [study.at, study.stage, st.forgotten] : 0, priority, tags]);
+    let strip = el.querySelector(':scope > .ml-ibadges');
+    if (!strip) {
+      strip = document.createElement('span');
+      strip.className = 'ml-ibadges';
+      strip.addEventListener('pointerdown', (e) => e.stopPropagation());
+      strip.addEventListener('click', (e) => {
+        const btn = e.target instanceof Element ? e.target.closest('.ml-ib, .ml-ib-add') : null;
+        if (!btn || !strip.contains(btn)) return;
+        e.preventDefault();
+        e.stopPropagation();
+        onBadgeStripClick(btn, el);
+      });
+      strip.addEventListener('contextmenu', (e) => {
+        const btn = e.target instanceof Element ? e.target.closest('.ml-ib') : null;
+        if (!btn) { e.stopPropagation(); return; }
+        e.preventDefault();
+        e.stopPropagation();
+        openBadgeMenu(el, btn.getBoundingClientRect(), { kind: btn.dataset.kind });
+      });
+      el.appendChild(strip);
+    }
+    if (strip.dataset.mlBadgeSig !== sig) {
+      strip.dataset.mlBadgeSig = sig;
+      strip.innerHTML = '';
+      if (study && st) {
+        const b = document.createElement('button');
+        b.type = 'button';
+        b.className = 'ml-ib ml-ib-study ' + (st.forgotten ? 'is-forgot' : 'is-learned');
+        b.dataset.kind = 'study';
+        b.appendChild(badgeImg(st.forgotten ? STUDY_ICON.forgot : STUDY_ICON.learned));
+        strip.appendChild(b);
+      }
+      if (priority) {
+        const p = priorityInfo(priority);
+        if (p) {
+          const b = document.createElement('button');
+          b.type = 'button';
+          b.className = 'ml-ib ml-ib-priority';
+          b.dataset.kind = 'priority';
+          b.appendChild(badgeImg(p.icon));
+          strip.appendChild(b);
+        }
+      }
+      for (const k of tags) {
+        const info = iconTagInfo(k);
+        if (!info) continue;
+        const b = document.createElement('button');
+        b.type = 'button';
+        b.className = 'ml-ib ml-ib-tag';
+        b.dataset.kind = 'tag';
+        b.dataset.tag = k;
+        b.appendChild(badgeImg(info.icon));
+        strip.appendChild(b);
+      }
+      const add = document.createElement('button');
+      add.type = 'button';
+      add.className = 'ml-ib-add';
+      add.textContent = '+';
+      add.title = '添加 / 编辑图示标签（学习进度 · 重要程度 · 通用标签）';
+      strip.appendChild(add);
+    }
+    // 时间相关提示每次刷新
+    const sbtn = strip.querySelector('.ml-ib-study');
+    if (sbtn && study) {
+      sbtn.title = studyBadgeTitle(study, now);
+      sbtn.setAttribute('aria-label', studyBadgeTitle(study, now).split('\n')[0]);
+    }
+    const pbtn = strip.querySelector('.ml-ib-priority');
+    if (pbtn) {
+      const p = priorityInfo(priority);
+      if (p) pbtn.title = `重要程度 ${p.level} · ${p.label}（${p.desc}）· 点击更改`;
+    }
+    strip.querySelectorAll('.ml-ib-tag').forEach((b) => {
+      const info = iconTagInfo(b.dataset.tag);
+      if (info) b.title = `图示标签：${info.label}（${info.desc}）· 点击移除`;
+    });
+  }
+}
+
+function bmItem({ icon, round, label, sub, on, danger, title, onClick, bare }) {
+  const b = document.createElement('button');
+  b.type = 'button';
+  b.className = 'bm-item' + (on ? ' on' : '') + (danger ? ' bm-danger' : '');
+  if (title) b.title = title;
+  if (icon) b.appendChild(badgeImg(icon, round ? 'bm-round' : ''));
+  else if (!bare) {
+    const sp = document.createElement('span');
+    sp.style.width = '24px';
+    sp.style.flex = 'none';
+    b.appendChild(sp);
+  }
+  const txt = document.createElement('span');
+  txt.className = 'bm-txt';
+  txt.textContent = label;
+  if (sub) {
+    const sb = document.createElement('span');
+    sb.className = 'bm-sub';
+    sb.textContent = sub;
+    txt.appendChild(sb);
+  }
+  b.appendChild(txt);
+  const ck = document.createElement('span');
+  ck.className = 'bm-check';
+  ck.textContent = on ? '✓' : '';
+  b.appendChild(ck);
+  b.addEventListener('click', (e) => { e.preventDefault(); e.stopPropagation(); if (onClick) onClick(); });
+  return b;
+}
+
+function openBadgeMenu(tpc, rect, opts = {}) {
+  const node = tpc?.nodeObj;
+  const menu = document.getElementById('badgeMenu');
+  if (!node || !menu) return;
+  menu.innerHTML = '';
+  const now = Date.now();
+  const study = normalizeStudy(node.study);
+  const st = study ? studyState(study, now) : null;
+  const priority = normalizePriority(node.priority);
+  const tags = normalizeIconTags(node.iconTags);
+
+  // --- 学习进度 ---
+  menu.appendChild(make('div', 'bm-sec', '学习进度 · 艾宾浩斯遗忘曲线（可不打）'));
+  if (st) {
+    const row = make('div', 'bm-study-row');
+    row.appendChild(badgeImg(st.forgotten ? STUDY_ICON.forgot : STUDY_ICON.learned));
+    const tx = make('div', 'bm-study-text');
+    tx.appendChild(make('b', st.forgotten ? 'forgot' : '', st.forgotten ? '已遗忘 · 该复习了！' : `已学习 · 第 ${st.stageNo}/${st.stageCount} 阶段`));
+    tx.appendChild(document.createTextNode(st.forgotten
+      ? `上次学习 ${formatDuration(st.elapsedMs)}前，已过 ${st.intervalDays} 天复习点。点一下遗忘图标 = 已复习（重新计时，进入下一阶段）`
+      : `${st.intervalDays} 天后复习（还剩 ${formatDuration(st.remainMs)}）；到点会自动变成「遗忘」图标提醒你`));
+    row.appendChild(tx);
+    menu.appendChild(row);
+    menu.appendChild(bmItem({
+      icon: STUDY_ICON.learned, round: true,
+      label: '复习一次（重新计时）',
+      title: '从现在重新计时，并进入下一阶段（间隔更长）',
+      onClick: () => applyStudyReview(node.id),
+    }));
+    menu.appendChild(bmItem({
+      label: '移除学习进度', danger: true, bare: true,
+      title: '去掉这个节点的复习提醒（节点本身保留）',
+      onClick: () => removeStudyBadge(node.id),
+    }));
+  } else {
+    menu.appendChild(bmItem({
+      icon: STUDY_ICON.learned, round: true,
+      label: '打上学习进度',
+      title: '记录第一次学习时间；按 1 → 2 → 4 → 7 → 15 → 30 天的遗忘曲线到点自动变成遗忘图标',
+      onClick: () => applyStudyStart(node.id),
+    }));
+  }
+  menu.appendChild(make('div', 'bm-sep'));
+
+  // --- 重要程度 ---
+  menu.appendChild(make('div', 'bm-sec', '重要程度 · 小人举牌 1–5 档（可不打）'));
+  for (const p of PRIORITIES) {
+    menu.appendChild(bmItem({
+      icon: p.icon,
+      label: `${p.level} · ${p.label}`,
+      on: priority === p.level,
+      title: p.desc,
+      onClick: () => applyPriority(node.id, p.level),
+    }));
+  }
+  if (priority) {
+    menu.appendChild(bmItem({
+      label: '清除重要程度', danger: true, bare: true,
+      onClick: () => applyPriority(node.id, null),
+    }));
+  }
+  menu.appendChild(make('div', 'bm-sep'));
+
+  // --- 通用图标标签 ---
+  menu.appendChild(make('div', 'bm-sec', '通用图标标签 · 可多选（可不打）'));
+  for (const t of ICON_TAGS) {
+    menu.appendChild(bmItem({
+      icon: t.icon, round: true,
+      label: t.label, sub: t.desc,
+      on: tags.includes(t.key),
+      title: `${t.label}：${t.desc}（点一下开关）`,
+      onClick: () => toggleIconTag(node.id, t.key),
+    }));
+  }
+  menu.appendChild(make('div', 'bm-tip', '提示：学习进度到点会自动换成「遗忘」图标；点遗忘图标即「已复习」。节点上的图标点一下也有对应操作，右键图标 = 这个菜单。'));
+
+  menu.classList.remove('hidden');
+  const mw = menu.offsetWidth || 250;
+  const mh = menu.offsetHeight || 330;
+  let left = Math.round(rect.left);
+  let top = Math.round(rect.bottom + 6);
+  if (left + mw > window.innerWidth - 8) left = window.innerWidth - mw - 8;
+  if (left < 8) left = 8;
+  if (top + mh > window.innerHeight - 8) top = Math.max(8, Math.round(rect.top - mh - 6));
+  menu.style.left = left + 'px';
+  menu.style.top = top + 'px';
+  if (opts.kind === 'study') {
+    const first = menu.querySelector('.bm-item');
+    if (first) { try { first.focus({ preventScroll: true }); } catch { /* ignore */ } }
+  }
+}
+
+function setupBadgeMenuDismiss() {
+  document.addEventListener('pointerdown', (e) => {
+    const menu = document.getElementById('badgeMenu');
+    if (!menu || menu.classList.contains('hidden')) return;
+    const t = e.target;
+    if (t instanceof Element && (t.closest('#badgeMenu') || t.closest('.ml-ibadges'))) return;
+    closeBadgeMenu();
+  }, true);
+  document.addEventListener('keydown', (e) => {
+    if (e.key === 'Escape') closeBadgeMenu();
+  });
+  window.addEventListener('resize', closeBadgeMenu);
+}
+
+let badgeTickTimer = null;
+function startBadgeTick() {
+  if (badgeTickTimer) return;
+  const tick = () => {
+    try { syncIconBadges(); } catch { /* ignore */ }
+    const node = state.selectedNodeId ? findNodeElement(state.selectedNodeId)?.nodeObj : null;
+    if (node && normalizeStudy(node.study)) {
+      const panel = document.getElementById('nodeBadges');
+      if (panel && panel.offsetParent !== null) renderBadgePanel(node);
+    }
+  };
+  badgeTickTimer = setInterval(() => { if (!document.hidden) tick(); }, 30000);
+  document.addEventListener('visibilitychange', () => { if (!document.hidden) tick(); });
+}
+
+// 右侧节点面板的「图示标签」区块
+function renderBadgePanel(node) {
+  const host = document.getElementById('nodeBadges');
+  if (!host) return;
+  host.innerHTML = '';
+  if (!node) return;
+  const now = Date.now();
+  const study = normalizeStudy(node.study);
+  const st = study ? studyState(study, now) : null;
+  const priority = normalizePriority(node.priority);
+  const tags = normalizeIconTags(node.iconTags);
+
+  // 1) 学习进度
+  host.appendChild(make('div', 'badge-sec-label', '学习进度（艾宾浩斯遗忘曲线 · 可不打）'));
+  if (!st) {
+    const b = make('button', 'badge-btn');
+    b.type = 'button';
+    b.title = '打上后记录第一次学习时间；按 1 → 2 → 4 → 7 → 15 → 30 天的遗忘曲线到点自动变成「遗忘」图标提醒复习';
+    b.appendChild(badgeImg(STUDY_ICON.learned, 'badge-round'));
+    b.appendChild(document.createTextNode('打上学习进度'));
+    b.addEventListener('click', () => applyStudyStart(node.id));
+    const row = make('div', 'badge-row');
+    row.appendChild(b);
+    host.appendChild(row);
+  } else {
+    const card = make('div', 'badge-study-card' + (st.forgotten ? ' forgot' : ''));
+    card.appendChild(badgeImg(st.forgotten ? STUDY_ICON.forgot : STUDY_ICON.learned));
+    const info = make('div', 'badge-study-info');
+    info.appendChild(make('div', 'badge-study-state', st.forgotten ? '已遗忘 · 该复习了！' : `已学习 · 第 ${st.stageNo}/${st.stageCount} 阶段`));
+    info.appendChild(make('div', 'badge-study-sub', st.forgotten
+      ? `上次学习 ${formatDuration(st.elapsedMs)}前，已过 ${st.intervalDays} 天复习点`
+      : `${st.intervalDays} 天后复习（还剩 ${formatDuration(st.remainMs)}）`));
+    const prog = make('div', 'badge-progress');
+    for (let i = 0; i < st.stageCount; i++) {
+      const dot = document.createElement('i');
+      if (i < st.stage) dot.className = 'done';
+      else if (i === st.stage) dot.className = st.forgotten ? 'now' : 'cur';
+      prog.appendChild(dot);
+    }
+    info.appendChild(prog);
+    card.appendChild(info);
+    host.appendChild(card);
+    const acts = make('div', 'badge-study-acts');
+    const rev = make('button', 'badge-act primary', st.forgotten ? '✓ 已复习（重新计时）' : '✓ 提前复习一次');
+    rev.type = 'button';
+    rev.title = '从现在重新计时，并进入下一阶段（下一次间隔更长）';
+    rev.addEventListener('click', () => applyStudyReview(node.id));
+    acts.appendChild(rev);
+    const rm = make('button', 'badge-act danger', '移除');
+    rm.type = 'button';
+    rm.title = '去掉这个节点的复习提醒';
+    rm.addEventListener('click', () => removeStudyBadge(node.id));
+    acts.appendChild(rm);
+    host.appendChild(acts);
+  }
+
+  // 2) 重要程度
+  host.appendChild(make('div', 'badge-sec-label', '重要程度（1–5 档 · 可不打 · 再点一次取消）'));
+  const prow = make('div', 'badge-row');
+  for (const p of PRIORITIES) {
+    const b = make('button', 'badge-btn' + (priority === p.level ? ' on' : ''));
+    b.type = 'button';
+    b.title = `${p.level} · ${p.label}：${p.desc}（再点一次取消）`;
+    b.appendChild(badgeImg(p.icon));
+    b.appendChild(document.createTextNode(`${p.level} ${p.sign}`));
+    b.addEventListener('click', () => applyPriority(node.id, p.level));
+    prow.appendChild(b);
+  }
+  host.appendChild(prow);
+
+  // 3) 通用图标标签
+  host.appendChild(make('div', 'badge-sec-label', '通用图标标签（可多选 · 可不打）'));
+  const trow = make('div', 'badge-row');
+  for (const t of ICON_TAGS) {
+    const on = tags.includes(t.key);
+    const b = make('button', 'badge-btn' + (on ? ' on' : ''));
+    b.type = 'button';
+    b.title = `${t.label}：${t.desc}`;
+    b.appendChild(badgeImg(t.icon, 'badge-round'));
+    b.appendChild(document.createTextNode(t.label));
+    b.addEventListener('click', () => toggleIconTag(node.id, t.key));
+    trow.appendChild(b);
+  }
+  host.appendChild(trow);
+  if (!st && !priority && !tags.length) {
+    host.appendChild(make('div', 'badge-empty-hint', '图示标签都可以不打；需要时点上面任意图标即可，节点卡片下边沿会出现一排小徽章。'));
+  }
+}
+
 function closeMindMenu() {
   hideCtxFlyoutNow();
   const m = getMindMenuEl();
@@ -1518,7 +1998,7 @@ async function mountMind(data) {
 function serializeCurrentData() {
   if (!mind) return { nodeData: { id: 'root', topic: '空' } };
   const raw = mind.getData();
-  const KEEP = ['style', 'tags', 'aliases', 'icons', 'hyperLink', 'expanded', 'image', 'branchColor', 'dangerouslySetInnerHTML', 'note', 'metadata', 'direction', 'rich', 'media', 'mark'];
+  const KEEP = ['style', 'tags', 'aliases', 'icons', 'hyperLink', 'expanded', 'image', 'branchColor', 'dangerouslySetInnerHTML', 'note', 'metadata', 'direction', 'rich', 'media', 'mark', 'study', 'priority', 'iconTags'];
   const cleanNode = (node) => {
     const out = { id: String(node.id), topic: String(node.topic ?? '') };
     for (const key of KEEP) {
@@ -2014,6 +2494,7 @@ function renderInspector() {
   els.nodeNote.value = node.note || '';
   renderLabelEditor(node, 'tags');
   renderLabelEditor(node, 'aliases');
+  renderBadgePanel(node);
   renderImageSection(node);
   renderMediaSection(node);
   renderOutLinks(nodeId);
@@ -4925,6 +5406,7 @@ function applyNodeEnhancements() {
     syncImageResizer();
     syncLinkBadges();
     syncMarkBadges();
+    syncIconBadges();
     refreshBookmarkBadges();
     watchNodeSizes();
     relinkBranches();
@@ -10437,6 +10919,8 @@ async function boot() {
   setupLiveDraftSync();
   setupEmptyTopicCommit();
   setupEditEndWatch();
+  setupBadgeMenuDismiss();
+  startBadgeTick();
   // 窗口重新可见 / 获得焦点时，补上因后台暂停而没完成的同步
   document.addEventListener('visibilitychange', () => { if (!document.hidden && state.pendingExternalMapId) applyPendingExternal(); });
   window.addEventListener('focus', () => {

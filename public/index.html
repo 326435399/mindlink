@@ -97,7 +97,11 @@
               <div class="field">
                 <div class="label" data-tip="别名是节点的其他叫法（可多个）：用于全局搜索与提及匹配。输入后回车添加，可用逗号一次加多个。">别名</div>
                 <div id="nodeAliases" class="label-chips"></div>
-                <input id="nodeAliasInput" class="label-input" type="text" placeholder="添加别名…" autocomplete="off" spellcheck="false">
+                  <input id="nodeAliasInput" class="label-input" type="text" placeholder="添加别名…" autocomplete="off" spellcheck="false">
+              </div>
+              <div class="field">
+                <div class="label" data-tip="图示标签（都可以不打）：一排小图标显示在节点卡片下边沿。学习进度按艾宾浩斯遗忘曲线自动提醒复习；重要程度 1–5 档（小人举牌）；通用标签可多选（高频 / 易错 / 疑问 / 灵感 / 常看）。">图示标签</div>
+                <div id="nodeBadges" class="badge-panel"></div>
               </div>
               <div class="field">
                 <div class="label" data-tip="支持 PNG / JPG / GIF 动图 / WebP / SVG / BMP，也可 Ctrl+V 粘贴或把图片文件拖到节点上。单击节点里的图片：原位放大；Shift+单击或右键：查看大图 / 用系统默认程序打开 / 复制。">图片 / GIF</div>
@@ -189,6 +193,9 @@
       <button id="imRemove" class="im-item im-danger" type="button">🗑 删除图片（节点保留）</button>
       <div class="im-tip">单击图片 = 在知识图谱原位放大查看；Shift+单击 = 资料窗口；右键「用系统默认程序打开」= 本地看图程序；打不开时用「打开文件所在位置」或「复制文件路径」手动打开</div>
     </div>
+
+    <!-- 节点图示标签菜单（学习进度 / 重要程度 / 通用图标标签） -->
+    <div id="badgeMenu" class="img-menu badge-menu hidden" role="menu"></div>
 
     <!-- 右侧附件行右键菜单（内置查看 / 外部打开 / 移除） -->
     <div id="mediaRowMenu" class="img-menu hidden" role="menu">
