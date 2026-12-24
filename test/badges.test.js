@@ -6,7 +6,9 @@ import path from 'node:path';
 import { Vault } from '../server/vault.js';
 import {
   DAY_MS,
+  HOUR_MS,
   STUDY_INTERVALS_DAYS,
+  STUDY_ICON,
   STUDY_MAX_STAGE,
   PRIORITIES,
   ICON_TAGS,
@@ -25,45 +27,53 @@ import {
 
 const T0 = 1_800_000_000_000;
 
-test('学习进度：按艾宾浩斯间隔 1/2/4/7/15/30 天到点自动变遗忘，复习后回到已学并进入下一阶段', () => {
-  assert.deepEqual(STUDY_INTERVALS_DAYS, [1, 2, 4, 7, 15, 30]);
+test('学习进度：按艾宾浩斯间隔 1 小时 → 1/2/4/7/15/30 天 → 半年到点自动变遗忘，复习后回到已学并进入下一阶段', () => {
+  assert.equal(STUDY_INTERVALS_DAYS.length, 8);
+  assert.equal(STUDY_INTERVALS_DAYS[0], 1 / 24);
+  assert.deepEqual(STUDY_INTERVALS_DAYS.slice(1), [1, 2, 4, 7, 15, 30, 180]);
+  assert.equal(STUDY_MAX_STAGE, 7);
   const st0 = startStudy(T0);
   assert.deepEqual(st0, { at: T0, stage: 0 });
-  // 刚打上：已学习，还剩 1 天
-  let st = studyState(st0, T0 + 3600_000);
+  // 刚打上：阶段 0 = 1 小时后第一次复习
+  let st = studyState(st0, T0 + 60_000);
   assert.equal(st.forgotten, false);
   assert.equal(st.stage, 0);
-  assert.equal(st.intervalDays, 1);
+  assert.equal(st.intervalDays, 1 / 24);
+  assert.equal(st.intervalLabel, '1 小时');
   assert.equal(st.stageNo, 1);
-  assert.ok(Math.abs(st.remainMs - (DAY_MS - 3600_000)) < 1000);
+  assert.equal(st.stageCount, 8);
+  assert.ok(Math.abs(st.remainMs - (HOUR_MS - 60_000)) < 1000);
   // 差 1ms 没到点：仍已学习；到点：遗忘
-  assert.equal(studyState(st0, T0 + DAY_MS - 1).forgotten, false);
-  assert.equal(studyState(st0, T0 + DAY_MS).forgotten, true);
-  assert.ok(studyState(st0, T0 + DAY_MS).overdueMs === 0);
+  assert.equal(studyState(st0, T0 + HOUR_MS - 1).forgotten, false);
+  assert.equal(studyState(st0, T0 + HOUR_MS).forgotten, true);
+  assert.equal(studyState(st0, T0 + HOUR_MS).overdueMs, 0);
 
-  // 复习一次：stage 0 → 1（间隔 2 天），at 重置
-  const rev1 = reviewStudy(st0, T0 + DAY_MS + 5000);
+  // 复习一次：stage 0 → 1（间隔 1 天），at 重置
+  const rev1 = reviewStudy(st0, T0 + HOUR_MS + 5000);
   assert.equal(rev1.stage, 1);
-  assert.equal(rev1.at, T0 + DAY_MS + 5000);
-  st = studyState(rev1, T0 + DAY_MS + 5000 + 3600_000);
+  assert.equal(rev1.at, T0 + HOUR_MS + 5000);
+  st = studyState(rev1, rev1.at + 3600_000);
   assert.equal(st.forgotten, false);
-  assert.equal(st.intervalDays, 2);
+  assert.equal(st.intervalDays, 1);
+  assert.equal(st.intervalLabel, '1 天');
   assert.equal(st.stageNo, 2);
-  // 还没到 2 天不忘；到 2 天忘
-  assert.equal(studyState(rev1, rev1.at + 2 * DAY_MS - 1).forgotten, false);
-  assert.equal(studyState(rev1, rev1.at + 2 * DAY_MS).forgotten, true);
-  // 继续复习：阶段递增到顶后保持 30 天
+  // 还没到 1 天不忘；到 1 天忘
+  assert.equal(studyState(rev1, rev1.at + DAY_MS - 1).forgotten, false);
+  assert.equal(studyState(rev1, rev1.at + DAY_MS).forgotten, true);
+  // 继续复习：2 天 → 4 → 7 → 15 → 30 → 半年（180 天），到顶后保持半年
   let cur = rev1;
-  const expected = [4, 7, 15, 30, 30, 30];
-  for (const days of expected) {
+  const expected = [2, 4, 7, 15, 30, 180, 180, 180];
+  const labels = ['2 天', '4 天', '7 天', '15 天', '30 天', '半年', '半年', '半年'];
+  for (let i = 0; i < expected.length; i++) {
     cur = reviewStudy(cur, cur.at + 1);
     const s = studyState(cur, cur.at);
-    assert.equal(s.intervalDays, days);
-    assert.equal(s.stage, Math.min(s.stage, STUDY_MAX_STAGE));
+    assert.equal(s.intervalDays, expected[i]);
+    assert.equal(s.intervalLabel, labels[i]);
+    assert.equal(s.stage, Math.min(1 + i + 1, STUDY_MAX_STAGE));
   }
   assert.equal(cur.stage, STUDY_MAX_STAGE);
-  assert.equal(studyState(cur, cur.at + 30 * DAY_MS - 1).forgotten, false);
-  assert.equal(studyState(cur, cur.at + 30 * DAY_MS).forgotten, true);
+  assert.equal(studyState(cur, cur.at + 180 * DAY_MS - 1).forgotten, false);
+  assert.equal(studyState(cur, cur.at + 180 * DAY_MS).forgotten, true);
 });
 
 test('学习进度：无效数据被规范化/拒绝，提示文案包含阶段与复习信息', () => {
@@ -82,21 +92,25 @@ test('学习进度：无效数据被规范化/拒绝，提示文案包含阶段�
   assert.equal(formatDuration(12 * DAY_MS), '12 天');
 
   const study = startStudy(T0);
-  const titleOk = studyBadgeTitle(study, T0 + 3600_000);
+  const titleOk = studyBadgeTitle(study, T0 + 60_000);
   assert.match(titleOk, /已学习/);
-  assert.match(titleOk, /第 1\/6 阶段/);
-  assert.match(titleOk, /1 天复习点/);
-  const titleForgot = studyBadgeTitle(study, T0 + 2 * DAY_MS);
+  assert.match(titleOk, /第 1\/8 阶段/);
+  assert.match(titleOk, /1 小时复习点/);
+  const titleForgot = studyBadgeTitle(study, T0 + 2 * HOUR_MS);
   assert.match(titleForgot, /已遗忘/);
   assert.match(titleForgot, /点一下图标 = 已复习/);
-  assert.match(studyPanelText(study, T0 + 1000), /1 天后复习/);
-  assert.match(reviewToast(reviewStudy(study, T0), T0), /下次提醒：2 天后/);
-  assert.match(startToast(study), /第一次复习：1 天后/);
+  assert.match(studyPanelText(study, T0 + 1000), /1 小时后复习/);
+  assert.match(reviewToast(reviewStudy(study, T0), T0), /下次提醒：1 天后/);
+  assert.match(startToast(study), /第一次复习：1 小时后/);
 });
 
 test('重要程度 1–5 档与通用图标标签：白名单、去重、上限、空值处理', () => {
   assert.deepEqual(PRIORITIES.map((p) => p.level), [1, 2, 3, 4, 5]);
-  assert.deepEqual(PRIORITIES.map((p) => p.label), ['可忽略', '不重要', '一般', '重要', '核心']);
+  assert.deepEqual(PRIORITIES.map((p) => p.label), ['可忽略', '次要', '一般', '重要', '核心']);
+  // 12 个图标 12 种颜色，互不相同
+  const palette = [STUDY_ICON.learnedColor, STUDY_ICON.forgotColor, ...PRIORITIES.map((p) => p.color), ...ICON_TAGS.map((t) => t.color)];
+  assert.equal(palette.length, 12);
+  assert.equal(new Set(palette.map((c) => String(c).toLowerCase())).size, 12, '12 个图标颜色应互不相同：' + palette.join(','));
   for (const p of PRIORITIES) assert.ok(fs.existsSync(path.join('public', p.icon.replace(/^\/static\//, ''))), '缺图标 ' + p.icon);
   for (const t of ICON_TAGS) assert.ok(fs.existsSync(path.join('public', t.icon.replace(/^\/static\//, ''))), '缺图标 ' + t.icon);
 

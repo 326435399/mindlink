@@ -313,98 +313,54 @@ def sprout(ox, leaf_color, stem_color, droop=False, at=(0, 0)):
 
 # ------------------------------------------------------------------ 1. 学习进度：已学习 / 遗忘
 def icon_study_learned(ox):
-    mk_disk(ox, '#58BE88')
-    sprout(ox, '#7FE0A2', '#145438')
+    mk_disk(ox, '#43B27A')
+    sprout(ox, '#9BEEB5', '#145438')
     # 点点（学习有收获）
     for (dx, dz, r) in ((0.58, 0.52, 0.06), (0.70, 0.36, 0.038), (-0.64, 0.48, 0.045)):
         sphere(ox, r, (dx, -0.17, dz), mat(CREAM), scale=(1, 0.5, 1), name='spark')
-    return dict(cx=0, cz=0.0, ortho=2.34, W=320, H=320, file='study-learned.png')
+    return dict(cx=0, cz=0.0, ortho=2.16, W=320, H=320, file='study-learned.png')
 
 
 def icon_study_forgot(ox):
-    mk_disk(ox, '#F4C17A')
-    sprout(ox, '#8A5A34', '#6E4527', droop=True)
-    # 打瞌睡的 z z（深棕，橙色底上对比清楚；一眼看出「忘了」）
-    m = mat('#6E4527')
+    mk_disk(ox, '#B47D52')
+    sprout(ox, '#FFF0D6', '#6B4429', droop=True)
+    # 打瞌睡的 z z（奶白，棕色底上对比清楚；一眼看出「忘了」）
+    m = mat(CREAM)
     text_obj(ox, 'z', 0.42, (0.36, -0.22, 0.50), m, extrude=0.035, bevel=0.014, font=FONT_LATIN, name='z1')
     text_obj(ox, 'z', 0.30, (0.64, -0.22, 0.74), m, extrude=0.035, bevel=0.014, font=FONT_LATIN, name='z2')
-    return dict(cx=0, cz=0.0, ortho=2.34, W=320, H=320, file='study-forgot.png')
+    return dict(cx=0, cz=0.0, ortho=2.16, W=320, H=320, file='study-forgot.png')
 
 
-# ------------------------------------------------------------------ 2. 重要程度（小人举牌 1-5）
+# ------------------------------------------------------------------ 2. 重要程度（圆形 clay 徽章 + 文字，1-5）
 PRIORITY = [
-    (1, '可忽略', '忽略', '#A7B3AC', '#56655D'),
-    (2, '不重要', '不重要', '#6FB0BE', '#2F6270'),
-    (3, '一般', '一般', '#5C90DC', '#2C559B'),
-    (4, '重要', '重要', '#F09B45', '#9A5616'),
-    (5, '核心', '核心', '#E2585E', '#8E2A30'),
+    (1, '可忽略', '忽略', '#7C8A85', '#3F4B46'),
+    (2, '次要', '次要', '#1FA6A6', '#0E5E5E'),
+    (3, '一般', '一般', '#4A72DD', '#26459B'),
+    (4, '重要', '重要', '#F28A2E', '#9A4E0A'),
+    (5, '核心', '核心', '#C24AA8', '#7A2868'),
 ]
 
 
 def icon_priority(ox, level, words, sign_words, color, deep):
-    px = -1.12  # 小人中心
-    body_m = mat(color)
-    # ---- 小人 ----
-    # 身体（圆润衣服）
-    sphere(ox, 0.26, (px, 0.0, -0.28), body_m, scale=(1.02, 0.86, 0.98), name='body')
-    # 头
-    sphere(ox, 0.30, (px, 0.0, 0.06), mat(SKIN), scale=(1.0, 0.92, 0.96), name='head')
-    # 头发（后上方一顶）
-    sphere(ox, 0.305, (px, 0.055, 0.165), mat(HAIR), scale=(1.02, 0.92, 0.86), name='hair')
-    # 呆毛
-    sphere(ox, 0.07, (px + 0.02, 0.02, 0.44), mat(HAIR), scale=(0.7, 0.7, 1.5), rot=(0, 0.35, 0), name='tuft')
-    # 眼睛
-    m_eye = mat(EYE)
-    sphere(ox, 0.043, (px - 0.105, -0.252, 0.075), m_eye, scale=(1, 0.7, 1), name='eyeL')
-    sphere(ox, 0.043, (px + 0.105, -0.252, 0.075), m_eye, scale=(1, 0.7, 1), name='eyeR')
-    # 腮红
-    m_cheek = mat(CHEEK)
-    sphere(ox, 0.056, (px - 0.185, -0.225, 0.005), m_cheek, scale=(1.0, 0.30, 0.62), name='cheekL')
-    sphere(ox, 0.056, (px + 0.185, -0.225, 0.005), m_cheek, scale=(1.0, 0.30, 0.62), name='cheekR')
-    # 微笑小嘴
-    sphere(ox, 0.034, (px, -0.283, -0.035), m_eye, scale=(1.25, 0.45, 0.55), name='mouth')
-
-    # ---- 招牌几何 ----
-    w = 1.38 if len(sign_words) <= 2 else 1.74
-    h = 0.64
-    sign_left = px + 0.40
-    sx = sign_left + w / 2
-    z_bot = 0.05
-    zc = z_bot + h / 2
-    rounded_box(ox, (w, 0.20, h), (sx, 0.0, zc), body_m, bevel=0.11, segs=6, name='sign')
-
-    # 举牌的右手（短臂 + 手球）
-    arm_rot = (0, math.radians(52), 0)
-    sphere(ox, 0.085, (px + 0.30, -0.02, -0.09), body_m, scale=(0.95, 0.95, 2.05), rot=arm_rot, name='armR')
-    sphere(ox, 0.088, (sign_left + 0.10, -0.06, z_bot + 0.015), mat(SKIN), scale=(1.05, 0.9, 0.95), name='handR')
-    # 左手自然下垂
-    sphere(ox, 0.085, (px - 0.27, -0.02, -0.27), body_m, scale=(0.9, 0.9, 1.75), rot=(0, math.radians(-18), 0), name='armL')
-
-    # 牌面文字
-    fs = 0.46 if len(sign_words) <= 2 else 0.405
-    text_obj(ox, sign_words, fs, (sx + 0.115, -0.105, zc + 0.005), mat(CREAM),
-             extrude=0.03, bevel=0.012, font=FONT_CN, name='signText')
-    # 数字小圆章（叠在牌子左上角）
-    seal_x = sign_left + 0.13
-    seal_z = z_bot + h - 0.03
-    cylinder(ox, 0.15, 0.075, (seal_x, -0.135, seal_z), mat('#FFF6E2'), bevel=0.028, segs=4, name='seal')
-    text_obj(ox, str(level), 0.225, (seal_x, -0.185, seal_z - 0.004), mat(deep),
-             extrude=0.022, bevel=0.010, font=FONT_LATIN, name='sealNum')
-
-    left = px - 0.36
-    right = sx + w / 2
-    top = max(seal_z + 0.16, zc + h / 2)
-    bottom = -0.56
-    bw = right - left
-    ortho = max(3.02, bw + 0.56)
-    cx = (left + right) / 2
-    cz = (top + bottom) / 2
-    return dict(cx=cx, cz=cz, ortho=ortho, W=480, H=240, file='priority-%d.png' % level)
+    """圆形 clay 底板 + 奶白文字（不画小人 / 牌子；圆形统一）。
+    描边 = 内外轮廓都描：同一字形在周围 8 个方向垫一层细深色字，奶白字在前。
+    字体比原来缩小一档并改用常规字重，给字内空白（如「重」「要」「核」里的横竖缝隙）留出位置，内轮廓看得清。"""
+    mk_disk(ox, color)
+    fs = 0.64 if len(sign_words) <= 2 else 0.50
+    m_dark = mat(deep)
+    d = 0.042
+    for k in range(8):
+        ang = k * PI / 4
+        text_obj(ox, sign_words, fs, (math.cos(ang) * d, -0.190, -0.01 + math.sin(ang) * d), m_dark,
+                 extrude=0.04, bevel=0.012, font=FONT_CN_REG, name='priorityOutline%d' % k)
+    text_obj(ox, sign_words, fs, (0.0, -0.212, -0.01), mat(CREAM),
+             extrude=0.055, bevel=0.014, font=FONT_CN_REG, name='priorityText')
+    return dict(cx=0, cz=0.0, ortho=2.12, W=320, H=320, file='priority-%d.png' % level)
 
 
 # ------------------------------------------------------------------ 3. 通用图示标签（圆形 clay 徽章）
 def icon_tag_hot(ox):
-    mk_disk(ox, '#EF7450')
+    mk_disk(ox, '#E64A4F')
     m_flame = mat('#FFE7A8')
     m_inner = mat('#FFC24D')
     poly_shape(ox, flame_pts(), (0, -0.20, 0.0), m_flame, extrude=0.06, bevel=0.05,
@@ -412,27 +368,27 @@ def icon_tag_hot(ox):
     inner = [(x * 0.52, z * 0.5 - 0.10) for (x, z) in flame_pts()]
     poly_shape(ox, inner, (0, -0.275, 0.0), m_inner, extrude=0.035, bevel=0.03,
                name='flameInner', smooth_curve=True)
-    return dict(cx=0, cz=0.0, ortho=2.34, W=320, H=320, file='tag-hot.png')
+    return dict(cx=0, cz=0.0, ortho=2.16, W=320, H=320, file='tag-hot.png')
 
 
 def icon_tag_warn(ox):
-    mk_disk(ox, '#F0B23F')
+    mk_disk(ox, '#F2C43C')
     # 3D 感叹号（胶囊 + 圆点），奶白
     m = mat(CREAM)
     sphere(ox, 0.155, (0, -0.235, 0.16), m, scale=(0.82, 0.62, 2.05), name='bangBar')
     sphere(ox, 0.155, (0, -0.235, -0.34), m, scale=(0.95, 0.62, 0.95), name='bangDot')
-    return dict(cx=0, cz=0.0, ortho=2.34, W=320, H=320, file='tag-warn.png')
+    return dict(cx=0, cz=0.0, ortho=2.16, W=320, H=320, file='tag-warn.png')
 
 
 def icon_tag_ask(ox):
-    mk_disk(ox, '#7C8FE8')
+    mk_disk(ox, '#7A5FD8')
     text_obj(ox, '?', 0.98, (0.01, -0.20, -0.02), mat(CREAM), extrude=0.07, bevel=0.02,
              font=FONT_LATIN, name='qmark')
-    return dict(cx=0, cz=0.0, ortho=2.34, W=320, H=320, file='tag-ask.png')
+    return dict(cx=0, cz=0.0, ortho=2.16, W=320, H=320, file='tag-ask.png')
 
 
 def icon_tag_idea(ox):
-    mk_disk(ox, '#F5C84C')
+    mk_disk(ox, '#92C43A')
     m = mat(CREAM)
     m_base = mat('#A2957F')
     # 灯泡球体（略扁）
@@ -444,14 +400,14 @@ def icon_tag_idea(ox):
     for (dx, dz, ang) in ((-0.47, 0.49, -44), (0.47, 0.49, 44), (0.0, 0.63, 0), (-0.64, 0.10, -82), (0.64, 0.10, 82)):
         sphere(ox, 0.055, (dx, -0.19, dz), m, scale=(0.85, 0.55, 2.1),
                rot=(0, math.radians(ang), 0), name='ray')
-    return dict(cx=0, cz=0.0, ortho=2.34, W=320, H=320, file='tag-idea.png')
+    return dict(cx=0, cz=0.0, ortho=2.16, W=320, H=320, file='tag-idea.png')
 
 
 def icon_tag_star(ox):
-    mk_disk(ox, '#4FB7C9')
+    mk_disk(ox, '#3AA9E0')
     poly_shape(ox, star_pts(0.60, 0.27, 5), (0, -0.20, 0.01), mat(CREAM), extrude=0.06, bevel=0.045,
                name='star')
-    return dict(cx=0, cz=0.0, ortho=2.34, W=320, H=320, file='tag-star.png')
+    return dict(cx=0, cz=0.0, ortho=2.16, W=320, H=320, file='tag-star.png')
 
 
 # ------------------------------------------------------------------ 全部图标（排成一排保留在 .blend 里）

@@ -1219,7 +1219,7 @@ function decorateNodeContextMenu(nodeId) {
     const li = document.createElement('li');
     li.id = 'ml-ctx-badges';
     li.dataset.mlCtx = '1';
-    li.title = '给节点打图示标签：学习进度（艾宾浩斯遗忘曲线提醒复习）、重要程度（1–5 档小人举牌）、通用图标标签（高频 / 易错 / 疑问 / 灵感 / 常看）；都可以不打。与上面的「打标记」不同：打标记是星空图谱的最终节点分组，这里是节点卡片上的一排小图标';
+    li.title = '给节点打图示标签：学习进度（艾宾浩斯遗忘曲线提醒复习）、重要程度（1–5 档圆形文字牌）、通用图标标签（高频 / 易错 / 疑问 / 灵感 / 常看）；都可以不打。与上面的「打标记」不同：打标记是星空图谱的最终节点分组，这里是节点卡片上方的一排小图标';
     const s1 = document.createElement('span');
     s1.className = 'ml-ctx-label';
     s1.textContent = '🎖 图示标签（学习进度 / 重要程度 / 图标）';
@@ -1453,9 +1453,9 @@ function syncMarkBadges() {
 }
 
 // ---------------- 节点图示标签（学习进度 · 重要程度 · 通用图标标签） ----------------
-// 一排 clay 图标徽章浮在节点卡片下边沿（不占布局、不影响节点尺寸）：
-//   · 学习进度：按艾宾浩斯遗忘曲线（1→2→4→7→15→30 天）自动从「已学习」变「已遗忘」；点遗忘图标 = 复习并重新计时
-//   · 重要程度：1–5 档小人举牌，点徽章弹出选择菜单
+// 一排 clay 图标徽章浮在节点卡片正上方最左边（从左往右排；不占布局、不影响节点尺寸、不挡节点）：
+//   · 学习进度：按艾宾浩斯遗忘曲线（1 小时 → 1→2→4→7→15→30 天 → 半年）自动从「已学习」变「已遗忘」；点遗忘图标 = 复习并重新计时
+//   · 重要程度：1–5 档圆形文字牌（忽略/次要/一般/重要/核心），点徽章弹出选择菜单
 //   · 通用图标标签：高频 / 易错 / 疑问 / 灵感 / 常看，可多选；点徽章即取消
 //   · 「+」小圆按钮（hover / 选中节点时出现）打开全部标签菜单
 function badgeImg(src, extra) {
@@ -1558,7 +1558,7 @@ function onBadgeStripClick(btn, tpc) {
   }
 }
 
-// 节点卡片下边沿的一排图标徽章：结构变化才重建，时间文案（title）每次刷新
+// 节点卡片正上方最左边的一排图标徽章（从左往右）：结构变化才重建，时间文案（title）每次刷新
 function syncIconBadges() {
   if (!mind || !els.map) return;
   const now = Date.now();
@@ -1698,8 +1698,8 @@ function openBadgeMenu(tpc, rect, opts = {}) {
     const tx = make('div', 'bm-study-text');
     tx.appendChild(make('b', st.forgotten ? 'forgot' : '', st.forgotten ? '已遗忘 · 该复习了！' : `已学习 · 第 ${st.stageNo}/${st.stageCount} 阶段`));
     tx.appendChild(document.createTextNode(st.forgotten
-      ? `上次学习 ${formatDuration(st.elapsedMs)}前，已过 ${st.intervalDays} 天复习点。点一下遗忘图标 = 已复习（重新计时，进入下一阶段）`
-      : `${st.intervalDays} 天后复习（还剩 ${formatDuration(st.remainMs)}）；到点会自动变成「遗忘」图标提醒你`));
+      ? `上次学习 ${formatDuration(st.elapsedMs)}前，已过 ${st.intervalLabel}复习点。点一下遗忘图标 = 已复习（重新计时，进入下一阶段）`
+      : `${st.intervalLabel}后复习（还剩 ${formatDuration(st.remainMs)}）；到点会自动变成「遗忘」图标提醒你`));
     row.appendChild(tx);
     menu.appendChild(row);
     menu.appendChild(bmItem({
@@ -1717,14 +1717,14 @@ function openBadgeMenu(tpc, rect, opts = {}) {
     menu.appendChild(bmItem({
       icon: STUDY_ICON.learned, round: true,
       label: '打上学习进度',
-      title: '记录第一次学习时间；按 1 → 2 → 4 → 7 → 15 → 30 天的遗忘曲线到点自动变成遗忘图标',
+      title: '记录第一次学习时间；按 1 小时 → 1 → 2 → 4 → 7 → 15 → 30 天 → 半年的遗忘曲线到点自动变成遗忘图标',
       onClick: () => applyStudyStart(node.id),
     }));
   }
   menu.appendChild(make('div', 'bm-sep'));
 
   // --- 重要程度 ---
-  menu.appendChild(make('div', 'bm-sec', '重要程度 · 小人举牌 1–5 档（可不打）'));
+  menu.appendChild(make('div', 'bm-sec', '重要程度 · 圆形文字牌 1–5 档（可不打）'));
   for (const p of PRIORITIES) {
     menu.appendChild(bmItem({
       icon: p.icon,
@@ -1817,7 +1817,7 @@ function renderBadgePanel(node) {
   if (!st) {
     const b = make('button', 'badge-btn');
     b.type = 'button';
-    b.title = '打上后记录第一次学习时间；按 1 → 2 → 4 → 7 → 15 → 30 天的遗忘曲线到点自动变成「遗忘」图标提醒复习';
+    b.title = '打上后记录第一次学习时间；按 1 小时 → 1 → 2 → 4 → 7 → 15 → 30 天 → 半年的遗忘曲线到点自动变成「遗忘」图标提醒复习';
     b.appendChild(badgeImg(STUDY_ICON.learned, 'badge-round'));
     b.appendChild(document.createTextNode('打上学习进度'));
     b.addEventListener('click', () => applyStudyStart(node.id));
@@ -1830,8 +1830,8 @@ function renderBadgePanel(node) {
     const info = make('div', 'badge-study-info');
     info.appendChild(make('div', 'badge-study-state', st.forgotten ? '已遗忘 · 该复习了！' : `已学习 · 第 ${st.stageNo}/${st.stageCount} 阶段`));
     info.appendChild(make('div', 'badge-study-sub', st.forgotten
-      ? `上次学习 ${formatDuration(st.elapsedMs)}前，已过 ${st.intervalDays} 天复习点`
-      : `${st.intervalDays} 天后复习（还剩 ${formatDuration(st.remainMs)}）`));
+      ? `上次学习 ${formatDuration(st.elapsedMs)}前，已过 ${st.intervalLabel}复习点`
+      : `${st.intervalLabel}后复习（还剩 ${formatDuration(st.remainMs)}）`));
     const prog = make('div', 'badge-progress');
     for (let i = 0; i < st.stageCount; i++) {
       const dot = document.createElement('i');
@@ -1885,7 +1885,7 @@ function renderBadgePanel(node) {
   }
   host.appendChild(trow);
   if (!st && !priority && !tags.length) {
-    host.appendChild(make('div', 'badge-empty-hint', '图示标签都可以不打；需要时点上面任意图标即可，节点卡片下边沿会出现一排小徽章。'));
+    host.appendChild(make('div', 'badge-empty-hint', '图示标签都可以不打；需要时点上面任意图标即可，节点卡片正上方最左边会出现一排小徽章。'));
   }
 }
 

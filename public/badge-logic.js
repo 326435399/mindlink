@@ -8,29 +8,45 @@ export const DAY_MS = 24 * 60 * 60 * 1000;
 export const HOUR_MS = 60 * 60 * 1000;
 export const MINUTE_MS = 60 * 1000;
 
-// 艾宾浩斯复习间隔（天）：刚打上标签（阶段 0）→ 1 天后第一次提醒；每次复习后进入下一档、间隔拉长
-export const STUDY_INTERVALS_DAYS = [1, 2, 4, 7, 15, 30];
-export const STUDY_MAX_STAGE = STUDY_INTERVALS_DAYS.length - 1;
+// 艾宾浩斯复习间隔：刚打上标签（阶段 0）→ 1 小时后第一次提醒；之后每次复习进入下一档、间隔拉长：
+//   1 小时 → 1 天 → 2 天 → 4 天 → 7 天 → 15 天 → 30 天 → 半年（180 天，到顶后每半年复习一次）
+export const STUDY_INTERVALS = [
+  { ms: HOUR_MS, days: 1 / 24, label: '1 小时' },
+  { ms: DAY_MS, days: 1, label: '1 天' },
+  { ms: 2 * DAY_MS, days: 2, label: '2 天' },
+  { ms: 4 * DAY_MS, days: 4, label: '4 天' },
+  { ms: 7 * DAY_MS, days: 7, label: '7 天' },
+  { ms: 15 * DAY_MS, days: 15, label: '15 天' },
+  { ms: 30 * DAY_MS, days: 30, label: '30 天' },
+  { ms: 180 * DAY_MS, days: 180, label: '半年' },
+];
+export const STUDY_INTERVALS_DAYS = STUDY_INTERVALS.map((x) => x.days);
+export const STUDY_MAX_STAGE = STUDY_INTERVALS.length - 1; // 7：半年档
+export const STUDY_SCHEDULE_TEXT = '1 小时 → 1 → 2 → 4 → 7 → 15 → 30 天 → 半年';
 
 export const STUDY_ICON = {
   learned: '/static/icons/study-learned.png',
   forgot: '/static/icons/study-forgot.png',
+  learnedColor: '#43B27A', // 绿：已学习
+  forgotColor: '#B47D52', // 棕：已遗忘
 };
 
 export const PRIORITIES = [
-  { level: 1, label: '可忽略', sign: '忽略', desc: '可忽略：先放一边，没空可以不看', color: '#A7B3AC', deep: '#56655D', icon: '/static/icons/priority-1.png' },
-  { level: 2, label: '不重要', sign: '不重要', desc: '不重要：知道有这回事就行', color: '#6FB0BE', deep: '#2F6270', icon: '/static/icons/priority-2.png' },
-  { level: 3, label: '一般', sign: '一般', desc: '一般：正常了解 / 掌握', color: '#5C90DC', deep: '#2C559B', icon: '/static/icons/priority-3.png' },
-  { level: 4, label: '重要', sign: '重要', desc: '重要：要花时间学扎实', color: '#F09B45', deep: '#9A5616', icon: '/static/icons/priority-4.png' },
-  { level: 5, label: '核心', sign: '核心', desc: '核心：必须吃透、反复用', color: '#E2585E', deep: '#8E2A30', icon: '/static/icons/priority-5.png' },
+  { level: 1, label: '可忽略', sign: '忽略', desc: '可忽略：先放一边，没空可以不看', color: '#7C8A85', deep: '#3F4B46', icon: '/static/icons/priority-1.png' },
+  { level: 2, label: '次要', sign: '次要', desc: '次要（不重要）：知道有这回事就行', color: '#1FA6A6', deep: '#0E5E5E', icon: '/static/icons/priority-2.png' },
+  { level: 3, label: '一般', sign: '一般', desc: '一般：正常了解 / 掌握', color: '#4A72DD', deep: '#26459B', icon: '/static/icons/priority-3.png' },
+  { level: 4, label: '重要', sign: '重要', desc: '重要：要花时间学扎实', color: '#F28A2E', deep: '#9A4E0A', icon: '/static/icons/priority-4.png' },
+  { level: 5, label: '核心', sign: '核心', desc: '核心：必须吃透、反复用', color: '#C24AA8', deep: '#7A2868', icon: '/static/icons/priority-5.png' },
 ];
 
+// 12 个图标 12 种明显不同的颜色：绿 / 棕（学习）、灰 / 青绿 / 蓝 / 橙 / 玫红（重要程度）、
+// 红 / 黄 / 紫 / 青柠 / 天蓝（通用标签）
 export const ICON_TAGS = [
-  { key: 'hot', label: '高频', desc: '高频出现 / 常用', icon: '/static/icons/tag-hot.png' },
-  { key: 'warn', label: '易错', desc: '容易踩坑 / 易错', icon: '/static/icons/tag-warn.png' },
-  { key: 'ask', label: '疑问', desc: '还没弄懂，待解决', icon: '/static/icons/tag-ask.png' },
-  { key: 'idea', label: '灵感', desc: '灵感 / 想法', icon: '/static/icons/tag-idea.png' },
-  { key: 'star', label: '常看', desc: '值得反复看 / 收藏', icon: '/static/icons/tag-star.png' },
+  { key: 'hot', label: '高频', desc: '高频出现 / 常用', color: '#E64A4F', icon: '/static/icons/tag-hot.png' },
+  { key: 'warn', label: '易错', desc: '容易踩坑 / 易错', color: '#F2C43C', icon: '/static/icons/tag-warn.png' },
+  { key: 'ask', label: '疑问', desc: '还没弄懂，待解决', color: '#7A5FD8', icon: '/static/icons/tag-ask.png' },
+  { key: 'idea', label: '灵感', desc: '灵感 / 想法', color: '#92C43A', icon: '/static/icons/tag-idea.png' },
+  { key: 'star', label: '常看', desc: '值得反复看 / 收藏', color: '#3AA9E0', icon: '/static/icons/tag-star.png' },
 ];
 
 export const ICON_TAG_KEYS = ICON_TAGS.map((t) => t.key);
@@ -91,15 +107,17 @@ export function reviewStudy(study, now) {
 export function studyState(study, now = Date.now()) {
   const s = normalizeStudy(study);
   if (!s) return null;
-  const intervalDays = STUDY_INTERVALS_DAYS[s.stage];
-  const intervalMs = intervalDays * DAY_MS;
+  const iv = STUDY_INTERVALS[s.stage];
+  const intervalMs = iv.ms;
   const dueAt = s.at + intervalMs;
   const forgotten = now >= dueAt;
   return {
     stage: s.stage,
     stageNo: s.stage + 1,
-    stageCount: STUDY_INTERVALS_DAYS.length,
-    intervalDays,
+    stageCount: STUDY_INTERVALS.length,
+    intervalDays: iv.days,
+    intervalLabel: iv.label,
+    intervalMs,
     dueAt,
     learnedAt: s.at,
     forgotten,
@@ -127,29 +145,29 @@ export function studyBadgeTitle(study, now = Date.now()) {
   const st = studyState(study, now);
   if (!st) return '';
   if (st.forgotten) {
-    return `学习进度：已遗忘 😴 该复习了！\n上次学习：${formatDuration(st.elapsedMs)}前 · 已过第 ${st.stageNo}/${st.stageCount} 个复习点（${st.intervalDays} 天）\n点一下图标 = 已复习（重新计时并进入下一阶段）`;
+    return `学习进度：已遗忘 😴 该复习了！\n上次学习：${formatDuration(st.elapsedMs)}前 · 已过第 ${st.stageNo}/${st.stageCount} 个复习点（${st.intervalLabel}）\n点一下图标 = 已复习（重新计时并进入下一阶段）`;
   }
-  return `学习进度：已学习 🌱 第 ${st.stageNo}/${st.stageCount} 阶段（${st.intervalDays} 天复习点）\n下次提醒：${formatDuration(st.remainMs)}后（${new Date(st.dueAt).toLocaleString('zh-CN', { hour12: false })}）\n点一下图标：查看 / 提前复习 / 移除`;
+  return `学习进度：已学习 🌱 第 ${st.stageNo}/${st.stageCount} 阶段（${st.intervalLabel}复习点）\n下次提醒：${formatDuration(st.remainMs)}后（${new Date(st.dueAt).toLocaleString('zh-CN', { hour12: false })}）\n点一下图标：查看 / 提前复习 / 移除`;
 }
 
 /** 节点面板里的简短状态文案 */
 export function studyPanelText(study, now = Date.now()) {
   const st = studyState(study, now);
   if (!st) return '';
-  if (st.forgotten) return `已遗忘 · 该复习了（上次学习 ${formatDuration(st.elapsedMs)}前，已过 ${st.intervalDays} 天复习点）`;
-  return `已学习 · 第 ${st.stageNo}/${st.stageCount} 阶段：${st.intervalDays} 天后复习（还剩 ${formatDuration(st.remainMs)}）`;
+  if (st.forgotten) return `已遗忘 · 该复习了（上次学习 ${formatDuration(st.elapsedMs)}前，已过 ${st.intervalLabel}复习点）`;
+  return `已学习 · 第 ${st.stageNo}/${st.stageCount} 阶段：${st.intervalLabel}后复习（还剩 ${formatDuration(st.remainMs)}）`;
 }
 
 /** 复习后的 toast 文案 */
 export function reviewToast(study, now = Date.now()) {
   const st = studyState(study, now);
   if (!st) return '';
-  return `已复习 ✓ 下次提醒：${st.intervalDays} 天后（第 ${st.stageNo}/${st.stageCount} 阶段）`;
+  return `已复习 ✓ 下次提醒：${st.intervalLabel}后（第 ${st.stageNo}/${st.stageCount} 阶段）`;
 }
 
 /** 打上学习进度时的 toast 文案 */
 export function startToast(study) {
   const st = studyState(study);
   if (!st) return '';
-  return `已打上学习进度 🌱 第一次复习：${st.intervalDays} 天后；到时会自动变成「遗忘」图标提醒你`;
+  return `已打上学习进度 🌱 第一次复习：${st.intervalLabel}后；到时会自动变成「遗忘」图标提醒你`;
 }

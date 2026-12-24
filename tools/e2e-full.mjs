@@ -72,7 +72,9 @@ const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 async function startServer(port, vaultDir, extraEnv = {}) {
   const proc = spawn(process.execPath, ['server.js'], {
     cwd: ROOT,
-    env: { ...process.env, PORT: String(port), MINDLINK_VAULT: vaultDir, ...extraEnv },
+    // 测试用的服务一律不真正弹资源管理器 / 系统默认程序：临时库测试结束会被删除，
+    // 残留的 Explorer 窗口会一直弹「位置不可用」报错
+    env: { ...process.env, PORT: String(port), MINDLINK_VAULT: vaultDir, MINDLINK_NO_REVEAL: '1', MINDLINK_NO_OPEN: '1', ...extraEnv },
     stdio: ['ignore', 'pipe', 'pipe'],
   });
   let stderr = '';
@@ -4269,7 +4271,7 @@ async function main() {
   });
 
 
-  await step('C46', '节点图示标签：学习进度按艾宾浩斯遗忘曲线到点自动变「遗忘」→ 点图标复习重新计时并进阶（落盘）· 重要程度 1–5 档小人举牌（点徽章弹菜单可改/清除）· 通用图标标签多选（点徽章移除 / ＋ 添加）· 徽章一排贴在节点卡片下沿 · 没打标签的节点没有徽章', async () => {
+  await step('C46', '节点图示标签：学习进度按艾宾浩斯遗忘曲线（1 小时 → 1 天 → … → 半年）到点自动变「遗忘」→ 点图标复习重新计时并进阶（落盘）· 重要程度 1–5 档圆形文字牌（点徽章弹菜单可改/清除）· 通用图标标签多选（点徽章移除 / ＋ 添加）· 徽章一排贴在节点卡片正上方最左边往右排 · 没打标签的节点没有徽章', async () => {
     const DAY = 24 * 3600 * 1000;
     const created = await mutApi('/api/maps', jsonOpt('POST', { title: '图示标签验收', folder: '' }));
     const seed = (over = {}) => {
@@ -4278,7 +4280,7 @@ async function main() {
         nodeData: { id: 'br', topic: '标签根', children: [
           { id: 'ba', topic: '遗忘节点', study: { at: now - 2 * DAY, stage: 0 } },
           { id: 'bb', topic: '普通节点' },
-          { id: 'bc', topic: '已学节点', study: { at: now - 3600_000, stage: 0 }, iconTags: ['hot', 'ask'] },
+          { id: 'bc', topic: '已学节点', study: { at: now - 10 * 60 * 1000, stage: 0 }, iconTags: ['hot', 'ask'] },
           { id: 'bd', topic: '重要节点', priority: 4 },
         ] },
         direction: 1,
@@ -4298,9 +4300,11 @@ async function main() {
         const strip = el.querySelector(':scope > .ml-ibadges');
         const r = el.getBoundingClientRect();
         const sr = strip ? strip.getBoundingClientRect() : null;
+        const rects = [...(strip?.querySelectorAll('.ml-ib') || [])].map((b) => { const br = b.getBoundingClientRect(); return { cls: b.className, src: b.querySelector('img')?.getAttribute('src'), title: (b.title || '').split('\n')[0], titleFull: b.title || '', left: Math.round(br.left), top: Math.round(br.top), w: Math.round(br.width), h: Math.round(br.height) }; });
         return {
-          tpcBottom: Math.round(r.bottom), stripTop: sr ? Math.round(sr.top) : null,
-          badges: [...(strip?.querySelectorAll('.ml-ib') || [])].map((b) => ({ cls: b.className, src: b.querySelector('img')?.getAttribute('src'), title: (b.title || '').split('\n')[0] })),
+          tpcTop: Math.round(r.top), tpcBottom: Math.round(r.bottom), tpcLeft: Math.round(r.left),
+          stripTop: sr ? Math.round(sr.top) : null, stripBottom: sr ? Math.round(sr.bottom) : null, stripLeft: sr ? Math.round(sr.left) : null,
+          badges: rects,
         };
       }, id);
       const clickBadge = async (id, sel) => {
@@ -4333,20 +4337,25 @@ async function main() {
         assert(ok, '标签菜单里找不到：' + text);
       };
 
-      // 1) 节点卡片下沿的一排图标徽章：遗忘 / 已学+标签 / 重要程度；无标签节点没有徽章
+      // 1) 节点卡片正上方最左边的一排图标徽章（从左往右）：遗忘 / 已学+标签 / 重要程度；无标签节点没有徽章
       const sa = await stripOf('ba');
       assert(sa.badges.length === 1 && /is-forgot/.test(sa.badges[0].cls) && sa.badges[0].src === '/static/icons/study-forgot.png', '遗忘节点的学习徽章不对：' + JSON.stringify(sa));
-      assert(sa.stripTop >= sa.tpcBottom - 18 && sa.stripTop <= sa.tpcBottom + 8, '徽章未贴在节点卡片下沿：' + JSON.stringify(sa));
+      assert(sa.stripBottom <= sa.tpcTop + 1, '徽章应在节点卡片上方（不压节点）：' + JSON.stringify(sa));
+      assert(Math.abs(sa.stripLeft - sa.tpcLeft) <= 2, '徽章应与节点卡片左边对齐：' + JSON.stringify(sa));
       assert(/已遗忘/.test(sa.badges[0].title), '遗忘提示文案不对：' + sa.badges[0].title);
       const sb = await stripOf('bb');
       assert(sb.badges.length === 0, '没打标签的节点不应出现图标徽章：' + JSON.stringify(sb));
       const sc = await stripOf('bc');
       assert(sc.badges.length === 3 && /is-learned/.test(sc.badges[0].cls) && sc.badges[0].src === '/static/icons/study-learned.png'
         && sc.badges.some((b) => b.src === '/static/icons/tag-hot.png') && sc.badges.some((b) => b.src === '/static/icons/tag-ask.png'), '已学+标签节点徽章不对：' + JSON.stringify(sc));
+      assert(sc.stripBottom <= sc.tpcTop + 1 && Math.abs(sc.stripLeft - sc.tpcLeft) <= 2, '已学+标签徽章不在卡片正上方最左：' + JSON.stringify(sc));
+      assert(sc.badges[0].left < sc.badges[1].left && sc.badges[1].left < sc.badges[2].left, '徽章没有从左往右排列：' + JSON.stringify(sc.badges.map((b) => b.left)));
+      assert(sc.badges.every((b) => b.h >= 26 && b.w >= 26), '徽章图标过小：' + JSON.stringify(sc.badges.map((b) => b.w)));
       const sd = await stripOf('bd');
       assert(sd.badges.length === 1 && sd.badges[0].src === '/static/icons/priority-4.png' && /重要程度 4 · 重要/.test(sd.badges[0].title), '重要程度徽章不对：' + JSON.stringify(sd));
+      assert(sd.stripBottom <= sd.tpcTop + 1 && Math.abs(sd.stripLeft - sd.tpcLeft) <= 2, '重要程度徽章不在卡片正上方最左：' + JSON.stringify(sd));
 
-      // 2) 点「遗忘」图标 → 回到已学习 + 进入下一阶段（2 天）+ toast；落盘 stage=1
+      // 2) 点「遗忘」图标 → 回到已学习 + 进入下一阶段（1 天）+ toast；落盘 stage=1
       await clickBadge('ba', '.ml-ib-study');
       await sleep(1100);
       const afterReview = await p.evaluate(() => {
@@ -4354,13 +4363,13 @@ async function main() {
         return { cls: el.querySelector('.ml-ib-study')?.className, src: el.querySelector('.ml-ib-study img')?.getAttribute('src'), toast: document.getElementById('toast').textContent, study: el.nodeObj.study };
       });
       assert(/is-learned/.test(afterReview.cls) && afterReview.src === '/static/icons/study-learned.png', '点遗忘图标后未回到已学习：' + JSON.stringify(afterReview));
-      assert(/已复习/.test(afterReview.toast) && /2 天后/.test(afterReview.toast), '复习后提示不对：' + afterReview.toast);
+      assert(/已复习/.test(afterReview.toast) && /1 天后/.test(afterReview.toast), '复习后提示不对：' + afterReview.toast);
       assert(afterReview.study && afterReview.study.stage === 1 && Math.abs(afterReview.study.at - Date.now()) < 15000, '复习后阶段/计时不对：' + JSON.stringify(afterReview.study));
       let rec = await apiMap(mutApi, created.id);
       let na = rec.data.nodeData.children.find((n) => n.id === 'ba');
       assert(na && na.study && na.study.stage === 1 && Math.abs(na.study.at - Date.now()) < 15000, '复习未落盘：' + JSON.stringify(na && na.study));
 
-      // 3) 时间推进：把 at 改到 3 天前（阶段 2 的间隔是 2 天 → 应自动显示「遗忘」）；再点一次 → 阶段 3（4 天后）
+      // 3) 时间推进：把 at 改到 3 天前（阶段 2 的间隔是 1 天 → 应自动显示「遗忘」）；再点一次 → 阶段 3（2 天后）
       na.study = { at: Date.now() - 3 * DAY, stage: 1 };
       await mutApi('/api/maps/' + created.id, jsonOpt('PUT', { title: '图示标签验收', data: rec.data, links: rec.links || {} }));
       await p.reload({ waitUntil: 'domcontentloaded' });
@@ -4375,12 +4384,32 @@ async function main() {
         return { cls: el.querySelector('.ml-ib-study')?.className, toast: document.getElementById('toast').textContent, study: el.nodeObj.study };
       });
       assert(/is-learned/.test(after2.cls) && after2.study.stage === 2, '第二次复习未进阶到阶段 3：' + JSON.stringify(after2));
-      assert(/4 天后/.test(after2.toast), '第二次复习提示应显示 4 天后：' + after2.toast);
+      assert(/2 天后/.test(after2.toast), '第二次复习提示应显示 2 天后：' + after2.toast);
       rec = await apiMap(mutApi, created.id);
       na = rec.data.nodeData.children.find((n) => n.id === 'ba');
       assert(na.study.stage === 2, '第二次复习未落盘：' + JSON.stringify(na.study));
 
-      // 4) 重要程度：点小人举牌徽章 → 菜单选「5 · 核心」→ 变 priority-5.png；再开菜单点「清除重要程度」→ 徽章消失
+      // 3b) 半年档：stage 7（半年 / 180 天）超过 → 自动遗忘；点复习后仍保持半年档（封顶），toast 提示「半年后」
+      na.study = { at: Date.now() - 181 * DAY, stage: 7 };
+      await mutApi('/api/maps/' + created.id, jsonOpt('PUT', { title: '图示标签验收', data: rec.data, links: rec.links || {} }));
+      await p.reload({ waitUntil: 'domcontentloaded' });
+      await p.waitForFunction(() => window.MindLinkHost && document.querySelectorAll('#map .me-tpc').length >= 5, { timeout: 15000 });
+      await sleep(800);
+      const forgot3 = await stripOf('ba');
+      assert(/is-forgot/.test(forgot3.badges[0].cls) && forgot3.badges[0].src === '/static/icons/study-forgot.png', '半年档超过后未自动显示遗忘图标：' + JSON.stringify(forgot3));
+      assert(/半年/.test(forgot3.badges[0].titleFull) && /第 8\/8 个复习点/.test(forgot3.badges[0].titleFull), '半年档提示文案不对：' + forgot3.badges[0].titleFull);
+      await clickBadge('ba', '.ml-ib-study');
+      await sleep(1100);
+      const after3 = await p.evaluate(() => {
+        const el = [...document.querySelectorAll('#map .me-tpc')].find((e) => e.nodeObj?.id === 'ba');
+        return { cls: el.querySelector('.ml-ib-study')?.className, title: el.querySelector('.ml-ib-study')?.title || '', toast: document.getElementById('toast').textContent, study: el.nodeObj.study };
+      });
+      assert(/is-learned/.test(after3.cls) && after3.study.stage === 7, '半年档复习后应保持 stage 7：' + JSON.stringify(after3));
+      assert(/半年后/.test(after3.toast) && /8\/8/.test(after3.toast), '半年档复习提示不对：' + after3.toast);
+      rec = await apiMap(mutApi, created.id);
+      assert(rec.data.nodeData.children.find((n) => n.id === 'ba').study.stage === 7, '半年档复习未落盘');
+
+      // 4) 重要程度：点圆形文字徽章 → 菜单选「5 · 核心」→ 变 priority-5.png；再开菜单点「清除重要程度」→ 徽章消失
       await clickBadge('bd', '.ml-ib-priority');
       await sleep(350);
       assert(await p.evaluate(() => !document.getElementById('badgeMenu').classList.contains('hidden')), '点重要程度徽章未弹出菜单');
@@ -4454,7 +4483,7 @@ async function main() {
       // 6) 徽章不挡节点点选：点带徽章的节点文字仍能一次选中
       await clickNodeText('bc');
       assert((await p.evaluate(() => window.MindLinkHost.getContext().nodeId)) === 'bc', '带徽章的节点点文字未选中');
-      return '徽章一排贴在卡片下沿 ✓ · 遗忘→点图标复习→已学（阶段 1→2→3 落盘，提示 2 天 / 4 天）· 重要程度 4→5→清除 · 标签点徽章移除 / ＋ 与面板添加 · 无标签节点无徽章 · 落盘往返 ✓';
+      return '徽章在卡片正上方最左、从左往右（30px 不压节点）✓ · 遗忘→点图标复习→已学（阶段 1→2→3 落盘，提示 1 天 / 2 天；半年档 stage 7 封顶提示半年后）· 重要程度 4→5→清除 · 标签点徽章移除 / ＋ 与面板添加 · 无标签节点无徽章 · 落盘往返 ✓';
     } finally {
       await p.close().catch(() => {});
       await mutApi('/api/maps/' + created.id, { method: 'DELETE' }).catch(() => {});

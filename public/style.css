@@ -1165,12 +1165,12 @@ body.ml-node-dragging .me-tpc { cursor: grabbing; }
 .vault-modal-box .btn.small:hover { color: var(--accent); border-color: var(--accent); }
 .vault-modal-box .btn.primary, .vault-modal-box .btn.small.primary { color: #fff; background: var(--accent); border-color: var(--accent); }
 
-/* ================= 节点图示标签：卡片下边沿的一排 clay 图标徽章 ================= */
+/* ================= 节点图示标签：节点卡片正上方最左边的一排 clay 图标徽章 ================= */
+/* 放在卡片上方（不压节点、不挡点选），从左往右排列 */
 .map-container .me-tpc > .ml-ibadges {
-  position: absolute; left: 8px; bottom: -15px; z-index: 9;
+  position: absolute; left: 0; top: -34px; bottom: auto; z-index: 9;
   display: inline-flex; align-items: center; gap: 2px;
   pointer-events: none; /* 只有徽章按钮本身可点，空白不挡节点 */
-  max-width: calc(100% + 44px);
 }
 .ml-ib {
   pointer-events: auto; flex: none; padding: 0; border: 0; background: transparent;
@@ -1179,8 +1179,7 @@ body.ml-node-dragging .me-tpc { cursor: grabbing; }
   filter: drop-shadow(0 2px 3px rgba(20, 45, 30, .20));
 }
 .ml-ib img { display: block; pointer-events: none; -webkit-user-drag: none; user-select: none; }
-.ml-ib-study img, .ml-ib-tag img { height: 28px; width: 28px; }
-.ml-ib-priority img { height: 28px; width: auto; }
+.ml-ib-study img, .ml-ib-tag img, .ml-ib-priority img { height: 30px; width: 30px; }
 .ml-ib:hover { transform: translateY(-2px) scale(1.08); filter: drop-shadow(0 4px 6px rgba(20, 45, 30, .24)); }
 .ml-ib:active { transform: scale(.96); }
 .ml-ib-study.is-forgot img { animation: ml-forgot-pulse 1.8s ease-in-out infinite; }
@@ -1194,7 +1193,7 @@ body.ml-node-dragging .me-tpc { cursor: grabbing; }
   box-shadow: 0 1px 3px rgba(20, 45, 30, .12);
 }
 .me-tpc.selected > .ml-ibadges .ml-ib-add { opacity: 1; pointer-events: auto; }
-/* 「+」挂在卡片下边沿之外：只有选中节点才显示并可点（hover 显示会因鼠标移出节点而点不到） */
+/* 「+」跟在徽章排末尾（节点上方）：只有选中节点才显示并可点（hover 显示会因鼠标移出节点而点不到） */
 .ml-ib-add:hover { background: #e8f6ee; color: var(--accent); border-color: var(--accent); }
 .ml-ib-add.on { border-style: solid; border-color: var(--accent); color: var(--accent); background: #eef8f2; }
 
