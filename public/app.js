@@ -134,7 +134,6 @@ const els = {
   // 灯箱 / 查看器 / 外链弹窗 / 图片右键菜单
   imgMenu: $('imgMenu'),
   imRemove: $('imRemove'),
-  editBadge: $('editBadge'),
   imEdit: $('imEdit'),
   mrEdit: $('mrEdit'),
   amEdit: $('amEdit'),
@@ -228,6 +227,7 @@ const state = {
   bookmarkQuery: '', // 书签搜索关键词（只在当前窗口临时用，不保存）
   bookmarkEditingId: null,
   editMode: (() => { try { return localStorage.getItem('mindlink.editMode') === '1'; } catch { return false; } })(), // 图片/视频编辑模式：左键不放大，拖手柄缩放
+  defaultFolder: (() => { try { return localStorage.getItem('weave.defaultFolder') || ''; } catch { return ''; } })(), // 默认知识库文件夹：新建的知识图谱默认放进这个文件夹
 };
 
 let mind = null;
@@ -433,6 +433,10 @@ async function loadMaps() {
   state.maps = res.maps || [];
   state.folders = Array.isArray(res.folders) ? res.folders : (await api('/api/folders').then((r) => r.folders || []).catch(() => []));
   if (state.libFolder && !folderExists(state.libFolder)) state.libFolder = '';
+  if (state.defaultFolder && !folderExists(state.defaultFolder)) {
+    state.defaultFolder = '';
+    try { localStorage.removeItem('weave.defaultFolder'); } catch { /* ignore */ }
+  }
   renderMapList();
 }
 
@@ -466,8 +470,20 @@ function buildFolderRow(path, count, opts = {}) {
   row.appendChild(make('span', 'fi-ico', opts.up ? '⬆' : '📁'));
   row.appendChild(make('span', 'fi-name', opts.up ? '上一级' : folderName(path)));
   if (!opts.up) {
+    const isDefault = state.defaultFolder === path;
+    if (isDefault) {
+      row.classList.add('is-default');
+      const pin = make('span', 'fi-default', '📌');
+      pin.title = '默认知识库文件夹：之后新建的知识图谱默认放到这里';
+      row.appendChild(pin);
+    }
     row.appendChild(make('span', 'fi-count', String(count || 0)));
     const acts = make('span', 'fi-actions');
+    const defBtn = make('button', 'fi-btn fi-default-btn' + (isDefault ? ' on' : ''), isDefault ? '📍' : '📌');
+    defBtn.type = 'button';
+    defBtn.title = isDefault ? '取消默认知识库文件夹（新建改放回根目录）' : '设为默认知识库文件夹（之后新建的知识图谱默认放这里）';
+    defBtn.addEventListener('click', (e) => { e.stopPropagation(); setDefaultFolder(isDefault ? '' : path); });
+    acts.appendChild(defBtn);
     const addBtn = make('button', 'fi-btn', '＋');
     addBtn.type = 'button';
     addBtn.title = '在此文件夹下新建子文件夹';
@@ -680,6 +696,24 @@ function libAskText({ title, label, value = '', placeholder = '', hint = '', lis
     els.libModalCancel.onclick = () => closeLibModal(null);
     els.libModalClose.onclick = () => closeLibModal(null);
   });
+}
+
+// ---------- 默认知识库文件夹：新建的知识图谱自动保存到这个文件夹 ----------
+function resolveDefaultFolder() {
+  const folder = String(state.defaultFolder || '');
+  if (!folder) return '';
+  return folderExists(folder) ? folder : '';
+}
+
+function setDefaultFolder(path, { silent = false } = {}) {
+  const next = String(path || '');
+  state.defaultFolder = next;
+  try {
+    if (next) localStorage.setItem('weave.defaultFolder', next);
+    else localStorage.removeItem('weave.defaultFolder');
+  } catch { /* ignore */ }
+  if (!silent) toast(next ? `已设为默认知识库文件夹「${next}」：之后新建的知识图谱默认放进这里` : '已取消默认知识库文件夹（新建会放回根目录）', 3200);
+  renderMapList();
 }
 
 async function promptNewFolder(parentPath = '') {
@@ -1838,7 +1872,7 @@ function scheduleSaveRetry(mapId) {
     state.saveRetryTimer = null;
     if (!state.dirty || !state.currentMapId || !mind) return;
     if (state.currentMapId !== state.saveRetryMapId) { clearSaveRetry(); return; } // 已切到别的图：旧图不再重试
-    if (state.editingNodeId || document.querySelector('#input-box')) { scheduleSaveRetry(mapId); return; } // 正在输入文字：不打断，稍后再试
+    if (editingTextNow()) { scheduleSaveRetry(mapId); return; } // 正在输入文字：不打断，稍后再试
     saveNow().catch(() => { /* 状态栏已显示「保存失败，稍后自动重试…」，失败会再次排期 */ });
   }, delay);
 }
@@ -2136,12 +2170,14 @@ function closeAssetMenu() {
 function addMediaToNode(nodeId, item) {
   const el = findNodeElement(nodeId);
   if (!el?.nodeObj) return false;
+  const beforeRect = el.getBoundingClientRect();
   const list = Array.isArray(el.nodeObj.media) ? el.nodeObj.media : [];
   if (item.kind === 'url' || !item.url || !list.some((m) => m.url === item.url && m.kind === item.kind)) {
     list.push(item);
   }
   el.nodeObj.media = list;
-  scheduleApply();
+  try { applyNodeEnhancements(); } catch { scheduleApply(); }
+  compensateNodeMotion(nodeId, beforeRect);
   return true;
 }
 
@@ -2160,9 +2196,11 @@ async function addMediaAndSave(nodeId, item, okMessage) {
 async function removeMediaFromNode(nodeId, item) {
   const el = findNodeElement(nodeId);
   if (!el?.nodeObj || !Array.isArray(el.nodeObj.media)) return;
+  const beforeRect = el.getBoundingClientRect();
   el.nodeObj.media = el.nodeObj.media.filter((m) => !(m.url === item.url && m.kind === item.kind));
   if (!el.nodeObj.media.length) delete el.nodeObj.media;
-  scheduleApply();
+  try { applyNodeEnhancements(); } catch { scheduleApply(); }
+  compensateNodeMotion(nodeId, beforeRect);
   await saveNow();
   renderInspector();
   toast('已移除附件');
@@ -3023,7 +3061,6 @@ function updateEditMenuLabels() {
   if (els.imEdit) els.imEdit.textContent = imgText;
   if (els.mrEdit) els.mrEdit.textContent = videoText;
   if (els.amEdit) els.amEdit.textContent = videoText;
-  els.editBadge?.classList.toggle('hidden', !on);
   document.body.classList.toggle('edit-mode', on);
   els.map?.classList.toggle('edit-mode', on);
 }
@@ -3039,11 +3076,7 @@ function setEditMode(on, { selectId = null } = {}) {
   try { localStorage.setItem('mindlink.editMode', next ? '1' : '0'); } catch { /* ignore */ }
   if (next && selectId) {
     const el = findNodeElement(selectId);
-    if (el?.nodeObj) {
-      state.selectedNodeId = selectId;
-      try { mind?.selectNode(el, false); } catch { /* ignore */ }
-      renderInspector();
-    }
+    if (el?.nodeObj) selectTpc(el);
   }
   applyEditModeUI();
   scheduleRelink();
@@ -4880,7 +4913,16 @@ function applyNodeEnhancements() {
 function selectTpc(tpc) {
   if (!tpc?.nodeObj || !mind) return;
   state.selectedNodeId = tpc.nodeObj.id;
-  try { mind.selectNode(tpc); } catch { /* ignore */ }
+  try {
+    // 不能用 mind.selectNode：库内部先 scrollIntoView，节点靠近视口边缘（<50px）时会把整幅画布平移过去，
+    // 表现为「点一下节点 / 删除图片后画面莫名跳到其他地方」。这里只做选中，不动画布视口。
+    if (typeof mind.clearSelection === 'function' && typeof mind.selectNodes === 'function') {
+      mind.clearSelection();
+      mind.selectNodes(tpc);
+    } else {
+      mind.selectNode(tpc);
+    }
+  } catch { /* ignore */ }
   renderInspector();
   syncImageResizer();
 }
@@ -5123,19 +5165,39 @@ async function uploadAssetFile(file) {
   return data;
 }
 
+// 增删图片 / 附件会改变节点尺寸，布局以根为中心重排时整幅画布会"跳"一下；
+// 记下被操作节点在屏幕上的位置，重排后用画布平移补偿回来，让用户视线稳定在原处。
+function compensateNodeMotion(nodeId, beforeRect) {
+  if (!mind || !beforeRect) return;
+  const settle = () => {
+    const el = findNodeElement(nodeId);
+    if (!el) return;
+    const after = el.getBoundingClientRect();
+    const dx = after.left - beforeRect.left;
+    const dy = after.top - beforeRect.top;
+    if (Math.abs(dx) < 1 && Math.abs(dy) < 1) return;
+    // 直接改画布 transform 平移补偿（不用 mind.move：库会按容器边界 clamp，内容一变矮就补不回来）
+    const view = readCanvasView();
+    applyCanvasView(view.x - dx, view.y - dy, view.scale);
+  };
+  settle();
+  // 节点尺寸变化 / 重排可能在随后的帧里才稳定（scheduleApply、ResizeObserver），再补两次
+  requestAnimationFrame(() => requestAnimationFrame(settle));
+  setTimeout(settle, 80);
+}
+
 function setNodeImage(nodeId, image) {
   const el = findNodeElement(nodeId);
   if (!el || !mind) return false;
+  const beforeRect = el.getBoundingClientRect();
   state.silent = true;
   try {
     mind.reshapeNode(el, { image });
     if (typeof mind.layout === 'function') mind.layout();
     if (typeof mind.linkDiv === 'function') mind.linkDiv();
-    // layout() 会重建节点 DOM，重新选中以保持高亮与键盘操作
+    // 重新选中以保持高亮与键盘操作（用 selectTpc：只选中、不滚动视口，否则删图/改尺寸后画面会跳走）
     const again = findNodeElement(nodeId);
-    if (again) {
-      try { mind.selectNode(again); } catch { /* ignore */ }
-    }
+    if (again) { selectTpc(again); compensateNodeMotion(nodeId, beforeRect); }
   } finally {
     state.silent = false;
   }
@@ -5742,17 +5804,19 @@ async function runGlobalSearch() {
 // ---------------- 新建 / 导入 ----------------
 async function createNewMap() {
   // 用应用内对话框代替 window.prompt：Electron 桌面版不支持 prompt()，会直接抛错导致「新建」没反应
+  const targetFolder = resolveDefaultFolder();
   const title = await libAskText({
     title: '新建知识图谱',
     label: '新知识图谱的标题',
     value: '未命名知识图谱',
     placeholder: '知识图谱标题',
+    hint: `将保存到：${targetFolder ? '📁 ' + targetFolder : '根目录'}（左侧文件夹行悬停点 📌 可修改默认知识库文件夹）`,
     okText: '创建',
   });
   if (title === null) return;
   try {
     await flushSave();
-    const meta = await api('/api/maps', jsonOptions('POST', { title: (title || '').trim() || '未命名知识图谱' }));
+    const meta = await api('/api/maps', jsonOptions('POST', { title: (title || '').trim() || '未命名知识图谱', folder: targetFolder }));
     await loadMaps();
     await openMap(meta.id, { pushHistory: true });
     toast('已创建');
@@ -5765,7 +5829,7 @@ async function createNewMap() {
 async function createMapFromTemplate(tpl) {
   try {
     await flushSave();
-    const meta = await api('/api/maps', jsonOptions('POST', { title: tpl.name }));
+    const meta = await api('/api/maps', jsonOptions('POST', { title: tpl.name, folder: resolveDefaultFolder() }));
     const data = buildTemplateData(tpl);
     await api(`/api/maps/${meta.id}`, jsonOptions('PUT', { title: tpl.name, data, links: {} }));
     closeListDialog();
@@ -5783,7 +5847,7 @@ function openTemplateDialog() {
     id: 'templateModal',
     ariaLabel: '从模板新建',
     heading: `从模板新建 Weave（${PERSONAL_TEMPLATES.length} 个）`,
-    hint: '选一个个人场景模板，会新建并打开一张知识图谱（当前打开的 Weave 不受影响）；模板里的提示文字都可以直接改。',
+    hint: '选一个个人场景模板，会新建并打开一张知识图谱（当前打开的 Weave 不受影响）；模板里的提示文字都可以直接改。' + (resolveDefaultFolder() ? `将保存到：📁 ${resolveDefaultFolder()}` : ''),
   });
   for (const tpl of PERSONAL_TEMPLATES) {
     const row = make('div', 'trash-row');
@@ -5844,7 +5908,7 @@ async function importXmindFile(file) {
 // ---------------- 拆分为新知识图谱（拆分节点子树到新文件 + 原位留链接 + 双向互链） ----------------
 async function splitNodeToNewMap(nodeId = state.selectedNodeId) {
   if (!state.currentMapId || !mind) { toast('先打开一张知识图谱，再拆分节点'); return null; }
-  if (state.editingNodeId || document.querySelector('#input-box')) {
+  if (editingTextNow()) {
     toast('正在编辑节点文字：先按 Enter 确认（或 Esc 取消），再拆分节点');
     return null;
   }
@@ -6905,7 +6969,7 @@ function pickXmindFile() {
 /** 顶栏「保存」按钮 / Ctrl+S：手动保存当前 Weave */
 async function manualSave() {
   if (!state.currentMapId) { toast('还没有打开 Weave，没有可保存的内容'); return false; }
-  if (state.editingNodeId || document.querySelector('#input-box')) { toast('正在编辑节点文字：先按 Enter 确认（或 Esc 取消），再保存'); return false; }
+  if (editingTextNow()) { toast('正在编辑节点文字：先按 Enter 确认（或 Esc 取消），再保存'); return false; }
   if (!state.dirty) { toast('已是最新保存（没有未保存的修改）', 1600); return true; }
   try {
     await saveNow();
@@ -7311,6 +7375,12 @@ function setupRefWindowEvents() {
 
 // 左栏 / 右栏：最左、最右边缘箭头收起与展开；拖动左栏边框调宽（160–460px），双击恢复默认
 function setupSidebarUI() {
+  // 其它窗口改了默认知识库文件夹：本窗口跟着更新侧栏标记
+  window.addEventListener('storage', (e) => {
+    if (e.key !== 'weave.defaultFolder') return;
+    state.defaultFolder = e.newValue || '';
+    renderMapList();
+  });
   els.edgeSideToggle?.addEventListener('click', () => applySidebarCollapsed(!state.sideCollapsed, { persist: !IS_EMBED }));
   els.edgeInspToggle?.addEventListener('click', () => applyInspectorCollapsed(!state.inspCollapsed, { persist: !IS_EMBED }));
   if (!IS_EMBED) window.addEventListener('storage', (e) => {
@@ -7469,6 +7539,57 @@ function setupWindowChannel() {
       });
     }
   });
+}
+
+// 是否真的正在编辑节点文字：以页面里存在编辑框为准。
+// 库里「没改文字直接失焦」「清空文字提交」都不会 fire finishEdit，state.editingNodeId 会残留成"幽灵编辑中"，
+// 导致之后每次保存都被当成正在输入而卡住 / 一直重试。
+function editingTextNow() {
+  const hasBox = Boolean(document.getElementById('input-box'));
+  if (!hasBox && state.editingNodeId) state.editingNodeId = null;
+  return hasBox;
+}
+
+// 编辑框从页面消失即视为编辑结束（兜底清掉残留的 editingNodeId 并恢复节点增强渲染）
+function setupEditEndWatch() {
+  if (typeof MutationObserver === 'undefined' || !document.body) return;
+  const check = () => {
+    if (!state.editingNodeId) return;
+    if (document.getElementById('input-box')) return;
+    state.editingNodeId = null;
+    scheduleApply();
+  };
+  try { new MutationObserver(check).observe(document.body, { childList: true, subtree: true }); } catch { /* ignore */ }
+  document.addEventListener('focusin', check, true);
+}
+
+// 允许节点没有文字（只有图片 / 视频 / 附件）：MindElixir 编辑提交遇到空字符串会直接忽略（topic 改不回空），
+// 这里在编辑框失焦后补提交一次空 topic；按 Esc 取消时库会先把原文字写回编辑框，读到的不为空，不会误触发。
+function setupEmptyTopicCommit() {
+  // 必须用 blur 捕获阶段：库的 blur 处理器会先 n.remove() 把编辑框移出文档，之后的 focusout 不再派发（读不到）
+  document.addEventListener('blur', (e) => {
+    const box = e.target;
+    if (!(box instanceof Element) || box.id !== 'input-box') return;
+    const id = state.editingNodeId;
+    if (!id) return;
+    const raw = String(box.innerText ?? '').replace(/\u00a0/g, ' ').trim();
+    if (raw) return; // 有文字：交给库自己的 onCommit
+    setTimeout(() => {
+      if (document.getElementById('input-box')) return; // 又进入了编辑状态
+      const el = findNodeElement(id);
+      if (state.editingNodeId === id) state.editingNodeId = null; // 库空提交不 fire finishEdit，这里补上
+      if (!el?.nodeObj) return;
+      if (String(el.nodeObj.topic ?? '') === '') return;
+      el.nodeObj.topic = '';
+      delete el.nodeObj.rich;
+      const textEl = el.querySelector(':scope > .text');
+      if (textEl) { textEl.textContent = ''; delete textEl.dataset.mlRich; }
+      try { mind?.linkDiv?.(); } catch { /* ignore */ }
+      scheduleApply();
+      if (!state.silent) scheduleSave();
+      if (state.selectedNodeId === id) renderInspector();
+    }, 0);
+  }, true);
 }
 
 // 节点文字编辑中的实时草稿同步：同浏览器多窗口（含参考窗 / 停靠面板 iframe）立即看到正在输入的文字
@@ -8816,7 +8937,6 @@ async function pasteMindmapRoots(roots, { imageCount = 0, imageFailed = 0, sourc
   try {
     const { roots: cleanRoots, truncated } = sanitizePastedRoots(roots);
     if (!cleanRoots.length) { toast('剪贴板里没有可粘贴的节点'); return; }
-    for (const root of cleanRoots) { if (!root.topic) root.topic = '（空主题）'; }
     let targetId = state.selectedNodeId;
     if (!targetId || !findNodeElement(targetId)) targetId = mind.nodeData?.id;
     let targetEl = (targetId && findNodeElement(targetId)) || mind.root;
@@ -8848,7 +8968,7 @@ async function pasteMindmapRoots(roots, { imageCount = 0, imageFailed = 0, sourc
     // addChild 默认会选中新节点；连续粘贴时保持目标节点选中，避免下一次误粘到刚粘进来的分支里
     try {
       const fresh = findNodeElement(targetId) || targetEl;
-      mind.selectNode(fresh, false);
+      selectTpc(fresh);
       if (targetNode.id) { state.selectedNodeId = targetNode.id; renderInspector(); }
     } catch { /* ignore */ }
     scheduleApply();
@@ -9061,7 +9181,7 @@ function finishNodeDrag(e, cancelled = false) {
   try {
     const el = findNodeElement(st.nodeId) || st.tpc;
     state.selectedNodeId = st.nodeId;
-    mind.selectNode(el, false);
+    selectTpc(el);
     el.classList.add('pulse');
     setTimeout(() => el.classList.remove('pulse'), 1400);
     renderInspector();
@@ -9663,21 +9783,12 @@ function bindEvents() {
       e.preventDefault();
       e.stopPropagation();
       e.stopImmediatePropagation();
-      if (state.selectedNodeId !== tpc.nodeObj.id) {
-        state.selectedNodeId = tpc.nodeObj.id;
-        try { mind?.selectNode(tpc); } catch { /* ignore */ }
-        renderInspector();
-      }
+      if (state.selectedNodeId !== tpc.nodeObj.id || !tpc.classList.contains('selected')) selectTpc(tpc);
       closeRichMenu();
       openImgMenu({ nodeId: tpc.nodeObj.id, src: imgEl.currentSrc || imgEl.src, caption: tpc.nodeObj.topic || '' }, e.clientX, e.clientY);
       return;
     }
-    if (state.selectedNodeId !== tpc.nodeObj.id) {
-      // 右键的节点先成为选中节点，折叠 / 展开命令作用于它
-      state.selectedNodeId = tpc.nodeObj.id;
-      try { mind?.selectNode(tpc); } catch { /* ignore */ }
-      renderInspector();
-    }
+    if (state.selectedNodeId !== tpc.nodeObj.id || !tpc.classList.contains('selected')) selectTpc(tpc);
     // 1) 节点文字内有选区 → 富文本菜单（加粗 / 颜色 / 行内链接）
     if (textEl && tpcFromText) {
       const sel = window.getSelection();
@@ -9733,7 +9844,6 @@ function bindEvents() {
         const src = img.currentSrc || img.src;
         if (state.editMode) {
           // 编辑模式：左键只选中节点，不打开查看器；拖右下角手柄缩放
-          els.editBadge?.classList.remove('hidden');
         } else {
           clickNodeImageForZoom({ src, rect: img.getBoundingClientRect(), caption: tpc.nodeObj.topic || '', shiftKey: e.shiftKey });
         }
@@ -9873,7 +9983,7 @@ function syncSidebarSoon() {
 
 function isLocalBusy() {
   if (state.dirty) return true;
-  if (state.editingNodeId || document.querySelector('#input-box')) return true;
+  if (editingTextNow()) return true;
   if (els.linkPicker && !els.linkPicker.classList.contains('hidden')) return true;
   if (els.urlModal && !els.urlModal.classList.contains('hidden')) return true;
   if (document.activeElement === els.nodeNote) return true; // 备注输入中，失焦后补同步
@@ -10033,6 +10143,8 @@ async function boot() {
   setupPromptModal();
   setupWindowChannel();
   setupLiveDraftSync();
+  setupEmptyTopicCommit();
+  setupEditEndWatch();
   // 窗口重新可见 / 获得焦点时，补上因后台暂停而没完成的同步
   document.addEventListener('visibilitychange', () => { if (!document.hidden && state.pendingExternalMapId) applyPendingExternal(); });
   window.addEventListener('focus', () => {

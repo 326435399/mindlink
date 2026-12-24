@@ -388,7 +388,20 @@ body.side-collapsed .sidebar-resizer { display: none; }
 }
 .map-container .me-tpc.has-image > .text,
 .map-container .me-tpc.has-media > .text { display: block; overflow-wrap: anywhere; }
-.map-container .me-tpc.has-text > .ml-media { margin-top: 8px; padding-top: 8px; border-top: 1px dashed #d7e5db; }
+/* 媒体（图片 / 视频 / 附件 / 链接卡）统一排列在文字上方：flex 竖向，媒体 order 1、文字 order 2 */
+#map .me-parent .me-tpc,
+#map .me-root .me-tpc { display: flex; flex-direction: column; }
+#map .me-tpc > img,
+#map .me-tpc > .ml-media { order: 1; }
+#map .me-tpc > .text { order: 2; }
+/* 只有媒体、没有文字：媒体与卡片底部之间不要多余间距；空文字节点保留可点面积 */
+#map .me-parent .me-tpc:not(.has-text) > img { margin-bottom: 0; }
+#map .me-parent .me-tpc:not(.has-text):not(.has-image):not(.has-media) { min-width: 44px; min-height: 30px; justify-content: center; }
+/* 媒体与文字之间的分隔线改到下方（原来在上方） */
+.map-container .me-tpc.has-text > .ml-media {
+  margin-top: 0; padding-top: 0; border-top: 0;
+  margin-bottom: 8px; padding-bottom: 8px; border-bottom: 1px dashed #d7e5db;
+}
 
 /* Shift 按住时：视频让出点击并显示提示（Shift+单击 = 在资料窗口打开；普通单击仍是节点内嵌播放） */
 body.shift-held .map-container .ml-video-wrap video { pointer-events: none; }
@@ -663,12 +676,6 @@ body.fp-dragging { user-select: none; cursor: move; }
 
 /* ---------- 编辑模式（右键图片 / 视频进入：左键不放大，拖右下角手柄调整大小） ---------- */
 #workspace { position: relative; }
-.edit-badge {
-  position: absolute; top: 10px; left: 50%; transform: translateX(-50%); z-index: 40;
-  padding: 5px 12px; border-radius: 999px; font-size: 12px; line-height: 1.4; white-space: nowrap;
-  background: var(--accent-soft); color: #2f7a52; border: 1px solid #b9d8c4; box-shadow: 0 2px 8px rgba(15, 25, 45, .10);
-  pointer-events: none; max-width: calc(100% - 24px); overflow: hidden; text-overflow: ellipsis;
-}
 .map-container.edit-mode .me-tpc > img { outline: 1.5px dashed rgba(63, 143, 99, .55); outline-offset: 2px; }
 .map-container.edit-mode .me-tpc > img { cursor: default; }
 .map-container.edit-mode .ml-video-wrap { outline: 1.5px dashed rgba(63, 143, 99, .7); outline-offset: 2px; }
@@ -1093,3 +1100,12 @@ body.ml-node-dragging .me-tpc { cursor: grabbing; }
 /* 连线稍微收细、端点圆头，更接近 XMind 的轻量线条 */
 .map-container .lines path { stroke-linecap: round; }
 .map-container .subLines path { stroke-linecap: round; }
+
+/* 媒体在上、文字在下：无文字时媒体不额外保留底部间距 */
+#map .me-parent .me-tpc:not(.has-text) > .ml-media { margin-bottom: 0; padding-bottom: 0; border-bottom: 0; }
+
+/* ================= 默认知识库文件夹（新建的知识图谱默认保存位置） ================= */
+.folder-item .fi-default { flex: none; font-size: 11px; line-height: 1; }
+.folder-item.is-default { background: var(--accent-soft); }
+.folder-item.is-default .fi-name { color: var(--accent); font-weight: 700; }
+.folder-item .fi-btn.fi-default-btn.on { color: var(--accent); background: var(--accent-soft); }

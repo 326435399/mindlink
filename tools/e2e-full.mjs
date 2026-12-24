@@ -858,7 +858,7 @@ async function main() {
     const menu = await p2.evaluate(() => ({ hasDel: !document.getElementById('imRemove').classList.contains('hidden') && /删除图片/.test(document.getElementById('imRemove').textContent), hasEdit: !document.getElementById('imEdit').classList.contains('hidden') }));
     assert(menu.hasDel && menu.hasEdit, '图片菜单缺删除/编辑模式');
     await p2.click('#imEdit'); await sleep(300);
-    assert(await p2.evaluate(() => document.body.classList.contains('edit-mode') && !document.getElementById('editBadge').classList.contains('hidden')), '编辑模式未开启');
+    assert(await p2.evaluate(() => document.body.classList.contains('edit-mode') && !document.getElementById('editBadge')), '编辑模式未开启（或提示横幅又出现了）');
     ib = await (await (await nodeBoxOf(p2, '图文视频节点')).$('img')).boundingBox();
     await p2.mouse.click(ib.x + ib.width / 2, ib.y + ib.height / 2); await sleep(200);
     assert(await p2.evaluate(() => !document.querySelector('.dock-float .docp-img')), '编辑模式单击仍弹出图片资料窗口');
@@ -892,7 +892,7 @@ async function main() {
     recM = await apiMap(mutApi, ids.media); mm = recM.data.nodeData.children.find((n) => n.id === 'mm');
     assert((mm.media[0].width || 0) > 160, '视频缩放未保存：' + JSON.stringify(mm.media[0]));
     await p2.keyboard.press('Escape'); await sleep(200);
-    assert(await p2.evaluate(() => document.getElementById('editBadge').classList.contains('hidden')), 'Esc 退出编辑模式失败');
+    assert(await p2.evaluate(() => !document.body.classList.contains('edit-mode')), 'Esc 退出编辑模式失败');
     // 文档卡片 → 「资料窗口」（文档）；视频 → 「资料窗口」（视频播放 + 独立窗口 / 画中画）
     await p2.evaluate(() => document.querySelector('#map .ml-doc-chip')?.dispatchEvent(new MouseEvent('click', { bubbles: true, cancelable: true, shiftKey: true })));
     await p2.waitForFunction(() => !!document.querySelector('.dock-float .docp-doc-stage'), { timeout: 6000 });
@@ -4017,6 +4017,156 @@ async function main() {
     } finally {
       await p.close().catch(() => {});
       await mutApi('/api/maps/' + created.id, { method: 'DELETE' }).catch(() => {});
+    }
+  });
+
+  await step('C43', '节点可以没有文字（清空后 Enter 保存为空，空节点仍可点）· 媒体统一在文字上方 · 删除图片后画布不跳（节点钉在原屏幕位置）· 编辑模式提示横幅已移除', async () => {
+    const pic = await uploadFixture(mutBase, PIC, 'image/png', 'pic.png');
+    const md = await uploadFixture(mutBase, MD, 'text/markdown', 'note.md');
+    const created = await mutApi('/api/maps', jsonOpt('POST', { title: '空文字与媒体排版', folder: '' }));
+    await mutApi('/api/maps/' + created.id, jsonOpt('PUT', {
+      title: '空文字与媒体排版',
+      data: { nodeData: { id: 'er', topic: '排版根', children: [
+        { id: 'ea', topic: '图文节点', image: { url: pic.url, width: 200, height: 125 }, media: [{ kind: 'markdown', url: md.url, name: 'note.md' }] },
+        { id: 'eb', topic: '', image: { url: pic.url, width: 200, height: 125 } },
+        { id: 'ec', topic: '待清空文字', children: [{ id: 'ec1', topic: '子节点' }] },
+        { id: 'ed', topic: '待删图片节点', image: { url: pic.url, width: 200, height: 125 } },
+      ] }, direction: 1 },
+      links: {},
+    }));
+    const p = await newPage(`${mutBase}/?mapId=${created.id}`);
+    try {
+      await p.evaluate(() => { try { localStorage.clear(); sessionStorage.clear(); } catch { /* ignore */ } });
+      await p.reload({ waitUntil: 'domcontentloaded' });
+      await p.waitForFunction(() => window.MindLinkHost && document.querySelectorAll('#map .me-tpc').length >= 6, { timeout: 15000 });
+      await sleep(800);
+      // 1) 初始空文字节点（只有图片）正常渲染成白底卡片
+      const emptyNode = await p.evaluate(() => {
+        const el = [...document.querySelectorAll('#map .me-tpc')].find((e) => e.nodeObj?.id === 'eb');
+        const r = el.getBoundingClientRect(); const cs = getComputedStyle(el);
+        return { hasText: el.classList.contains('has-text'), bg: cs.backgroundColor, w: Math.round(r.width), h: Math.round(r.height), topic: el.nodeObj.topic };
+      });
+      assert(emptyNode.hasText === false && emptyNode.bg === 'rgb(255, 255, 255)' && emptyNode.w > 40 && emptyNode.h > 40, '空文字图片节点渲染异常：' + JSON.stringify(emptyNode));
+      // 2) 媒体在上、文字在下
+      const order = await p.evaluate(() => {
+        const el = [...document.querySelectorAll('#map .me-tpc')].find((e) => e.nodeObj?.id === 'ea');
+        const top = (sel) => { const e = el.querySelector(':scope > ' + sel); return e ? Math.round(e.getBoundingClientRect().top) : null; };
+        return { img: top('img'), media: top('.ml-media'), text: top('.text'), orderImg: getComputedStyle(el.querySelector(':scope > img')).order, orderText: getComputedStyle(el.querySelector(':scope > .text')).order };
+      });
+      assert(order.img !== null && order.media !== null && order.text !== null && order.img < order.text && order.media < order.text, '媒体未排在文字上方：' + JSON.stringify(order));
+      // 3) 编辑清空文字 → Enter 提交为空并落盘；空节点仍可点击选中
+      const boxOf = (id) => p.evaluate((id) => {
+        const el = [...document.querySelectorAll('#map .me-tpc')].find((e) => e.nodeObj?.id === id);
+        const t = el.querySelector('.text').getBoundingClientRect(); const r = el.getBoundingClientRect();
+        return { tx: t.x + t.width / 2, ty: t.y + t.height / 2, x: r.x + r.width / 2, y: r.y + r.height / 2 };
+      }, id);
+      let cbox = await boxOf('ec');
+      await p.mouse.click(cbox.tx, cbox.ty); await sleep(200);
+      await p.keyboard.press('F2'); await sleep(350);
+      assert(await p.evaluate(() => !!document.getElementById('input-box')), 'F2 未进入编辑');
+      await p.evaluate(() => { const b = document.getElementById('input-box'); b.textContent = ''; b.focus(); });
+      await p.keyboard.press('Enter'); await sleep(900);
+      const cleared = await p.evaluate(() => {
+        const el = [...document.querySelectorAll('#map .me-tpc')].find((e) => e.nodeObj?.id === 'ec');
+        return { topic: el?.nodeObj?.topic, hasText: el?.classList.contains('has-text'), text: el?.querySelector('.text')?.textContent || '' };
+      });
+      assert(cleared.topic === '' && cleared.hasText === false && cleared.text === '', '编辑清空文字后未变空：' + JSON.stringify(cleared));
+      const rec = await apiMap(mutApi, created.id);
+      const ec = rec.data.nodeData.children.find((k) => k.id === 'ec');
+      assert(ec && ec.topic === '', '空文字没落盘：' + JSON.stringify(ec));
+      // 空的图片节点也能点中（点节点卡片左缘留白，不触发图片灯箱）
+      const ebPt = await p.evaluate(() => { const el = [...document.querySelectorAll('#map .me-tpc')].find((e) => e.nodeObj?.id === 'eb'); const r = el.getBoundingClientRect(); return { x: r.x + 4, y: r.y + r.height / 2 }; });
+      await p.mouse.click(ebPt.x, ebPt.y); await sleep(250);
+      assert((await p.evaluate(() => window.MindLinkHost.getContext().nodeId)) === 'eb', '空文字节点点击未选中');
+      // 4) 删除图片：节点钉在原屏幕位置（不跳）、选中保持、页面未跳走
+      const before = await p.evaluate(() => {
+        const el = [...document.querySelectorAll('#map .me-tpc')].find((e) => e.nodeObj?.id === 'ed');
+        const im = el.querySelector(':scope > img'); const r = im.getBoundingClientRect(); const nr = el.getBoundingClientRect();
+        const cv = document.querySelector('.map-canvas');
+        return { ix: r.x + r.width / 2, iy: r.y + r.height / 2, left: Math.round(nr.left), top: Math.round(nr.top), w: Math.round(nr.width), tf: cv ? getComputedStyle(cv).transform : '' };
+      });
+      await p.mouse.click(before.ix, before.iy, { button: 'right' }); await sleep(350);
+      assert(await p.evaluate(() => !document.getElementById('imgMenu').classList.contains('hidden')), '右键图片菜单未出现');
+      await p.click('#imRemove'); await sleep(1100);
+      const after = await p.evaluate(() => {
+        const el = [...document.querySelectorAll('#map .me-tpc')].find((e) => e.nodeObj?.id === 'ed');
+        const nr = el.getBoundingClientRect();
+        return { left: Math.round(nr.left), top: Math.round(nr.top), w: Math.round(nr.width), hasImg: !!el.querySelector(':scope > img'), ctx: window.MindLinkHost.getContext(), url: location.href };
+      });
+      assert(!after.hasImg, '图片未删除');
+      assert(Math.abs(after.left - before.left) <= 4 && Math.abs(after.top - before.top) <= 4, '删除图片后节点位置跳动：' + JSON.stringify({ before, after }));
+      assert(after.w < before.w, '删除图片后节点宽度未收缩');
+      assert(after.ctx.nodeId === 'ed' && after.ctx.mapId === created.id, '删除图片后选中/当前图改变：' + JSON.stringify(after.ctx));
+      // 5) 编辑模式提示横幅已移除
+      assert(await p.evaluate(() => !document.getElementById('editBadge')), '编辑模式提示横幅又出现了');
+      return `空文字节点 ✓（${emptyNode.w}×${emptyNode.h}白底卡片）· 媒体在上（img ${order.img} / media ${order.media} < text ${order.text}）· 清空文字落盘 topic="" · 点图选中空节点 · 删图后节点位置 ${before.left},${before.top} → ${after.left},${after.top}（宽 ${before.w}→${after.w}）· 无提示横幅`;
+    } finally {
+      await p.close().catch(() => {});
+      await mutApi('/api/maps/' + created.id, { method: 'DELETE' }).catch(() => {});
+    }
+  });
+
+  await step('C44', '默认知识库文件夹：文件夹行 📌 设为默认（标记/高亮/本地记忆）· 新建知识图谱自动保存进默认文件夹（对话框显示将保存到）· 取消默认后恢复根目录', async () => {
+    await mutApi('/api/folders', jsonOpt('POST', { path: 'E2E默认/子目录' })).catch(() => {});
+    const p = await newPage(mutBase + '/');
+    let createdId = '';
+    try {
+      await p.evaluate(() => { try { localStorage.clear(); sessionStorage.clear(); } catch { /* ignore */ } });
+      await p.reload({ waitUntil: 'domcontentloaded' });
+      await p.waitForFunction(() => window.MindLinkHost && document.querySelectorAll('#libCrumb').length >= 0 && (window.MindLinkHost.version >= 1), { timeout: 15000 });
+      await sleep(600);
+      // 进入「E2E默认」文件夹，点「子目录」行的 📌 设为默认
+      await p.evaluate(() => { const row = [...document.querySelectorAll('.folder-item')].find((r) => r.dataset.folder === 'E2E默认'); row?.click(); });
+      await sleep(450);
+      const setRes = await p.evaluate(() => {
+        const row = document.querySelector('.folder-item[data-folder="E2E默认/子目录"]');
+        const btn = row?.querySelector('.fi-default-btn');
+        if (!btn) return { ok: false, why: 'no-btn' };
+        btn.click();
+        return { ok: true };
+      });
+      assert(setRes.ok, '文件夹行上找不到 📌 默认按钮：' + JSON.stringify(setRes));
+      await sleep(500);
+      const state1 = await p.evaluate(() => {
+        const row = document.querySelector('.folder-item[data-folder="E2E默认/子目录"]');
+        return { ls: localStorage.getItem('weave.defaultFolder'), isDefault: Boolean(row?.classList.contains('is-default')), pin: row?.querySelector('.fi-default')?.textContent || '', toast: document.getElementById('toast')?.textContent || '' };
+      });
+      assert(state1.ls === 'E2E默认/子目录' && state1.isDefault && state1.pin === '📌', '默认文件夹未生效：' + JSON.stringify(state1));
+      // 新建知识图谱 → 自动落进默认文件夹，对话框有提示
+      await p.click('#btnFile'); await sleep(250);
+      await p.click('#fm-new'); await sleep(350);
+      const hint = await p.evaluate(() => document.querySelector('#libModalBody .lib-hint')?.textContent || '');
+      assert(hint.includes('E2E默认/子目录'), '新建对话框未提示将保存到默认文件夹：' + hint);
+      const newTitle = '默认文件夹新建-' + Date.now().toString(36);
+      await p.evaluate((t) => { const inp = document.querySelector('#libModalBody input'); inp.value = t; inp.dispatchEvent(new Event('input', { bubbles: true })); }, newTitle);
+      await p.click('#libModalOk');
+      await p.waitForFunction((t) => document.getElementById('mapTitle')?.textContent === t, { timeout: 10000 }, newTitle);
+      await sleep(400);
+      const list = await mutApi('/api/maps');
+      const made = (list.maps || []).find((m) => m.title === newTitle);
+      assert(made && made.folder === 'E2E默认/子目录', '新建知识图谱未保存到默认文件夹：' + JSON.stringify(made));
+      createdId = made.id;
+      // 取消默认 → localStorage 清空、行标记消失（先回根目录再进「E2E默认」让子目录行出现在列表里）
+      await p.evaluate(() => { const home = document.querySelector('#libCrumb .lc-seg'); home?.click(); });
+      await sleep(400);
+      await p.evaluate(() => { const row = [...document.querySelectorAll('.folder-item')].find((r) => r.dataset.folder === 'E2E默认'); row?.click(); });
+      await sleep(450);
+      const offRes = await p.evaluate(() => { const row = document.querySelector('.folder-item[data-folder="E2E默认/子目录"]'); const btn = row?.querySelector('.fi-default-btn'); if (!btn) return { ok: false }; btn.click(); return { ok: true, hadOn: btn.classList.contains('on') }; });
+      assert(offRes.ok && offRes.hadOn, '取消默认：子目录行上找不到已开启的默认按钮：' + JSON.stringify(offRes));
+      await sleep(450);
+      const state2 = await p.evaluate(() => ({ ls: localStorage.getItem('weave.defaultFolder'), isDefault: Boolean(document.querySelector('.folder-item[data-folder="E2E默认/子目录"]')?.classList.contains('is-default')) }));
+      assert(state2.ls === null && !state2.isDefault, '取消默认文件夹失败：' + JSON.stringify(state2));
+      await p.click('#btnFile'); await sleep(250);
+      await p.click('#fm-new'); await sleep(300);
+      const hint2 = await p.evaluate(() => document.querySelector('#libModalBody .lib-hint')?.textContent || '');
+      assert(hint2.includes('根目录'), '取消默认后新建对话框仍提示旧文件夹：' + hint2);
+      await p.click('#libModalCancel');
+      return `📌 设置后本地记忆=${state1.ls} 行高亮+📌 · 新建「${newTitle}」落入该文件夹 · 对话框提示「${hint.split('\n')[0].slice(0, 34)}…」· 取消后恢复根目录`;
+    } finally {
+      if (createdId) await mutApi('/api/maps/' + createdId, { method: 'DELETE' }).catch(() => {});
+      await p.close().catch(() => {});
+      await mutApi('/api/folders?path=' + encodeURIComponent('E2E默认/子目录'), { method: 'DELETE' }).catch(() => {});
+      await mutApi('/api/folders?path=' + encodeURIComponent('E2E默认'), { method: 'DELETE' }).catch(() => {});
     }
   });
 
