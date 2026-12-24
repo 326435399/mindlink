@@ -336,8 +336,8 @@ body.side-collapsed .sidebar-resizer { display: none; }
 
 /* ---------- Mind Elixir 微调 ---------- */
 .map-container { font-family: "Microsoft YaHei", "PingFang SC", "Noto Sans SC", system-ui, sans-serif; font-size: 14px; }
-/* 布局固定为右向逻辑图：隐藏库自带的「左向 / 右向 / 双侧」布局切换三按钮 */
-.mind-elixir-toolbar.lt { display: none !important; }
+/* 不要 MindElixir 自带工具栏：左上布局切换（lt）与右下 适应/居中/±（rb）全部隐藏 */
+.mind-elixir-toolbar { display: none !important; }
 .map-container .me-root .me-tpc { font-size: 20px; padding: 9px 20px; border-width: 1.5px; }
 .map-container .me-main > .me-wrapper > .me-parent > .me-tpc { padding: 7px 14px; }
 
@@ -477,7 +477,6 @@ body.shift-held .map-container .ml-video-wrap::after {
 .img-menu .im-tip { font-size: 10px; color: #8ba193; padding: 4px 8px 2px; border-top: 1px solid var(--border); margin-top: 3px; line-height: 1.5; }
 
 .map-container .me-tpc { position: relative; }
-.map-container .me-tpc.selected > img { outline: 2px solid var(--accent); outline-offset: 2px; }
 .map-container .me-tpc > .img-resizer {
   position: absolute; width: 16px; height: 16px; border-radius: 4px; background: #fff; border: 2px solid var(--accent);
   box-shadow: 0 1px 4px rgba(15, 25, 45, .28); cursor: nwse-resize; z-index: 30; pointer-events: auto; touch-action: none;
@@ -1103,6 +1102,15 @@ body.ml-node-dragging .me-tpc { cursor: grabbing; }
 
 /* 媒体在上、文字在下：无文字时媒体不额外保留底部间距 */
 #map .me-parent .me-tpc:not(.has-text) > .ml-media { margin-bottom: 0; padding-bottom: 0; border-bottom: 0; }
+
+/* 编辑节点文字：编辑框透明融入节点卡片（不再显示成叠在图片/文字上的第二个带框卡片） */
+#map #input-box.ml-edit-inline {
+  background-color: transparent !important;
+  border-color: transparent !important;
+  border-radius: 10px !important;
+  box-shadow: none !important;
+  outline: none !important;
+}
 
 /* ================= 默认知识库文件夹（新建的知识图谱默认保存位置） ================= */
 .folder-item .fi-default { flex: none; font-size: 11px; line-height: 1; }

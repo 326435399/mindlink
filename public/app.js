@@ -1463,7 +1463,7 @@ async function mountMind(data) {
     // 固定布局：只要右向逻辑图（不提供左向/双侧/向下切换）
     direction: MindElixir.RIGHT,
     editable: true,
-    toolBar: true,
+    toolBar: false, // 不要库自带工具栏：右下角 适应/居中/± 已按用户要求移除（缩放用滚轮 / Ctrl+滚轮，适应窗口用 F 聚焦）
     keypress: true,
     contextMenu: contextMenuOpt,
     theme: ML_THEME,
@@ -3098,6 +3098,23 @@ function toggleEditMode(nodeId = null, kind = 'image') {
   }
 }
 
+// 编辑文字时：MindElixir 的 #input-box 会复制节点的边框 / 底色 / 圆角，盖在文字区上变成「第二个带框的卡片」，
+// 有图片 / 视频的节点看起来就像两个节点拼在一起。这里把编辑框改成透明、宽度对齐节点卡片，
+// 让它只作为卡片内部的文字编辑区（整张节点卡片仍是同一个框）。
+function fitEditBoxToNode() {
+  const box = document.getElementById('input-box');
+  if (!box) return;
+  const tpc = state.editingNodeId ? findNodeElement(state.editingNodeId) : null;
+  if (!tpc) {
+    box.classList.remove('ml-edit-inline');
+    box.style.removeProperty('width');
+    return;
+  }
+  if (!box.classList.contains('ml-edit-inline')) box.classList.add('ml-edit-inline');
+  const w = Math.round(tpc.offsetWidth);
+  if (w > 0 && Math.abs((parseFloat(box.style.width) || 0) - w) > 0.5) box.style.width = w + 'px';
+}
+
 function syncImageResizer() {
   if (!mind || !els.map) return;
   const selected = els.map.querySelector('.me-tpc.selected');
@@ -3106,6 +3123,7 @@ function syncImageResizer() {
   const wantImgs = new Set();
   for (const tpc of els.map.querySelectorAll('.me-tpc')) {
     if (!tpc.querySelector(':scope > img')) continue;
+    if (state.editingNodeId && tpc.nodeObj?.id === state.editingNodeId) continue; // 正在改文字：先不显示图片缩放手柄，免得和编辑区叠在一起
     if (edit || tpc === selected) wantImgs.add(tpc);
   }
   for (const h of els.map.querySelectorAll('.img-resizer')) {
@@ -4903,6 +4921,7 @@ function applyNodeEnhancements() {
       else el.style.removeProperty('max-width');
       renderNodeMedia(el, node);
     }
+    fitEditBoxToNode();
     syncImageResizer();
     syncLinkBadges();
     syncMarkBadges();
@@ -7823,7 +7842,7 @@ function setupEditEndWatch() {
   if (typeof MutationObserver === 'undefined' || !document.body) return;
   const check = () => {
     if (!state.editingNodeId) return;
-    if (document.getElementById('input-box')) return;
+    if (document.getElementById('input-box')) { fitEditBoxToNode(); return; }
     state.editingNodeId = null;
     scheduleApply();
   };

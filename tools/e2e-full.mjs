@@ -4102,7 +4102,28 @@ async function main() {
       assert(after.ctx.nodeId === 'ed' && after.ctx.mapId === created.id, '删除图片后选中/当前图改变：' + JSON.stringify(after.ctx));
       // 5) 编辑模式提示横幅已移除
       assert(await p.evaluate(() => !document.getElementById('editBadge')), '编辑模式提示横幅又出现了');
-      return `空文字节点 ✓（${emptyNode.w}×${emptyNode.h}白底卡片）· 媒体在上（img ${order.img} / media ${order.media} < text ${order.text}）· 清空文字落盘 topic="" · 点图选中空节点 · 删图后节点位置 ${before.left},${before.top} → ${after.left},${after.top}（宽 ${before.w}→${after.w}）· 无提示横幅`;
+      // 6) 图文节点改文字：编辑框透明融入节点卡片（不再叠成第二个带边框的卡片）
+      const eaPt = await p.evaluate(() => { const el = [...document.querySelectorAll('#map .me-tpc')].find((e) => e.nodeObj?.id === 'ea'); const t = el.querySelector('.text').getBoundingClientRect(); return { x: t.x + 20, y: t.y + 8 }; });
+      await p.mouse.click(eaPt.x, eaPt.y); await sleep(250);
+      await p.keyboard.press('F2'); await sleep(450);
+      const inlineEdit = await p.evaluate(() => {
+        const box = document.getElementById('input-box');
+        const tpc = [...document.querySelectorAll('#map .me-tpc')].find((e) => e.nodeObj?.id === 'ea');
+        if (!box || !tpc) return null;
+        const bc = getComputedStyle(box); const tr = tpc.getBoundingClientRect(); const br = box.getBoundingClientRect();
+        const txt = tpc.querySelector('.text').getBoundingClientRect();
+        const padL = parseFloat(bc.paddingLeft) || 0, padT = parseFloat(bc.paddingTop) || 0, bw = parseFloat(bc.borderTopWidth) || 0;
+        return { cls: box.classList.contains('ml-edit-inline'), bg: bc.backgroundColor, borderColor: bc.borderColor, w: Math.round(br.width), tpcW: Math.round(tr.width), editLeft: Math.round(br.left + bw + padL), textLeft: Math.round(txt.left), editTop: Math.round(br.top + bw + padT), textTop: Math.round(txt.top) };
+      });
+      assert(inlineEdit && inlineEdit.cls, '图文节点编辑框未融入节点卡片：' + JSON.stringify(inlineEdit));
+      assert(inlineEdit.bg === 'rgba(0, 0, 0, 0)' && /rgba\(0, 0, 0, 0\)|transparent/.test(inlineEdit.borderColor), '编辑框仍然自带底色/边框：' + JSON.stringify(inlineEdit));
+      assert(Math.abs(inlineEdit.w - inlineEdit.tpcW) <= 2 && Math.abs(inlineEdit.editLeft - inlineEdit.textLeft) <= 2 && Math.abs(inlineEdit.editTop - inlineEdit.textTop) <= 2, '编辑框文字起点未与原文字对齐：' + JSON.stringify(inlineEdit));
+      await p.mouse.click(240, 700); await sleep(350);
+      assert(await p.evaluate(() => !document.getElementById('input-box')), '点击空白后编辑未结束');
+      // 7) 右下角自带工具栏（适应 / 居中 / ±）已移除
+      const toolbar = await p.evaluate(() => { const t = document.querySelector('.mind-elixir-toolbar'); return t ? getComputedStyle(t).display : 'absent'; });
+      assert(toolbar === 'absent' || toolbar === 'none', '右下角工具栏仍显示：' + toolbar);
+      return `空文字节点 ✓（${emptyNode.w}×${emptyNode.h}白底卡片）· 媒体在上（img ${order.img} / media ${order.media} < text ${order.text}）· 清空文字落盘 topic="" · 点图选中空节点 · 删图后节点位置 ${before.left},${before.top} → ${after.left},${after.top}（宽 ${before.w}→${after.w}）· 无提示横幅 · 图文节点编辑框透明融入卡片（宽 ${inlineEdit.w}/${inlineEdit.tpcW}px · 文字起点 ${inlineEdit.editLeft},${inlineEdit.editTop} ≈ 原 ${inlineEdit.textLeft},${inlineEdit.textTop}）· 右下角工具栏已移除`;
     } finally {
       await p.close().catch(() => {});
       await mutApi('/api/maps/' + created.id, { method: 'DELETE' }).catch(() => {});
