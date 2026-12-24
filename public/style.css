@@ -1328,7 +1328,7 @@ body.ml-node-dragging .me-tpc { cursor: grabbing; }
 .wi-plus { background-image: url('/static/icons/ui-plus.png'); }
 
 /* ================= 顶栏「模板 ▾」下拉菜单 ================= */
-.dock-menu.template-menu { max-height: min(74vh, 640px); overflow-y: auto; width: 340px; }
+.dock-menu.template-menu { max-height: min(74vh, 640px); overflow-y: auto; width: 300px; }
 .template-menu .tm-sec { font-size: 11px; color: #7f9587; padding: 4px 8px 2px; letter-spacing: .2px; }
 .template-menu .tm-empty { font-size: 11.5px; color: var(--muted); line-height: 1.5; padding: 4px 8px 6px; }
 .template-menu .fm-row { align-items: center; }

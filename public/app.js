@@ -31,7 +31,7 @@ import {
   decodeSubtitleBytes,
   normalizeSubtitleText,
 } from '/static/video-study.js';
-import { PERSONAL_TEMPLATES, buildTemplateData, cloneTemplateData, remapTemplateLinks, stripTemplateData } from '/static/templates.js';
+import { PERSONAL_TEMPLATES, TEMPLATE_DEMOS, templateDemoKeys, buildTemplateData, cloneTemplateData, remapTemplateLinks, stripTemplateData } from '/static/templates.js';
 import { createDock } from '/static/dock.js';
 import {
   MATERIAL_ACTIONS,
@@ -6475,11 +6475,23 @@ async function createNewMap() {
 }
 
 // ---------------- 从模板新建（个人场景模板库，见 /static/templates.js） ----------------
+/** 上传模板自带的示例资源（视频 / 音频 / Markdown）；失败只跳过该资源，不阻止创建图谱 */
+async function uploadTemplateDemoAssets(tpl) {
+  const assets = {};
+  for (const key of templateDemoKeys(tpl)) {
+    const spec = TEMPLATE_DEMOS[key];
+    if (!spec) continue;
+    try { assets[spec.file] = await uploadDemoAsset(spec.file, spec.mime, spec.name); } catch { /* 跳过该示例资源 */ }
+  }
+  return assets;
+}
+
 async function createMapFromTemplate(tpl) {
   try {
     await flushSave();
+    const assets = await uploadTemplateDemoAssets(tpl);
     const meta = await api('/api/maps', jsonOptions('POST', { title: tpl.name, folder: resolveDefaultFolder() }));
-    const data = buildTemplateData(tpl);
+    const data = buildTemplateData(tpl, { assets });
     await api(`/api/maps/${meta.id}`, jsonOptions('PUT', { title: tpl.name, data, links: {} }));
     closeListDialog();
     await loadMaps();
@@ -7912,11 +7924,11 @@ function openFileMenu() {
     row.type = 'button';
     row.id = 'fm-' + item.id;
     row.dataset.item = item.id;
-    row.title = item.desc + (item.key ? `（${item.key}）` : '');
+    // 说明只在鼠标悬停 / 键盘聚焦时出现（全局 hover-tip.js 气泡），菜单行只留「图标 + 名称 + 快捷键」
+    row.dataset.tip = item.desc + (item.key ? `（快捷键 ${item.key}）` : '');
     row.appendChild(menuIconEl(item.icon, 'fm-ico'));
     const txt = make('span', 'fm-txt');
     txt.appendChild(make('span', 'fm-label', item.label));
-    txt.appendChild(make('span', 'fm-desc', item.desc));
     row.appendChild(txt);
     if (item.key) row.appendChild(make('span', 'fm-key', item.key));
     row.addEventListener('click', (e) => {
@@ -7963,6 +7975,7 @@ const TEMPLATE_WI = {
   'book-note': 'bookmark', 'course-note': 'doc', 'exam-review': 'md', 'skill-roadmap': 'sparkle',
   'weekly-report': 'doc', 'retro': 'refresh', 'meeting': 'doc', 'sop': 'doc',
   'decision': 'swap', 'travel': 'globe', 'home-project': 'home', 'year-goals': 'target',
+  'video-note': 'video', 'audio-note': 'audio', 'doc-reading': 'md',
 };
 function templateWi(tpl) { return TEMPLATE_WI[tpl?.id] || 'bookmark'; }
 
@@ -8066,13 +8079,12 @@ function openTemplateMenu() {
     const row = make('button', 'fm-row');
     row.type = 'button';
     if (opts.id) row.id = opts.id;
-    row.title = desc || label;
+    row.dataset.tip = desc || label;
     const ico = make('span', 'fm-ico');
     ico.appendChild(wi(icon, 'no-mr'));
     row.appendChild(ico);
     const txt = make('span', 'fm-txt');
     txt.appendChild(make('span', 'fm-label', label));
-    if (desc) txt.appendChild(make('span', 'fm-desc', desc));
     row.appendChild(txt);
     if (opts.badge) row.appendChild(make('span', 'fm-key', opts.badge));
     if (opts.extra) row.appendChild(opts.extra);
@@ -8196,11 +8208,10 @@ function openHelpMenu() {
     const main = make('button', 'dm-item wm-main');
     main.type = 'button';
     main.id = 'hm-' + item.id;
-    main.title = item.desc + '（单击 = 新窗口' + (item.key ? ' · 快捷键 ' + item.key : '') + '；Shift+单击 = 拼进主窗口）';
+    main.dataset.tip = item.desc + '（单击 = 新窗口' + (item.key ? ' · 快捷键 ' + item.key : '') + '；Shift+单击 = 拼进主窗口）';
     main.appendChild(menuIconEl(item.icon, 'wm-ico'));
     const txt = make('span', 'wm-txt');
     txt.appendChild(make('span', 'wm-label', item.label + (item.key ? '（' + item.key + '）' : '')));
-    txt.appendChild(make('span', 'wm-desc', item.desc));
     main.appendChild(txt);
     main.addEventListener('click', (e) => {
       e.stopPropagation();
@@ -8212,7 +8223,7 @@ function openHelpMenu() {
     const dockBtn = make('button', 'dm-sbtn wm-dock', '⧉ 拼入');
     dockBtn.type = 'button';
     dockBtn.id = 'hm-' + item.id + '-dock';
-    dockBtn.title = item.dockTitle;
+    dockBtn.dataset.tip = item.dockTitle;
     dockBtn.addEventListener('click', (e) => {
       e.stopPropagation();
       closeHelpMenu();
@@ -8314,7 +8325,7 @@ async function openGuideDemoMap() {
       ] },
       { id: 'g4', topic: '4️⃣ 窗口 / 布局 / 资料窗口', expanded: true, children: [
         { id: 'g4a', topic: '顶栏「窗口 ▾」：参考窗 / 星空图谱 / 资料窗口；行内「⧉ 拼入」直接拼到旁边' },
-        { id: 'g4b', topic: '顶栏「布局 ▾ → 一键布局模板」：试试 ◨ 左知识图谱 · 右上资料窗口 · 右下星空图谱' },
+        { id: 'g4b', topic: '顶栏「布局 ▾ → 一键布局模板」：试试「左知识图谱 · 右上资料窗口 · 右下星空图谱」' },
         { id: 'g4c', topic: '停靠的资料窗口空着时：单击图片 / 文档，或按住 Shift 单击视频，会直接在右上角打开' },
         { id: 'g4d', topic: '拖标签可分屏 / 合并；拖出变浮动窗；拖出窗口变独立窗口' },
       ] },
@@ -8384,11 +8395,10 @@ function openWindowMenu() {
     row.dataset.kind = item.id;
     const main = make('button', 'dm-item wm-main');
     main.type = 'button';
-    main.title = item.desc + '（单击 = 新窗口 / 视口；Shift+单击 = 拼进主窗口）';
+    main.dataset.tip = item.desc + '（单击 = 新窗口 / 视口；Shift+单击 = 拼进主窗口）';
     main.appendChild(menuIconEl(item.icon, 'wm-ico'));
     const txt = make('span', 'wm-txt');
     txt.appendChild(make('span', 'wm-label', item.label));
-    txt.appendChild(make('span', 'wm-desc', item.desc));
     main.appendChild(txt);
     main.addEventListener('click', (e) => {
       e.stopPropagation();
@@ -8399,7 +8409,7 @@ function openWindowMenu() {
     row.appendChild(main);
     const dockBtn = make('button', 'dm-sbtn wm-dock', '⧉ 拼入');
     dockBtn.type = 'button';
-    dockBtn.title = item.dockTitle;
+    dockBtn.dataset.tip = item.dockTitle;
     dockBtn.addEventListener('click', (e) => {
       e.stopPropagation();
       closeWindowMenu();
@@ -8971,14 +8981,16 @@ function tplRightColumn(bottomKind) {
 const LAYOUT_TEMPLATES = [
   {
     id: 'solo',
-    label: '🧠 只知识图谱（默认铺满）',
+    icon: 'target',
+    label: '只知识图谱（默认铺满）',
     hint: '只保留知识图谱，一屏铺满（关闭所有附加面板）',
     toast: '已切换为：只知识图谱（铺满）',
     build: () => ({ layout: tplMap(), panels: [] }),
   },
   {
     id: 'graph-right',
-    label: '◫ 左知识图谱 · 右星空图谱',
+    icon: 'globe',
+    label: '左知识图谱 · 右星空图谱',
     hint: '知识图谱 58% | 星空图谱 42%（星空图谱跟随当前文件切换）',
     toast: '已切换为：左知识图谱 · 右星空图谱（可拖动中间分隔条调节大小）',
     build: () => ({
@@ -8988,7 +9000,8 @@ const LAYOUT_TEMPLATES = [
   },
   {
     id: 'ref-right',
-    label: '◫ 左知识图谱 · 右参考视图',
+    icon: 'bookmark',
+    label: '左知识图谱 · 右参考视图',
     hint: '知识图谱 58% | 参考视图 42%（右侧可搜索全部 Weave、可编辑，实时同步）',
     toast: '已切换为：左知识图谱 · 右参考视图（右侧可搜索全部 Weave，编辑实时同步）',
     build: () => ({
@@ -8998,7 +9011,8 @@ const LAYOUT_TEMPLATES = [
   },
   {
     id: 'doc-graph',
-    label: '◨ 左知识图谱 · 右上资料窗口 · 右下星空图谱',
+    icon: 'doc',
+    label: '左知识图谱 · 右上资料窗口 · 右下星空图谱',
     hint: '知识图谱在左铺满；右上资料窗口（Shift+单击视频、单击图片 / 文档即在这里打开）；右下星系图（星空图谱，跟随当前文件）',
     star: true,
     build: () => ({
@@ -9008,7 +9022,8 @@ const LAYOUT_TEMPLATES = [
   },
   {
     id: 'doc-ref',
-    label: '◨ 左知识图谱 · 右上资料窗口 · 右下参考视图',
+    icon: 'bookmark',
+    label: '左知识图谱 · 右上资料窗口 · 右下参考视图',
     hint: '知识图谱在左铺满；右上资料窗口；右下参考视图（可搜索 / 编辑其它 Weave，实时同步）',
     star: true,
     build: () => ({
@@ -9018,7 +9033,8 @@ const LAYOUT_TEMPLATES = [
   },
   {
     id: 'graph-ref',
-    label: '◫ 左知识图谱 · 右上星空图谱 · 右下参考视图',
+    icon: 'globe',
+    label: '左知识图谱 · 右上星空图谱 · 右下参考视图',
     hint: '知识图谱在左铺满；右侧上面星系图、下面参考视图（不占资料窗口位置）',
     build: () => ({
       layout: layoutSplitNode('tpl-root', 'row', [tplMap(), layoutSplitNode('tpl-right', 'col', [tplGroup('graph'), tplGroup('ref')], [0.5, 0.5])], [0.58, 0.42]),
@@ -9027,7 +9043,8 @@ const LAYOUT_TEMPLATES = [
   },
   {
     id: 'triple',
-    label: '▥ 三栏（带鱼屏）：左知识图谱 · 中参考视图 · 右星空图谱',
+    icon: 'expand',
+    label: '三栏（带鱼屏）：左知识图谱 · 中参考视图 · 右星空图谱',
     hint: '适合超宽 / 带鱼屏：知识图谱 42% | 参考视图 29% | 星空图谱 29%',
     build: () => ({
       layout: layoutSplitNode('tpl-root', 'row', [tplMap(), tplGroup('ref'), tplGroup('graph')], [0.42, 0.29, 0.29]),
@@ -9115,42 +9132,48 @@ function openDockMenu() {
   const menu = make('div', 'dock-menu');
   const addLabel = (text) => menu.appendChild(make('div', 'dm-label', text));
   const addSep = () => menu.appendChild(make('div', 'dm-sep'));
-  const addItem = (text, fn, title = '', cls = '') => {
-    const b = make('button', 'dm-item' + (cls ? ' ' + cls : ''), text);
+  // 菜单行统一「soft-clay 图标 + 文字」，说明只在悬停时出现（data-tip）
+  const addItem = (icon, text, fn, tip = '', cls = '') => {
+    const b = make('button', 'dm-item' + (cls ? ' ' + cls : ''));
     b.type = 'button';
-    if (title) b.title = title;
+    b.appendChild(wi(icon, 'dm-ico'));
+    b.appendChild(document.createTextNode(text));
+    if (tip) b.dataset.tip = tip;
     b.addEventListener('click', (e) => { e.stopPropagation(); closeDockMenu(); fn(); });
     menu.appendChild(b);
     return b;
   };
   addLabel('拼入面板（可按住标签页拖动分屏 / 拖出浮动）');
-  addItem('🕸 星空图谱（跟随当前文件）', () => openDockPanel('graph', { follow: true }), '只画跳转双链的关联视图，和知识图谱互补；随当前文件切换自动刷新');
-  addItem('📚 参考视图（可搜索全部资料）', () => openDockPanel('ref'), '内嵌一个完整工作窗口：可搜索、可编辑，修改实时同步到主窗口与其它窗口');
-  addItem('📖 使用说明', () => openDockPanel('help'), '把使用说明作为面板拼进主窗口');
-  addItem('📄 资料窗口（内嵌查看窗口）', () => openDocSlot(), '停靠的资料窗口：之后 Shift+单击视频、单击图片 / 文档就会直接在这里打开');
+  addItem('globe', '星空图谱（跟随当前文件）', () => openDockPanel('graph', { follow: true }), '只画跳转双链的关联视图，和知识图谱互补；随当前文件切换自动刷新');
+  addItem('bookmark', '参考视图（可搜索全部资料）', () => openDockPanel('ref'), '内嵌一个完整工作窗口：可搜索、可编辑，修改实时同步到主窗口与其它窗口');
+  addItem('md', '使用说明', () => openDockPanel('help'), '把使用说明作为面板拼进主窗口');
+  addItem('doc', '资料窗口（内嵌查看窗口）', () => openDocSlot(), '停靠的资料窗口：之后 Shift+单击视频、单击图片 / 文档就会直接在这里打开');
   addSep();
   addLabel('一键布局模板（点一下摆好分屏 · 之后可继续拖标签 / 分隔条微调，也可另存为方案）');
   for (const tpl of LAYOUT_TEMPLATES) {
-    addItem(tpl.label, () => applyLayoutTemplate(tpl.id), tpl.hint, tpl.star ? 'dm-star' : '');
+    addItem(tpl.icon || 'expand', tpl.label, () => applyLayoutTemplate(tpl.id), tpl.hint, tpl.star ? 'dm-star' : '');
   }
   addSep();
   addLabel('布局（自动记住上次布局）');
-  addItem('💾 保存当前布局…', () => saveDockLayoutPrompt(), '把当前分屏 / 面板 / 浮动窗位置保存成命名方案');
+  addItem('download', '保存当前布局…', () => saveDockLayoutPrompt(), '把当前分屏 / 面板 / 浮动窗位置保存成命名方案');
   const presets = dock.listPresets();
   if (presets.length) {
     for (const pr of presets) {
       const row = make('div', 'dm-preset');
-      const it = make('button', 'dm-item', `📂 ${pr.name}`);
+      const it = make('button', 'dm-item');
       it.type = 'button';
-      it.title = '读取这个布局';
+      it.appendChild(wi('folder', 'dm-ico'));
+      it.appendChild(document.createTextNode(pr.name));
+      it.dataset.tip = '读取这个布局';
       it.addEventListener('click', (e) => {
         e.stopPropagation(); closeDockMenu();
         if (dock.applyPreset(pr.name)) toast(`已读取布局「${pr.name}」`);
       });
       row.appendChild(it);
-      const del = make('button', 'dm-x', '×');
+      const del = make('button', 'dm-x');
       del.type = 'button';
-      del.title = `删除布局「${pr.name}」`;
+      del.appendChild(wi('close', 'no-mr'));
+      del.dataset.tip = `删除布局「${pr.name}」`;
       del.addEventListener('click', (e) => {
         e.stopPropagation();
         dock.deletePreset(pr.name);
@@ -9165,7 +9188,7 @@ function openDockMenu() {
     menu.appendChild(make('div', 'dm-empty', '还没有保存的布局方案：摆好分屏后点「保存当前布局…」。'));
   }
   addSep();
-  addItem('↺ 重置为默认布局（只留知识图谱）', () => {
+  addItem('refresh', '重置为默认布局（只留知识图谱）', () => {
     dock.reset();
     toast('已重置为默认布局（只留知识图谱）');
   }, '关闭所有附加面板，知识图谱重新铺满主窗口', 'dm-danger');

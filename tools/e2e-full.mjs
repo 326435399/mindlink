@@ -1872,6 +1872,8 @@ async function main() {
       await p.evaluate(() => document.getElementById('btnDock').click()); await sleep(250);
       const menuItems = await p.evaluate(() => [...document.querySelectorAll('.dock-menu .dm-item')].map((b) => b.textContent));
       assert(menuItems.some((t) => /保存当前布局/.test(t)) && menuItems.some((t) => /左知识图谱 · 右星空图谱/.test(t)) && menuItems.some((t) => /重置为默认布局/.test(t)), '布局菜单项缺失：' + JSON.stringify(menuItems));
+      const layoutIcons = await p.evaluate(() => [...document.querySelectorAll('.dock-menu .dm-item')].map((b) => ({ icon: b.querySelector('.wi') ? getComputedStyle(b.querySelector('.wi')).backgroundImage : '', tip: b.dataset.tip || '', text: b.textContent })));
+      assert(layoutIcons.length >= 8 && layoutIcons.every((it) => /ui-[a-z-]+\.png/.test(it.icon) && it.tip), '布局菜单还有项未换成 soft-clay 图标 / 缺悬停说明：' + JSON.stringify(layoutIcons));
       await p.evaluate(() => [...document.querySelectorAll('.dock-menu .dm-item')].find((b) => /左知识图谱 · 右星空图谱/.test(b.textContent))?.click());
       await sleep(1500);
       let sum = await p.evaluate(() => window.__dock.summary());
@@ -2211,8 +2213,12 @@ async function main() {
       }));
       assert(top.hasMenuBtn && /窗口/.test(top.label) && top.old.length === 0, '顶栏未合并为「窗口 ▾」下拉菜单（旧按钮应移除）：' + JSON.stringify(top));
       await p.click('#btnOpenWin'); await sleep(250);
-      const menu = await p.evaluate(() => [...document.querySelectorAll('.win-menu .wm-row')].map((r) => ({ kind: r.dataset.kind, label: r.querySelector('.wm-label')?.textContent || '', desc: r.querySelector('.wm-desc')?.textContent || '', dock: r.querySelector('.wm-dock')?.textContent || '' })));
-      assert(menu.length === 3 && menu.map((m) => m.label).join('/') === '参考窗/星空图谱/资料窗口' && menu.every((m) => /拼入/.test(m.dock) && m.desc), '窗口菜单三种视口 / 拼入按钮 / 说明缺失：' + JSON.stringify(menu));
+      const menu = await p.evaluate(() => [...document.querySelectorAll('.win-menu .wm-row')].map((r) => ({
+        kind: r.dataset.kind, label: r.querySelector('.wm-label')?.textContent || '',
+        desc: r.querySelector('.wm-main')?.dataset.tip || '', visibleDesc: Boolean(r.querySelector('.wm-desc')),
+        dock: r.querySelector('.wm-dock')?.textContent || '', dockTip: r.querySelector('.wm-dock')?.dataset.tip || '',
+      })));
+      assert(menu.length === 3 && menu.map((m) => m.label).join('/') === '参考窗/星空图谱/资料窗口' && menu.every((m) => /拼入/.test(m.dock) && /拼入/.test(m.dockTip) && m.desc && !m.visibleDesc), '窗口菜单三种视口 / 拼入按钮 / 悬停说明缺失（说明不应常驻）：' + JSON.stringify(menu));
       // 资料窗口：单击 = 打开浮动资料窗口（等待查看资料）；Esc 关闭
       await p.click('.win-menu .wm-row[data-kind="doc"] .wm-main'); await sleep(800);
       const docFloat = await p.evaluate(() => ({ float: !!document.querySelector('.dock-float .docp-slot'), stage: !!document.querySelector('.dock-float .docp-slot-stage'), title: document.querySelector('.dock-float .df-title')?.textContent || '', kinds: window.__dock.summary().panels.map((x) => x.kind), floats: window.__dock.summary().floats.length }));
@@ -2290,11 +2296,11 @@ async function main() {
       await p.click('#btnFile'); await sleep(250);
       const fm = await p.evaluate(() => ({
         open: !!document.querySelector('.file-menu'),
-        items: [...document.querySelectorAll('.file-menu .fm-row')].map((r) => ({ id: r.dataset.item, label: r.querySelector('.fm-label')?.textContent || '', desc: r.querySelector('.fm-desc')?.textContent || '', key: r.querySelector('.fm-key')?.textContent || '' })),
+        items: [...document.querySelectorAll('.file-menu .fm-row')].map((r) => ({ id: r.dataset.item, label: r.querySelector('.fm-label')?.textContent || '', desc: r.dataset.tip || '', visibleDesc: Boolean(r.querySelector('.fm-desc')), key: r.querySelector('.fm-key')?.textContent || '' })),
         sep: document.querySelectorAll('.file-menu .dm-sep').length,
         text: document.querySelector('.file-menu')?.textContent || '',
       }));
-      assert(fm.open && fm.items.map((i) => i.id).join(',') === 'new,template,open,vaultloc,import,save,saveas,exportmd,history,trash' && fm.sep >= 2 && fm.items.every((i) => i.desc), 'File 菜单项不完整（应为 新建 / 从模板新建 / 打开 / 知识库位置 / 导入 XMind / 保存 / 另存为 / 导出 Markdown / 历史版本 / 回收站）：' + JSON.stringify(fm));
+      assert(fm.open && fm.items.map((i) => i.id).join(',') === 'new,template,open,vaultloc,import,save,saveas,exportmd,history,trash' && fm.sep >= 2 && fm.items.every((i) => i.desc && !i.visibleDesc), 'File 菜单项不完整（应为 新建 / 从模板新建 / 打开 / 知识库位置 / 导入 XMind / 保存 / 另存为 / 导出 Markdown / 历史版本 / 回收站）或说明未改为悬停：' + JSON.stringify(fm));
       assert(!/导出全部|export/i.test(fm.text) && !fm.items.some((i) => i.id === 'export'), '「导出全部」已移除，不应出现在 File 菜单：' + fm.text);
       assert(fm.items.find((i) => i.id === 'open').key === 'Ctrl+O' && fm.items.find((i) => i.id === 'save').key === 'Ctrl+S' && fm.items.find((i) => i.id === 'saveas').key === 'Ctrl+Shift+S', 'File 菜单快捷键标注缺失：' + JSON.stringify(fm.items.map((i) => [i.id, i.key])));
       // Esc 关闭菜单；点外面关闭菜单
@@ -2373,9 +2379,9 @@ async function main() {
       await p.click('#btnHelpWin'); await sleep(250);
       const menu = await p.evaluate(() => ({
         open: !!document.querySelector('.help-menu'),
-        rows: [...document.querySelectorAll('.help-menu .wm-row')].map((r) => ({ kind: r.dataset.kind, label: r.querySelector('.wm-label')?.textContent || '', desc: r.querySelector('.wm-desc')?.textContent || '', dock: r.querySelector('.wm-dock')?.textContent || '' })),
+        rows: [...document.querySelectorAll('.help-menu .wm-row')].map((r) => ({ kind: r.dataset.kind, label: r.querySelector('.wm-label')?.textContent || '', desc: r.querySelector('.wm-main')?.dataset.tip || '', visibleDesc: Boolean(r.querySelector('.wm-desc')), dock: r.querySelector('.wm-dock')?.textContent || '' })),
       }));
-      assert(menu.open && menu.rows.length === 2 && menu.rows[0].kind === 'guide' && /新手指引（F1）/.test(menu.rows[0].label) && menu.rows[1].kind === 'help' && /使用说明/.test(menu.rows[1].label) && menu.rows.every((r) => /拼入/.test(r.dock) && r.desc), '帮助菜单应含 新手指引 / 使用说明（带拼入按钮与说明）：' + JSON.stringify(menu));
+      assert(menu.open && menu.rows.length === 2 && menu.rows[0].kind === 'guide' && /新手指引（F1）/.test(menu.rows[0].label) && menu.rows[1].kind === 'help' && /使用说明/.test(menu.rows[1].label) && menu.rows.every((r) => /拼入/.test(r.dock) && r.desc && !r.visibleDesc), '帮助菜单应含 新手指引 / 使用说明（带拼入按钮与悬停说明）：' + JSON.stringify(menu));
       await p.keyboard.press('Escape'); await sleep(200);
       assert(await p.evaluate(() => !document.querySelector('.help-menu')), 'Esc 未关闭帮助菜单');
       // 帮助 → 新手指引 · ⧉ 拼入 = 主窗口里作为面板打开
@@ -4551,13 +4557,14 @@ async function main() {
           hasEmpty: Boolean(m.querySelector('.tm-empty')), hasSave: Boolean(m.querySelector('#tm-save-current')),
           del: m.querySelectorAll('.tpl-del').length,
           firstIcon: getComputedStyle(rows[0].querySelector('.wi')).backgroundImage,
-          firstTitle: rows[0].title || '',
+          firstTitle: rows[0].dataset.tip || '',
+          hasVisibleDesc: Boolean(m.querySelector('.fm-desc')),
         };
       });
-      assert(menu && menu.builtin.length === 12, '内置模板条目数不对：' + JSON.stringify(menu));
+      assert(menu && menu.builtin.length === 15, '内置模板条目数不对（应为 15 个，含视频/音频/文档三个媒体模板）：' + JSON.stringify(menu));
       assert(menu.hasEmpty && menu.hasSave && menu.del === 0, '自定义模板空态 / 保存入口不对：' + JSON.stringify(menu));
       assert(/ui-[a-z-]+\.png/.test(menu.firstIcon || ''), '模板菜单行缺少 soft-clay 图标：' + menu.firstIcon);
-      assert(menu.firstTitle.length > 4, '模板行缺少说明标题：' + menu.firstTitle);
+      assert(menu.firstTitle.length > 4 && !menu.hasVisibleDesc, '模板行说明应只在鼠标悬停时显示（data-tip，不常驻 fm-desc）：' + JSON.stringify(menu));
 
       // 3) 点内置「读书笔记」→ 新建并打开一张「读书笔记」
       await p.click('#tm-builtin-book-note');
@@ -4571,6 +4578,37 @@ async function main() {
       const list1 = await mutApi('/api/maps');
       const madeBook = (list1.maps || []).find((m) => m.title === '读书笔记');
       assert(madeBook && madeBook.nodeCount >= 10, '内置模板新图未落盘：' + JSON.stringify(madeBook));
+
+      // 3b) 媒体资源模板：文档精读（自带示例 MD + 视频 + 音频）→ 新图直接渲染出文档卡片 / 视频 / 音频，且资源可访问
+      await p.click('#btnTemplate'); await sleep(300);
+      await p.click('#tm-builtin-doc-reading');
+      await p.waitForFunction(() => document.getElementById('mapTitle')?.textContent === '文档精读（MD / PDF）', { timeout: 15000 });
+      await sleep(900);
+      const mediaTpl = await p.evaluate(() => ({
+        docs: document.querySelectorAll('#map .ml-doc-chip').length,
+        videos: document.querySelectorAll('#map .ml-video-wrap video').length,
+        audios: document.querySelectorAll('#map .ml-audio-wrap audio').length,
+        nodes: document.querySelectorAll('#map .me-tpc').length,
+        title: document.getElementById('mapTitle')?.textContent || '',
+      }));
+      assert(mediaTpl.title === '文档精读（MD / PDF）' && mediaTpl.docs >= 1 && mediaTpl.videos >= 1 && mediaTpl.audios >= 1, '媒体模板应自带并渲染 文档 / 视频 / 音频 三类资源：' + JSON.stringify(mediaTpl));
+      const listMedia = await mutApi('/api/maps');
+      const madeMedia = (listMedia.maps || []).find((m) => m.title === '文档精读（MD / PDF）');
+      const mediaRec = madeMedia ? await apiMap(mutApi, madeMedia.id) : null;
+      const mediaUrls = [];
+      JSON.stringify(mediaRec?.data || '').replace(/"url":"(\/assets\/[^"]+)"/g, (_, u) => { if (!mediaUrls.includes(u)) mediaUrls.push(u); return _; });
+      assert(mediaUrls.length >= 3, '媒体模板新图应自带 3 个示例资源（视频 / 音频 / MD）：' + JSON.stringify(mediaUrls));
+      const mediaTypes = [];
+      for (const u of mediaUrls) { const r = await fetch(mutBase + u); mediaTypes.push((r.headers.get('content-type') || '').split(';')[0]); assert(r.status === 200, '示例资源打不开：' + u + ' ' + r.status); }
+      assert(mediaTypes.some((t) => /^video\//.test(t)) && mediaTypes.some((t) => /^audio\//.test(t)) && mediaTypes.some((t) => /markdown|text\//.test(t)), '示例资源 MIME 不完整：' + JSON.stringify(mediaTypes));
+
+      // 3c) 音频 / 视频 模板也能建：音视频模板的示例资源一并可用
+      await p.click('#btnTemplate'); await sleep(300);
+      await p.click('#tm-builtin-audio-note');
+      await p.waitForFunction(() => document.getElementById('mapTitle')?.textContent === '音频课程 / 播客笔记', { timeout: 15000 });
+      await sleep(900);
+      const audioTpl = await p.evaluate(() => ({ audio: document.querySelectorAll('#map .ml-audio-wrap audio').length, doc: document.querySelectorAll('#map .ml-doc-chip').length }));
+      assert(audioTpl.audio >= 1 && audioTpl.doc >= 1, '音频模板应带示例音频与文字稿 MD：' + JSON.stringify(audioTpl));
 
       // 4) 回到源图 → 模板 ▾ → 保存当前为自定义模板… → 输入名称 → 落盘（4 节点、去附件/学习进度、保留标签/重要程度/备注）
       await p.goto(`${mutBase}/?mapId=${seeded.id}`, { waitUntil: 'domcontentloaded' });
@@ -4644,13 +4682,14 @@ async function main() {
       assert(stillThere && stillThere.nodeCount === 4, '删除模板误伤已创建的新图');
       await p.keyboard.press('Escape'); await sleep(150);
       assert(await p.evaluate(() => !document.querySelector('.template-menu')), 'Esc 未关闭模板菜单');
-      return `界面图标全换 soft-clay ✓ · 模板 ▾ 内置 12 个（从文件菜单也能开）· 内置「读书笔记」新建 ${built.nodes} 节点 · 保存自定义模板「${tplName}」（4 节点，保留 priority/iconTags/note/links，去掉 study）· 自定义新建换新 ID + 内部链接 ${newMeta.id.slice(0, 6)}…:${nSub.id.slice(0, 6)}… 重映射 + 外部链接保留 · 删除模板回空态`;
+      return `界面图标全换 soft-clay ✓ · 模板 ▾ 内置 15 个（含视频/音频/MD 文档三个带示例资源的模板，从文件菜单也能开）· 内置「读书笔记」新建 ${built.nodes} 节点 · 媒体模板实渲染 文档${mediaTpl.docs}/视频${mediaTpl.videos}/音频${mediaTpl.audios} + 资源可访问 ${mediaTypes.join('/')} · 保存自定义模板「${tplName}」（4 节点，保留 priority/iconTags/note/links，去掉 study）· 自定义新建换新 ID + 内部链接 ${newMeta.id.slice(0, 6)}…:${nSub.id.slice(0, 6)}… 重映射 + 外部链接保留 · 删除模板回空态`;
     } finally {
       await p.close().catch(() => {});
       await mutApi('/api/templates').then((r) => { for (const t of r.templates || []) mutApi('/api/templates/' + encodeURIComponent(t.id), { method: 'DELETE' }).catch(() => {}); }).catch(() => {});
       const list = await mutApi('/api/maps').catch(() => ({ maps: [] }));
+      const titles = new Set(['读书笔记', '文档精读（MD / PDF）', '音频课程 / 播客笔记', '视频学习笔记', srcTitle]);
       for (const m of list.maps || []) {
-        if (m.title === '读书笔记' || m.title.startsWith('验收自定义模板-') || m.title === srcTitle) await mutApi('/api/maps/' + m.id, { method: 'DELETE' }).catch(() => {});
+        if (titles.has(m.title) || m.title.startsWith('验收自定义模板-')) await mutApi('/api/maps/' + m.id, { method: 'DELETE' }).catch(() => {});
       }
     }
     function newNodesSafe(rec) { return rec.data.nodeData.children || []; }
@@ -4698,6 +4737,14 @@ async function main() {
       dir: window.__neuronGraph.lastDir(),
     }));
     assert(exp.groups >= 20 && exp.nodes === 1 + exp.groups && /领域/.test(exp.detail) && exp.sel === 'domain:' + firstDomainKey && exp.crumbs.join('>') === 'all>domain' && exp.dir === 'in', JSON.stringify(exp));
+    // 父星图（当前领域核）橘黄色且比子星（文件夹星系）更大；图例在统计栏
+    const domParent = await p0.evaluate(() => {
+      const ns = window.__neuronGraph.state.nodes;
+      const core = ns.find((n) => n.isCore);
+      const kids = ns.filter((n) => n !== core);
+      return { color: core?.color || '', r: core?.r || 0, maxKidR: Math.max(...kids.map((n) => n.r)), anyKidSame: kids.some((n) => n.color === '#e8792b'), stats: document.getElementById('gStats').textContent };
+    });
+    assert(domParent.color === '#e8792b' && domParent.maxKidR < domParent.r && !domParent.anyKidSame && /父星图/.test(domParent.stats), '领域星系父星图应为橘黄色且明显大于子星：' + JSON.stringify(domParent));
     // 点一个文件夹星系 ↓ 进入：中心文件夹核 + 文件恒星，层级 all>domain>group
     const gKey = await p0.evaluate(() => window.__neuronGraph.state.nodes.find((n) => n.kind === 'group')?.id);
     const gp = await p0.evaluate((k) => window.__neuronGraph.screenPos(k), gKey);
@@ -4712,6 +4759,14 @@ async function main() {
       dir: window.__neuronGraph.lastDir(),
     }));
     assert(gdetail.rows > 0 && /文件夹星系/.test(gdetail.text) && gdetail.crumbs.join('>') === 'all>domain>group' && gdetail.maps > 0 && gdetail.dir === 'in', JSON.stringify(gdetail));
+    // 文件夹星系：中心文件夹核（父星图）橘黄色，组内文件（孙星图）更小
+    const grpParent = await p0.evaluate(() => {
+      const ns = window.__neuronGraph.state.nodes;
+      const core = ns.find((n) => n.kind === 'group' && n.isCore);
+      const files = ns.filter((n) => n.kind === 'map');
+      return { color: core?.color || '', r: core?.r || 0, maxFileR: Math.max(...files.map((n) => n.r)), fileOrange: files.some((n) => n.color === '#e8792b') };
+    });
+    assert(grpParent.color === '#e8792b' && grpParent.maxFileR < grpParent.r && grpParent.maxFileR <= 12 && !grpParent.fileOrange, '文件夹星系父星图应为橘黄色且文件星更小：' + JSON.stringify(grpParent));
     // 右侧点一个文件 ↓ 进入文件星系网络：层级 4 项 all>domain>group>file
     await p0.click('#gDetail .gd-rel-row');
     await p0.waitForFunction(() => window.__neuronGraph?.data?.scope === 'file' && window.__neuronGraph.crumbKinds().length === 4, { timeout: 15000 });
@@ -4742,6 +4797,13 @@ async function main() {
       labels: window.__neuronGraph.renderCrumbs(),
     }));
     assert(finfo.rel >= 3 && finfo.nodes === finfo.rel + 1 && finfo.edges === finfo.rel && /关联文件/.test(finfo.stats), JSON.stringify(finfo));
+    const fileParent = await p2.evaluate(() => {
+      const ns = window.__neuronGraph.state.nodes;
+      const core = ns.find((n) => n.isCenter);
+      const kids = ns.filter((n) => n.kind === 'map' && !n.isCenter);
+      return { color: core?.color || '', r: core?.r || 0, maxKidR: Math.max(...kids.map((n) => n.r)), anyKidSame: kids.some((n) => n.color === '#e8792b'), stats: document.getElementById('gStats').textContent };
+    });
+    assert(fileParent.color === '#e8792b' && fileParent.maxKidR < fileParent.r && fileParent.maxKidR <= 12 && !fileParent.anyKidSame && /父星图/.test(fileParent.stats), '当前文件星系父星图应为橘黄色且关联文件星更小：' + JSON.stringify(fileParent));
     assert(finfo.kinds[0] === 'all' && finfo.kinds.includes('domain') && finfo.kinds[finfo.kinds.length - 1] === 'file' && finfo.kinds.length >= 3, '真实文件层级路径不完整：' + JSON.stringify(finfo.kinds));
     await p2.bringToFront();
     await p2.waitForFunction(() => window.__neuronGraph && !window.__neuronGraph.isAnimating(), { timeout: 5000 }).catch(() => {});

@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { PERSONAL_TEMPLATES, buildTemplateData, findTemplate } from '../public/templates.js';
+import { PERSONAL_TEMPLATES, TEMPLATE_DEMOS, templateDemoKeys, buildTemplateData, findTemplate } from '../public/templates.js';
 
 function countNodes(n) {
   return 1 + (Array.isArray(n.children) ? n.children.reduce((s, c) => s + countNodes(c), 0) : 0);
@@ -156,4 +156,38 @@ test('自定义模板服务端：保存 / 列表 / 读取 / 删除往返，模�
   assert.deepEqual(vault.listTemplates(), []);
   assert.equal(vault.deleteTemplate('nope'), false);
   fs.rmSync(dir, { recursive: true, force: true });
+});
+
+test('媒体资源模板：视频 / 音频 / MD 文档三个模板自带示例资源声明，示例文件真实存在，传入 assets 后节点 media 带 kind/url/name', () => {
+  const demoDir = path.join(import.meta.dirname || path.dirname(new URL(import.meta.url).pathname.replace(/^\/([A-Za-z]:)/, '$1')), '..', 'public', 'demo');
+  const cases = [['video-note', 'video'], ['audio-note', 'audio'], ['doc-reading', 'md']];
+  const allKinds = new Set();
+  for (const [id, want] of cases) {
+    const tpl = findTemplate(id);
+    assert.ok(tpl, '缺少媒体资源模板：' + id);
+    const keys = templateDemoKeys(tpl);
+    assert.ok(keys.includes(want), `${id} 应包含示例资源 ${want}：` + JSON.stringify(keys));
+    // 不传 assets 时不产生无 url 的无效 media 项（纯结构也能用）
+    const plain = buildTemplateData(tpl);
+    const hasMedia = (n) => Boolean(n.media) || (n.children || []).some(hasMedia);
+    assert.equal(hasMedia(plain.nodeData), false, id + ' 未提供示例资源时不应带 media');
+    // 示例文件真实存在且非空，assets 传入后生成可用 media（kind/url/name 齐全）
+    const assets = {};
+    for (const k of keys) {
+      const spec = TEMPLATE_DEMOS[k];
+      assert.ok(spec && spec.file && spec.mime && spec.kind, '示例资源声明不完整：' + k);
+      const full = path.join(demoDir, spec.file);
+      assert.ok(fs.existsSync(full) && fs.statSync(full).size > 100, '示例资源文件不存在或为空：' + full);
+      assets[spec.file] = { url: `/assets/${'a'.repeat(16)}.${spec.file.split('.').pop()}`, name: spec.name };
+    }
+    const data = buildTemplateData(tpl, { assets });
+    const medias = [];
+    const walk = (n) => { if (Array.isArray(n.media)) medias.push(...n.media); for (const c of n.children || []) walk(c); };
+    walk(data.nodeData);
+    assert.ok(medias.length >= 1, id + ' 应生成至少 1 个媒体附件');
+    assert.ok(medias.every((m) => /^\/assets\//.test(m.url) && m.kind && m.name), id + ' media 项缺少 kind/url/name：' + JSON.stringify(medias));
+    assert.ok(medias.some((m) => m.kind === (want === 'md' ? 'markdown' : want)), `${id} 应包含 ${want} 类型媒体：` + JSON.stringify(medias));
+    for (const m of medias) allKinds.add(m.kind);
+  }
+  assert.deepEqual([...allKinds].sort(), ['audio', 'markdown', 'video'], '三个媒体模板合起来应覆盖 视频 / 音频 / Markdown 三类资源');
 });

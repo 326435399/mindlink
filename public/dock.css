@@ -130,7 +130,7 @@ body.docking-drag iframe { pointer-events: none; }
 
 /* ---------- 顶部「布局」菜单 ---------- */
 .dock-menu {
-  position: fixed; z-index: 520; min-width: 250px; max-width: 320px; max-height: 74vh; overflow-y: auto;
+  position: fixed; z-index: 520; min-width: 240px; max-width: 380px; max-height: 74vh; overflow-y: auto;
   padding: 6px; border-radius: 11px; background: #fff; border: 1px solid var(--border-strong);
   box-shadow: 0 16px 44px rgba(31, 61, 44, .2); display: flex; flex-direction: column; gap: 1px;
   font-family: "Microsoft YaHei", "PingFang SC", "Noto Sans SC", system-ui, sans-serif;
@@ -145,8 +145,12 @@ body.docking-drag iframe { pointer-events: none; }
 }
 .dock-menu .dm-item:hover { background: var(--accent-soft); color: var(--accent-strong); }
 .dock-menu .dm-item .dm-key { margin-left: auto; font-size: 10.5px; color: var(--muted); flex: none; }
+.dock-menu .dm-item > .wi { width: 17px; height: 17px; margin: 0; flex: none; vertical-align: -3px; }
 .dock-menu .dm-item .dm-x { margin-left: auto; flex: none; width: 18px; height: 18px; border-radius: 5px; display: inline-flex; align-items: center; justify-content: center; color: #8ba193; font-size: 12px; }
-.dock-menu .dm-item .dm-x:hover { background: #fbe9e7; color: var(--danger); }
+.dock-menu .dm-item .dm-x > .wi { width: 12px; height: 12px; margin: 0; }
+.dock-menu .dm-x { margin-left: auto; flex: none; width: 22px; height: 22px; border: 0; background: transparent; border-radius: 5px; display: inline-flex; align-items: center; justify-content: center; cursor: pointer; }
+.dock-menu .dm-x:hover { background: #fbe9e7; }
+.dock-menu .dm-x > .wi { width: 13px; height: 13px; margin: 0; }
 .dock-menu .dm-preset { display: flex; align-items: center; gap: 2px; }
 .dock-menu .dm-preset .dm-item { flex: 1; min-width: 0; }
 .dock-menu .dm-empty { padding: 5px 10px 7px; font-size: 11px; color: var(--muted); line-height: 1.6; }
@@ -232,13 +236,12 @@ body.embed #topbar { border-bottom-color: var(--border); }
 .dock-menu .dm-item.dm-star { color: var(--accent-strong); font-weight: 600; }
 
 /* 顶栏统一「窗口 ▾」菜单（参考窗 / 星空图谱 / 资料窗口；以后新视口往 WINDOW_KINDS 加即可） */
-.dock-menu.win-menu { width: 372px; padding: 4px; }
+.dock-menu.win-menu { width: 320px; padding: 4px; }
 .dock-menu .wm-row { display: flex; align-items: stretch; gap: 3px; padding: 1px 0; }
-.dock-menu .wm-main { flex: 1; min-width: 0; display: flex; align-items: flex-start; gap: 7px; text-align: left; padding: 6px 8px; }
+.dock-menu .wm-main { flex: 1; min-width: 0; display: flex; align-items: center; gap: 7px; text-align: left; padding: 6px 8px; }
 .dock-menu .wm-ico { flex: none; width: 20px; text-align: center; font-size: 15px; line-height: 1.35; }
 .dock-menu .wm-txt { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 1px; }
 .dock-menu .wm-label { font-size: 12.5px; font-weight: 700; color: #2f4a3a; line-height: 1.35; }
-.dock-menu .wm-desc { font-size: 10.5px; font-weight: 400; color: var(--muted); line-height: 1.45; white-space: normal; }
 .dock-menu .wm-main:hover .wm-label { color: var(--accent-strong); }
 .dock-menu .wm-dock {
   flex: none; align-self: center; height: 26px; padding: 0 7px; border-radius: 6px; border: 1px solid var(--border);
@@ -248,7 +251,7 @@ body.embed #topbar { border-bottom-color: var(--border); }
 
 
 /* 顶栏统一「文件 ▾」菜单（文件相关：新建 / 打开 / 导入 XMind / 保存 / 另存为 .lcyx） */
-.dock-menu.file-menu { width: 356px; padding: 4px; }
+.dock-menu.file-menu { width: 280px; padding: 4px; }
 .dock-menu .fm-row {
   width: 100%; display: flex; align-items: center; gap: 8px; padding: 6px 8px; margin: 1px 0;
   border: 0; border-radius: 6px; background: transparent; cursor: pointer; text-align: left; font: inherit;

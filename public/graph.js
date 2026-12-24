@@ -25,6 +25,9 @@ const DOMAIN_COLORS = [
   '#7f8a56',
 ];
 const MARK_COLOR = '#d98a1f';
+// 父星图（当前所在星系 / 上层星系）统一用橘黄色：一眼区分「橙色大星 = 父星图」与周围更小的子星图 / 孙星图
+const PARENT_COLOR = '#e8792b';
+const RELATION_LEGEND = '橙色大星 = 父星图（当前星系）· 小星 = 子星图 · 更小 = 孙星图';
 const REVEAL_MS = 460;        // 进入星系时新天体淡入 / 星门光环时长
 const ANIM_MS = 620;          // 镜头拉近 / 拉远时长
 const REDUCED_MOTION = typeof window !== 'undefined' && window.matchMedia ? window.matchMedia('(prefers-reduced-motion: reduce)').matches : false;
@@ -1303,6 +1306,10 @@ function totalLinkStrength(mapId) {
   for (const r of m.values()) s += r.strength;
   return s;
 }
+/** 父星图 = 当前所在星系的中心核（领域核 / 文件夹核 / 当前文件）；统一橘黄色、尺寸最大 */
+function isParentStar(n) {
+  return Boolean(n && (n.isCore || n.isCenter));
+}
 
 // ---------------- 构建当前可见的图（节点 + 聚合边） ----------------
 function mapNodeFrom(m, { isCenter = false, strength = 0, r = 10 } = {}) {
@@ -1373,17 +1380,17 @@ function buildView() {
       // 已进入某个「关联文件夹星系」：中心文件夹星系 + 组内文件恒星，点文件进入单个文件的星系网络
       const core = addNode({
         id: 'group:' + fg.key, kind: 'group', key: fg.key, domainKey: fg.domainKey, domainIndex: fg.domainIndex,
-        topic: fg.label, full: fg.full, color: colorOfIndex(fg.domainIndex),
+        topic: fg.label, full: fg.full, color: PARENT_COLOR,
         fileCount: fg.files.length,
         nodeCount: fg.files.reduce((s, m) => s + (m.nodeCount || 0), 0),
         weight: fg.files.reduce((s, m) => s + relStrength(c.id, m.id), 0),
-        r: clamp(20 + Math.sqrt(fg.files.length) * 1.7, 24, 40), isCore: true, isRelatedGroup: true,
+        r: clamp(24 + Math.sqrt(fg.files.length) * 1.2, 28, 40), isCore: true, isRelatedGroup: true,
       });
       const sorted = [...fg.files].sort((a, b) => (relStrength(c.id, b.id) - relStrength(c.id, a.id)) || String(a.title || '').localeCompare(String(b.title || ''), 'zh'));
       const edges = [];
       for (const m of sorted) {
         const st = relStrength(c.id, m.id);
-        const n = mapNodeFrom(m, { strength: st, r: clamp(7.5 + Math.log2(st + 1) * 1.25, 8, 15) });
+        const n = mapNodeFrom(m, { strength: st, r: clamp(7.5 + Math.log2(st + 1) * 1.25, 8, 12) });
         n.parentId = core.id;
         addNode(n);
         state.containerOf.set(m.id, n.id);
@@ -1392,13 +1399,14 @@ function buildView() {
       }
       state._fileFocusEdges = edges;
     } else {
-      const centerNode = mapNodeFrom(c, { isCenter: true, strength: totalLinkStrength(c.id), r: 26 });
+      const centerNode = mapNodeFrom(c, { isCenter: true, strength: totalLinkStrength(c.id), r: 30 });
+      centerNode.color = PARENT_COLOR; // 父星图（当前文件星系）
       addNode(centerNode);
       state.containerOf.set(c.id, centerNode.id);
       if (related.length <= RELATED_DIRECT_MAX) {
         for (const m of related) {
           const st = relStrength(c.id, m.id);
-          const n = mapNodeFrom(m, { strength: st, r: clamp(7.5 + Math.log2(st + 1) * 1.25, 8, 15) });
+          const n = mapNodeFrom(m, { strength: st, r: clamp(7.5 + Math.log2(st + 1) * 1.25, 8, 12) });
           addNode(n);
           state.containerOf.set(m.id, n.id);
           membership.push({ source: centerNode.id, target: n.id, orbit: true });
@@ -1425,7 +1433,7 @@ function buildView() {
           state.containerOf.set(m.id, 'group:' + m.group);
         }
         for (const g of groups.values()) {
-          g.r = clamp(11 + Math.sqrt(g.fileCount) * 1.8, 13, 26);
+          g.r = clamp(11 + Math.sqrt(g.fileCount) * 1.8, 13, 20);
           addNode(g);
           membership.push({ source: centerNode.id, target: g.id, orbit: true });
         }
@@ -1471,8 +1479,8 @@ function buildView() {
       const core = addNode({
         id: 'domain:' + d.key, kind: 'domain', key: d.key, topic: d.label, full: d.title || d.key,
         fileCount: d.fileCount || 0, nodeCount: d.nodeCount || 0,
-        domainIndex: d.index || 0, color: colorOfIndex(d.index || 0),
-        r: clamp(24 + Math.sqrt(d.fileCount || 1) * 1.3, 28, 46),
+        domainIndex: d.index || 0, color: PARENT_COLOR,
+        r: clamp(30 + Math.sqrt(d.fileCount || 1) * 1.1, 32, 46),
         expanded: true, isHub: true, isCore: true,
       });
       const direct = (d.fileCount || 0) <= DOMAIN_DIRECT_MAX;
@@ -1480,7 +1488,7 @@ function buildView() {
         for (const m of data.maps || []) {
           if (m.domain !== d.key) continue;
           const st = totalLinkStrength(m.id);
-          const n = addNode(mapNodeFrom(m, { strength: st, r: clamp(7.5 + Math.log2(st + 1) * 1.0, 8, 14) }));
+          const n = addNode(mapNodeFrom(m, { strength: st, r: clamp(7.5 + Math.log2(st + 1) * 1.0, 8, 12) }));
           n.parentId = core.id;
           state.containerOf.set(m.id, n.id);
           membership.push({ source: core.id, target: n.id, orbit: true });
@@ -1493,7 +1501,7 @@ function buildView() {
             id: 'group:' + g.key, kind: 'group', key: g.key, domainKey: d.key, domainIndex: d.index || 0,
             topic: g.label, full: g.full, color: colorOfIndex(d.index || 0),
             fileCount: g.fileCount, nodeCount: g.nodeCount, weight: 0,
-            r: clamp(13 + Math.sqrt(g.fileCount) * 2.1, 15, 28), parentId: core.id,
+            r: clamp(14 + Math.sqrt(g.fileCount) * 1.7, 15, 22), parentId: core.id,
           });
           membership.push({ source: core.id, target: node.id, orbit: true });
           for (const m of g.files) state.containerOf.set(m.id, node.id);
@@ -1503,7 +1511,7 @@ function buildView() {
           const restNode = addNode({
             id: 'group-more:' + d.key, kind: 'more', moreKind: 'groups', domainKey: d.key,
             topic: `还有 ${rest.length} 个文件夹…`, label: `还有 ${rest.length} 个文件夹`, groups: rest,
-            color: colorOfIndex(d.index || 0), r: 15, parentId: core.id,
+            color: colorOfIndex(d.index || 0), r: 13, parentId: core.id,
           });
           membership.push({ source: core.id, target: restNode.id, orbit: true });
           for (const g of rest) for (const m of g.files) state.containerOf.set(m.id, restNode.id);
@@ -1517,14 +1525,14 @@ function buildView() {
       const core = addNode({
         id: 'group:' + g.key, kind: 'group', key: g.key, domainKey: activeDomain,
         domainIndex: d?.index || 0, topic: g.label, full: g.full,
-        color: colorOfIndex(d?.index || 0), fileCount: g.fileCount, nodeCount: g.nodeCount, weight: 0,
-        r: clamp(22 + Math.sqrt(g.fileCount) * 1.6, 26, 40), isCore: true,
+        color: PARENT_COLOR, fileCount: g.fileCount, nodeCount: g.nodeCount, weight: 0,
+        r: clamp(26 + Math.sqrt(g.fileCount) * 1.2, 28, 40), isCore: true,
       });
       const files = [...g.files].sort((a, b) => ((b.nodeCount || 0) - (a.nodeCount || 0)) || String(a.title || '').localeCompare(String(b.title || ''), 'zh'));
       const shown = files.slice(0, 80);
       for (const m of shown) {
         const st = totalLinkStrength(m.id);
-        const n = addNode(mapNodeFrom(m, { strength: st, r: clamp(7.5 + Math.log2((m.nodeCount || 0) + 1) * 0.8, 8, 14) }));
+        const n = addNode(mapNodeFrom(m, { strength: st, r: clamp(7.5 + Math.log2((m.nodeCount || 0) + 1) * 0.8, 8, 12) }));
         n.parentId = core.id;
         state.containerOf.set(m.id, n.id);
         membership.push({ source: core.id, target: n.id, orbit: true });
@@ -1534,7 +1542,7 @@ function buildView() {
         const more = addNode({
           id: 'file-more:' + g.key, kind: 'more', moreKind: 'files', files: restFiles,
           topic: `还有 ${restFiles.length} 个文件…`, label: `还有 ${restFiles.length} 个文件`,
-          color: colorOfIndex(d?.index || 0), r: 14, parentId: core.id,
+          color: colorOfIndex(d?.index || 0), r: 13, parentId: core.id,
         });
         membership.push({ source: core.id, target: more.id, orbit: true });
         for (const m of restFiles) state.containerOf.set(m.id, more.id);
@@ -2477,7 +2485,7 @@ function draw(now = performance.now()) {
     if (n.kind === 'domain') {
       const size = clamp(13 * Math.sqrt(k), 10, 14);
       drawHaloText(ctx, truncate(n.topic, 12), p.x, p.y + r + 7, { size, weight: '600', color: isSel ? '#1f6a45' : '#1f2d25' });
-      drawHaloText(ctx, n.isCore ? `${n.fileCount} 个文件 · 当前星系` : `${n.fileCount} 个文件 · 点击进入`, p.x, p.y + r + 7 + size + 3, { size: clamp(10 * Math.sqrt(k), 8.4, 10.6), color: '#5f7568' });
+      drawHaloText(ctx, n.isCore ? `${n.fileCount} 个文件 · 父星图 · 当前星系` : `${n.fileCount} 个文件 · 点击进入`, p.x, p.y + r + 7 + size + 3, { size: clamp(10 * Math.sqrt(k), 8.4, 10.6), color: isSel ? '#a14d14' : '#8a4a1c' });
     } else if (n.kind === 'group') {
       const size = clamp(12 * Math.sqrt(k), 9.4, 13.2);
       const color = isSel ? '#1f6a45' : '#26382d';
@@ -2485,8 +2493,8 @@ function draw(now = performance.now()) {
       let ly = p.y + r + 7;
       drawHaloText(ctx, lines[0], p.x, ly, { size, weight: '600', color });
       if (lines[1]) { ly += size * 1.16; drawHaloText(ctx, lines[1], p.x, ly, { size, weight: '600', color }); }
-      const sub = n.isCore ? `${n.fileCount} 个文件 · 当前文件夹` : (multiGroup ? `${n.fileCount} 个文件` : `${n.fileCount} 个文件 · 点击进入`);
-      drawHaloText(ctx, sub, p.x, ly + size + 3, { size: clamp(9.8 * Math.sqrt(k), 8.2, 10.5), color: '#5f7568' });
+      const sub = n.isCore ? `${n.fileCount} 个文件 · 父星图 · 当前文件夹` : (multiGroup ? `${n.fileCount} 个文件` : `${n.fileCount} 个文件 · 点击进入`);
+      drawHaloText(ctx, sub, p.x, ly + size + 3, { size: clamp(9.8 * Math.sqrt(k), 8.2, 10.5), color: n.isCore ? '#8a4a1c' : '#5f7568' });
     } else if (n.kind === 'lnode') {
       const showLabel = !manyWeaves || isSel || isHover || n.degree >= 3 || k >= 1.05 || Boolean(matches && matches.has(n.id));
       if (showLabel) {
@@ -2514,7 +2522,7 @@ function draw(now = performance.now()) {
       const weight = n.isCenter || isSel ? '600' : '';
       if (n.isCenter) {
         drawHaloText(ctx, truncate(n.topic, maxChars), p.x, p.y + r + 6, { size, weight, color: '#17281e' });
-        drawHaloText(ctx, `${fmt(n.nodeCount)} 个节点 · 当前文件星系`, p.x, p.y + r + 6 + size + 3, { size: clamp(10 * Math.sqrt(k), 8.5, 10.6), color: '#5f7568' });
+        drawHaloText(ctx, `${fmt(n.nodeCount)} 个节点 · 父星图 · 当前文件星系`, p.x, p.y + r + 6 + size + 3, { size: clamp(10 * Math.sqrt(k), 8.5, 10.6), color: '#8a4a1c' });
       } else if (isSel || isHover || !manyMaps || k >= 1.08) {
         const lines = wrap2(n.topic, maxChars);
         drawHaloText(ctx, lines[0], p.x, p.y + r + 5, { size, weight, color });
@@ -2625,16 +2633,16 @@ function showTip(node, sx, sy) {
     let cross = 0;
     for (const e of state.edges) if (e.source === node.id || e.target === node.id) cross++;
     if (cross) lines.push({ text: `${cross} 组跨领域知识链接` });
-    if (node.expanded) { lines.push({ text: '当前所在领域星系' }); hint('单击进入 / 上方层级 ↑ 回更大星系 · 右键更多'); }
+    if (node.expanded) { lines.push({ text: '父星图（橙色）· 当前领域星系' }); hint('单击进入 / 上方层级 ↑ 回更大星系 · 右键更多'); }
     else { lines.push({ text: `点击进入这个星系（${node.fileCount} 个文件）` }); hint('单击进入 · 右键打开详情 / 更多'); }
   } else if (node.kind === 'group') {
     lines.push({ text: `${node.topic} · ${node.fileCount} 个文件 · ${fmt(node.nodeCount)} 个节点`, strong: true });
     if (node.full && node.full !== node.topic) lines.push({ text: `文件夹：${node.full}` });
     if (state.scope === 'domains') {
-      if (node.isCore) { lines.push({ text: '当前文件夹星系' }); hint('点上方层级 ↑ 回到领域星系'); }
+      if (node.isCore) { lines.push({ text: '父星图（橙色）· 当前文件夹星系' }); hint('点上方层级 ↑ 回到领域星系'); }
       else { lines.push({ text: '单击进入这个文件夹星系；进入后右侧列出组内文件' }); hint('单击进入 · 右键更多'); }
     } else if (state.scope === 'file') {
-      if (state.fileFocusGroup === node.key) { lines.push({ text: `当前关联文件夹星系（${node.fileCount} 个文件）` }); hint('单击组内文件看对应神经元 · 双击进入它的星系网络'); }
+      if (state.fileFocusGroup === node.key) { lines.push({ text: `父星图（橙色）· 当前关联文件夹星系（${node.fileCount} 个文件）` }); hint('单击组内文件看对应神经元 · 双击进入它的星系网络'); }
       else { lines.push({ text: `与当前文件共 ${node.weight || 0} 条链接` }); lines.push({ text: `单击进入这个关联文件夹星系（${node.fileCount} 个文件）` }); hint('进入后右侧列出组内文件 · 可继续钻到单个文件'); }
     } else {
       lines.push({ text: '点击进入这个文件夹星系（更小星系）' }); hint('进入后右侧列出组内文件');
@@ -2657,7 +2665,7 @@ function showTip(node, sx, sy) {
     lines.push({ text: `${node.folder || '未分类'} · ${fmt(node.nodeCount)} 个节点` });
     lines.push({ text: `${rel?.size || 0} 个关联文件 / ${total} 条知识链接` });
     if (state.scope === 'file') {
-      if (node.isCenter) { lines.push({ text: '当前文件星系（中心）' }); hint('单击进入文件双链图谱（更小星系）'); }
+      if (node.isCenter) { lines.push({ text: '父星图（橙色）· 当前文件星系（中心）' }); hint('单击进入文件双链图谱（更小星系）'); }
       else { lines.push({ text: `与当前文件 ${relStrength(state.mapId, node.mapId)} 条链接` }); hint('单击看对应神经元 · 双击进入它的星系网络 · 右键更多'); }
     } else {
       hint('单击看详情 · 双击进入它的星系网络 · 右键更多');
@@ -3944,6 +3952,7 @@ function renderStats() {
       text = `领域星系「${d?.label || dk}」· ${d?.fileCount || 0} 个文件 · 点文件夹 / 文件继续进入`;
     }
   }
+  if (state.nodes.some(isParentStar)) text += ` · ${RELATION_LEGEND}`;
   if (state.focusMode && state.focusSet) text += ` · 🎯 聚焦 ${readFocusDepth()} 层（显示 ${state.focusSet.size} 个节点）`;
   if (state.search && state.searchHits) {
     text += state.searchHits.length
