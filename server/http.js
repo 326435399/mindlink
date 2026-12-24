@@ -318,7 +318,7 @@ export function createHttpServer(vault) {
           const md = fs.readFileSync(path.join(ROOT, 'docs', '使用说明.md'), 'utf8');
           const { marked } = await import('marked');
           const body = marked.parse(md, { gfm: true, breaks: false, async: false });
-          const html = `<!doctype html><html lang="zh-CN"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>Neuron 使用说明</title><style>
+          const html = `<!doctype html><html lang="zh-CN"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>Weave 使用说明</title><style>
           *{box-sizing:border-box}
           body{margin:0;background:#eef4ef;color:#1f2d25;font-family:"Microsoft YaHei","PingFang SC","Noto Sans SC",system-ui,sans-serif;line-height:1.8;font-size:15px}
           .help-top{position:sticky;top:0;z-index:5;display:flex;align-items:center;gap:10px;padding:9px 18px;background:rgba(255,255,255,.94);border-bottom:1px solid #dce8df;font-size:13px;backdrop-filter:blur(8px)}
@@ -352,7 +352,7 @@ export function createHttpServer(vault) {
           @media (max-width:700px){.help-wrap{margin:0;border-radius:0;border:0;padding:18px 16px 40px}}
           .help-toc{font-size:12.5px;color:#5f7568;margin:0 0 10px}
           </style></head><body>
-          <div class="help-top"><b>Neuron 使用说明</b><span class="hp-src">docs/使用说明.md</span><span class="hp-sp"></span><button id="helpDock" type="button" title="把使用说明作为一个面板拼进主窗口（像 Unity 一样停靠 / 分屏）">⧉ 拼入主窗口</button><a href="/" target="_self">← 回到 Neuron</a></div>
+          <div class="help-top"><b>Weave 使用说明</b><span class="hp-src">docs/使用说明.md</span><span class="hp-sp"></span><button id="helpDock" type="button" title="把使用说明作为一个面板拼进主窗口（像 Unity 一样停靠 / 分屏）">⧉ 拼入主窗口</button><a href="/" target="_self">← 回到 Weave</a></div>
           <div class="help-wrap">${body}</div>
           <script>
             (function () {
@@ -390,6 +390,10 @@ export function createHttpServer(vault) {
         return serveFile(res, path.join(PUBLIC_DIR, 'player.html'));
       }
       if (method === 'GET' && pathname === '/favicon.ico') {
+        const icon = path.join(ROOT, 'build', 'icon.png');
+        if (fs.existsSync(icon)) {
+          return serveFile(res, icon, { mime: 'image/png', cacheControl: 'public, max-age=86400' });
+        }
         res.writeHead(204);
         return res.end();
       }
@@ -790,7 +794,7 @@ export function createHttpServer(vault) {
         let fileName;
         let disposition;
         if (mapId) {
-          // 单个 Neuron：一个自包含的 .lcyx 文件（可自由保存到任意文件夹，以后用「打开文件」直接打开）
+          // 单个 Weave：一个自包含的 .lcyx 文件（可自由保存到任意文件夹，以后用「打开文件」直接打开）
           fileName = `${safeFileBase(vault.maps.get(mapId)?.title, '未命名')}.lcyx`;
           disposition = `attachment; filename="neuron-${mapId}.lcyx"; filename*=UTF-8''${encodeURIComponent(fileName)}`;
         } else {
@@ -830,9 +834,9 @@ export function createHttpServer(vault) {
             'Content-Length': Buffer.byteLength(out.html, 'utf8'),
             'Content-Disposition': `attachment; filename="neuron-offline.html"; filename*=UTF-8''${encodeURIComponent(fileName)}`,
             'Cache-Control': 'no-store',
-            'X-Neuron-Export-Nodes': String(out.nodeCount),
-            'X-Neuron-Export-Bytes': String(out.bytes),
-            'X-Neuron-Export-Skipped': String(out.skippedAssets.length),
+            'X-Weave-Export-Nodes': String(out.nodeCount),
+            'X-Weave-Export-Bytes': String(out.bytes),
+            'X-Weave-Export-Skipped': String(out.skippedAssets.length),
           });
           res.end(out.html);
         } catch (err) {

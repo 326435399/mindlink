@@ -57,7 +57,7 @@ function putRawSnapshot(dir, id, token, contentStr, meta) {
   const stream = Buffer.concat([
     Buffer.from('feature done\n'),
     Buffer.from(`blob\nmark :1\ndata ${body.length}\n`), body, Buffer.from('\n'),
-    Buffer.from(`commit refs/snap/${id}/${token}\ncommitter Neuron <neuron@127.0.0.1> ${sec} +0800\ndata ${metaBuf.length}\n`), metaBuf, Buffer.from('\n'),
+    Buffer.from(`commit refs/snap/${id}/${token}\ncommitter Weave <neuron@127.0.0.1> ${sec} +0800\ndata ${metaBuf.length}\n`), metaBuf, Buffer.from('\n'),
     Buffer.from(`M 100644 :1 ${id}.mind.json\n\ndone\n`),
   ]);
   const res = spawnSync('git', ['--git-dir', repoOf(dir), 'fast-import', '--quiet'], { input: stream, encoding: 'utf8' });

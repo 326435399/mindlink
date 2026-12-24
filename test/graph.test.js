@@ -11,17 +11,17 @@ function tempVault() {
 }
 
 function seedNetwork(vault) {
-  const a = vault.create('甲 Neuron');
-  const b = vault.create('乙 Neuron');
+  const a = vault.create('甲 Weave');
+  const b = vault.create('乙 Weave');
   const ma = vault.get(a.id);
-  ma.data.nodeData.topic = '甲 Neuron';
+  ma.data.nodeData.topic = '甲 Weave';
   ma.data.nodeData.children = [
     { id: 'a1', topic: '起点', note: '一条备注', tags: ['动画', { text: '绑定' }], children: [{ id: 'a1a', topic: '子节点' }] },
     { id: 'a2', topic: '终点→目标' },
     { id: 'a3' },
   ];
   const mb = vault.get(b.id);
-  mb.data.nodeData.topic = '乙 Neuron';
+  mb.data.nodeData.topic = '乙 Weave';
   mb.data.nodeData.children = [
     { id: 'b1', topic: '目标', image: { url: '/assets/abc.png', width: 10, height: 10 }, media: [{ kind: 'markdown', url: '/assets/x.md', name: 'x.md' }] },
     { id: 'b2', topic: '孤立' },
@@ -45,7 +45,7 @@ test('知识网络：神经元、层级边、显式链接（含行内）与属�
   const g = vault.graph();
 
   assert.equal(g.maps.length, 2);
-  assert.deepEqual(g.maps.map((m) => m.title).sort(), ['乙 Neuron', '甲 Neuron'].sort());
+  assert.deepEqual(g.maps.map((m) => m.title).sort(), ['乙 Weave', '甲 Weave'].sort());
   assert.equal(g.nodes.length, 8);
   assert.equal(g.counts.neurons, 8);
   assert.equal(g.counts.treeLinks, 6);
@@ -100,7 +100,7 @@ test('HTTP：/api/graph 与 /graph 页面', async () => {
     const page = await fetch(`${base}/graph?embed=1`);
     assert.equal(page.status, 200);
     const html = await page.text();
-    assert.match(html, /Neuron 网络/);
+    assert.match(html, /Weave 星空图谱/);
     assert.match(html, /\/static\/graph\.js/);
 
     const js = await fetch(`${base}/static/graph.js`);
@@ -515,4 +515,58 @@ test('文件双链图谱：outline 接口只输出跳转双链（含跨文件节
   assert.equal(on1.mapId, other.id);
   assert.equal(on1.mapTitle, '外部文件');
   // 入链：其他文件指向本文件的节点也会出现（c1→a3 场景已在上一个测试覆盖：a3 ⇄ c1）
+});
+
+test('标记节点=星空图谱最终节点：自身不出边、子树折叠、无链接也显示；expandMarks 恢复', () => {
+  const vault = tempVault();
+  const m = vault.create('最终节点测试');
+  const rec = vault.get(m.id);
+  rec.data.nodeData = {
+    id: 'root', topic: '根',
+    children: [
+      { id: 'mk', topic: '标记节点', mark: '终点', children: [{ id: 'kid', topic: '子节点' }] },
+      { id: 'plain', topic: '普通节点' },
+    ],
+  };
+  vault.save(m.id, {
+    data: rec.data,
+    links: {
+      mk: [{ to: `${m.id}:plain` }],
+      kid: [{ to: `${m.id}:plain` }],
+    },
+  });
+
+  const g = vault.graph({ scope: 'outline', mapId: m.id });
+  assert.equal(g.expandMarks, false);
+  assert.equal(g.counts.marked, 1);
+  assert.equal(g.counts.terminalNodes, 1);
+  assert.equal(g.links.length, 0, '最终节点与它子树里的节点都不应向外发出双链');
+  assert.deepEqual(g.nodes.map((n) => n.nodeId), ['mk']);
+  const mk = g.nodes[0];
+  assert.equal(mk.terminal, true);
+  assert.equal(mk.mark, '终点');
+  assert.equal(mk.degree, 0);
+
+  const ge = vault.graph({ scope: 'outline', mapId: m.id, expandMarks: true });
+  assert.equal(ge.expandMarks, true);
+  assert.equal(ge.links.length, 2);
+  assert.ok(ge.nodes.some((n) => n.nodeId === 'kid'));
+  assert.ok(ge.nodes.some((n) => n.nodeId === 'plain'));
+  assert.equal(ge.counts.terminalNodes, 1);
+
+  // HTTP 路由带 expandMarks=1
+  return (async () => {
+    const server = createHttpServer(vault);
+    await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
+    const base = `http://127.0.0.1:${server.address().port}`;
+    try {
+      const r = await fetch(`${base}/api/graph?scope=outline&mapId=${m.id}`).then((x) => x.json());
+      assert.equal(r.links.length, 0);
+      const re = await fetch(`${base}/api/graph?scope=outline&mapId=${m.id}&expandMarks=1`).then((x) => x.json());
+      assert.equal(re.expandMarks, true);
+      assert.equal(re.links.length, 2);
+    } finally {
+      await new Promise((resolve) => server.close(resolve));
+    }
+  })();
 });

@@ -1,4 +1,4 @@
-/* Neuron 停靠工作区（Unity 风格）：浅绿主题，与主窗口一致 */
+/* Weave 停靠工作区（Unity 风格）：浅绿主题，与主窗口一致 */
 .dock-root {
   position: relative; flex: 1; min-width: 0; min-height: 0; display: flex; overflow: hidden;
   background: var(--canvas);

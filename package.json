@@ -1,7 +1,7 @@
 {
-  "name": "mindlink",
-  "version": "0.3.9",
-  "description": "Neuron（MindLink）：Windows 桌面版本地优先知识库，逻辑图式布局 + 双向链接 + 跨文件全局搜索",
+  "name": "weave",
+  "version": "0.4.0",
+  "description": "Weave：Windows 桌面版本地优先知识库（知识图谱 / 星空图谱），逻辑图式布局 + 双向链接 + 跨文件全局搜索 + 视频学习工具台",
   "type": "module",
   "private": true,
   "scripts": {
@@ -36,9 +36,9 @@
   },
   "main": "desktop/main.cjs",
   "build": {
-    "appId": "com.neuron.mindlink",
-    "productName": "Neuron",
-    "copyright": "Copyright © 2026 Neuron",
+    "appId": "com.weave.desktop",
+    "productName": "Weave",
+    "copyright": "Copyright © 2026 Weave",
     "directories": {
       "output": "dist",
       "buildResources": "build"
@@ -63,12 +63,12 @@
         }
       ],
       "icon": "build/icon.ico",
-      "artifactName": "Neuron-${version}-win-x64.${ext}"
+      "artifactName": "Weave-${version}-win-x64.${ext}"
     },
     "portable": {
-      "artifactName": "Neuron-${version}-win-x64.exe",
+      "artifactName": "Weave-${version}-win-x64.exe",
       "requestExecutionLevel": "user",
-      "unpackDirName": "Neuron"
+      "unpackDirName": "Weave"
     }
   }
 }

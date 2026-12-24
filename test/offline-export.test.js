@@ -58,7 +58,7 @@ test('离线导出：整张文件导出为自包含 HTML（富文本 / 图片 / 
   assert.equal(out.mapId, mapId);
   assert.match(html, /^<!doctype html>/i);
   assert.match(html, /<meta name="viewport" content="width=device-width,initial-scale=1/);
-  assert.match(html, /<meta name="generator" content="Neuron Offline Export">/);
+  assert.match(html, /<meta name="generator" content="Weave Offline Export">/);
   assert.match(html, /id="q"/);
   assert.match(html, /id="imgViewer"/);
   // 自包含：没有外部 CSS / JS / 图片引用（外部链接只作为 <a href>）

@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-// Neuron 全功能端到端验收：
+// Weave 全功能端到端验收：
 // - 只读实例：直接打开真实 vault（792 张真实知识图谱 / 487 个文件夹 / 23 万+ 节点），验证读取、搜索、星空图谱、附件；
 // - 写入实例：克隆真实库中的代表知识图谱（含真实图片附件）+ 测试夹具，验证全部写操作与浏览器交互；
 // - 不修改真实 vault；在隔离的临时库里测试新建/编辑/删除/导入/导出/粘贴等。
@@ -334,7 +334,7 @@ async function main() {
   await step('A9', '使用说明页面（/help）可访问', async () => {
     const r = await fetch(realBase + '/help');
     const html = await r.text();
-    assert(r.status === 200 && /Neuron 使用说明/.test(html) && /星空图谱/.test(html) && /双链图谱/.test(html), `status=${r.status} len=${html.length}`);
+    assert(r.status === 200 && /Weave 使用说明/.test(html) && /星空图谱/.test(html) && /双链图谱/.test(html), `status=${r.status} len=${html.length}`);
     return `/help 200 · ${Math.round(html.length / 1024)}KB`;
   });
 
@@ -1400,7 +1400,7 @@ async function main() {
     return `角标 ${info.badges} 个 · 出链 ${links.out} 条 · 跳转 ${jumped} 并返回`;
   });
 
-  await step('C19', '打标记（🏷）：主视图右键节点打标记 → 落盘 + 角标；双链图谱无父子折叠、无链接文件显示空态 → 右键取消', async () => {
+  await step('C19', '打标记（🏷）：主视图右键节点打标记 → 落盘 + 角标；双链图谱只显示标记最终节点（不展开子树、不显示父子节点 / 边）→ 右键取消', async () => {
     const created = await mutApi('/api/maps', jsonOpt('POST', { title: '标记联动测试', folder: '知识库/Maya' }));
     const data = {
       nodeData: {
@@ -1444,12 +1444,22 @@ async function main() {
     const ginfo = await gp.evaluate(() => ({
       nodes: window.__neuronGraph.state.nodes.length,
       edges: window.__neuronGraph.state.edges.length,
+      node0: window.__neuronGraph.state.nodes.map((n) => ({ nodeId: n.nodeId, mark: n.mark, terminal: n.terminal, degree: n.degree })),
       stats: document.getElementById('gStats').textContent,
       detail: document.getElementById('gDetail').textContent,
       hasOutline: 'outline' in (window.__neuronGraph.data || {}),
+      checked: document.getElementById('gExpandMarks')?.checked,
     }));
-    assert(ginfo.nodes === 0 && ginfo.edges === 0 && ginfo.hasOutline === false, '无链接文件的双链图谱不应显示父子节点 / 边：' + JSON.stringify(ginfo));
-    assert(/还没有任何跳转双链/.test(ginfo.stats) && /还没有建立任何「跳转双链」/.test(ginfo.detail), '空态提示缺失：' + JSON.stringify(ginfo));
+    assert(ginfo.nodes === 1 && ginfo.edges === 0 && ginfo.hasOutline === false, '无链接文件的双链图谱应只显示 1 个标记最终节点，不显示父子节点 / 边：' + JSON.stringify(ginfo));
+    assert(ginfo.node0[0]?.mark === '分支一' && ginfo.node0[0]?.terminal === true && ginfo.node0[0]?.degree === 0, '标记最终节点异常：' + JSON.stringify(ginfo.node0));
+    assert(/还没有任何跳转双链/.test(ginfo.stats) && /1 个 🏷 最终节点/.test(ginfo.stats), '标记最终节点统计缺失：' + JSON.stringify(ginfo.stats));
+    assert(/还没有建立任何「跳转双链」/.test(ginfo.detail) && /最终节点显示/.test(ginfo.detail), '空态提示缺失：' + JSON.stringify(ginfo.detail));
+    assert(ginfo.checked === false, '「展开标记节点」应默认不勾选');
+    // 手动勾选「展开标记节点」→ 触发重载（即使当前文件没有双链，标记节点仍为最终节点）
+    await gp.evaluate(() => { const c = document.getElementById('gExpandMarks'); c.checked = true; c.dispatchEvent(new Event('change', { bubbles: true })); });
+    await sleep(500);
+    const gexp = await gp.evaluate(() => ({ expand: window.__neuronGraph.data?.expandMarks, stats: document.getElementById('gStats').textContent }));
+    assert(gexp.expand === true && /已展开标记节点/.test(gexp.stats), '展开标记节点开关未生效：' + JSON.stringify(gexp));
     await gp.close();
     // 再右键取消标记
     await page.bringToFront();
@@ -2099,7 +2109,7 @@ async function main() {
           right: lay.children?.[1] ? { dir: lay.children[1].dir, sizes: lay.children[1].sizes?.map((v) => +v.toFixed(2)) } : null,
           slot: !!document.querySelector('.dock-panel .docp-slot'), slotStage: !!document.querySelector('.dock-panel .docp-slot-stage'),
           slotText: document.querySelector('.docp-slot-h')?.textContent || '', chips: [...document.querySelectorAll('.docp-slot-chip')].map((e) => e.textContent.trim()),
-          groups, graphFrame: !!document.querySelector('.dock-panel iframe.dock-frame[title="Neuron 星空图谱"]'), floats: s.floats.length,
+          groups, graphFrame: !!document.querySelector('.dock-panel iframe.dock-frame[title="Weave 星空图谱"]'), floats: s.floats.length,
           inspCollapsed: document.body.classList.contains('insp-collapsed'),
           inspBodyHidden: getComputedStyle(document.getElementById('inspector')).width === '0px',
           inspArrow: document.getElementById('edgeInspToggle')?.textContent || '',
@@ -2139,7 +2149,7 @@ async function main() {
         hasDocContent: !!document.querySelector('.dock-panel .docp-doc-stage') || !!document.querySelector('.dock-panel .docp-img'),
         slotEmpty: !!document.querySelector('.docp-slot'),
         docTitle: [...document.querySelectorAll('.dock-tab .dt-label')].map((t) => t.textContent).find((t) => /^资料窗口/.test(t)) || '',
-        graphFrames: document.querySelectorAll('.dock-panel iframe.dock-frame[title="Neuron 星空图谱"]').length,
+        graphFrames: document.querySelectorAll('.dock-panel iframe.dock-frame[title="Weave 星空图谱"]').length,
         refFrames: [...document.querySelectorAll('.dock-panel iframe.dock-frame')].filter((f) => /embed=1/.test(f.src || '')).length,
       }));
       assert(!tpl2.kinds.includes('graph') && tpl2.kinds.includes('ref') && tpl2.graphFrames === 0 && tpl2.refFrames === 1, '切换模板后右下应变为参考视图：' + JSON.stringify(tpl2));
@@ -2216,7 +2226,7 @@ async function main() {
       const gbox = await p.evaluate(() => { const r = document.querySelector('.win-menu .wm-row[data-kind="graph"] .wm-main').getBoundingClientRect(); return { x: r.left + r.width / 2, y: r.top + r.height / 2 }; });
       await p.keyboard.down('Shift'); await p.mouse.click(gbox.x, gbox.y); await p.keyboard.up('Shift');
       await sleep(1000);
-      const gDock = await p.evaluate(() => ({ kinds: window.__dock.summary().panels.map((x) => x.kind), frame: !!document.querySelector('.dock-panel iframe.dock-frame[title="Neuron 星空图谱"]') }));
+      const gDock = await p.evaluate(() => ({ kinds: window.__dock.summary().panels.map((x) => x.kind), frame: !!document.querySelector('.dock-panel iframe.dock-frame[title="Weave 星空图谱"]') }));
       assert(gDock.kinds.includes('graph') && gDock.frame && (await browser.pages()).length === pagesBefore, 'Shift+单击「星空图谱」未拼入主窗口（或误开新窗口）：' + JSON.stringify(gDock));
       await p.evaluate(() => window.__dock.reset()); await sleep(450);
       // 参考窗「⧉ 拼入」= 停靠参考视图面板（不新开窗口）
@@ -3557,6 +3567,83 @@ async function main() {
     }
   });
 
+  await step('C40', '视频学习工具台：逐帧 / 设片段起终点（含嵌套子片段）/ 首帧缩略图 / 循环 / 跳转 / 资料窗口同步', async () => {
+    const created = await mutApi('/api/maps', jsonOpt('POST', { title: '视频学习工具台测试', folder: '知识库/Maya' }));
+    const data = { nodeData: { id: 'r', topic: '视频学习工具台测试', media: [{ kind: 'video', url: assets.video.url, name: 'tiny.mp4' }] } };
+    await mutApi('/api/maps/' + created.id, jsonOpt('PUT', { title: '视频学习工具台测试', data, links: {} }));
+    const p = await newPage(`${mutBase}/?mapId=${created.id}`);
+    try {
+      await p.waitForFunction(() => window.MindLinkHost && document.querySelectorAll('#map .ml-vstudy .ml-vtool').length >= 9, { timeout: 15000 });
+      const info = await p.evaluate(async () => {
+        const v = document.querySelector('#map .ml-video-wrap video');
+        v.muted = true;
+        await new Promise((resolve) => {
+          const done = () => { if (v.readyState >= 1 && Number.isFinite(v.duration) && v.duration > 0) resolve(); };
+          if (!v.readyState || !(v.duration > 0)) { v.addEventListener('loadedmetadata', done, { once: true }); v.addEventListener('durationchange', done, { once: true }); }
+          else resolve();
+        });
+        const wait = (ms) => new Promise((r) => setTimeout(r, ms));
+        const click = (id) => document.querySelector(`[data-vtool="${id}"]`)?.click();
+        const tools = [...document.querySelectorAll('#map .ml-vstudy .ml-vtool')].map((b) => b.dataset.vtool);
+        v.currentTime = 0;
+        click('frame-next');
+        await wait(140);
+        const frameNext = v.currentTime;
+        click('frame-prev');
+        await wait(140);
+        const framePrev = v.currentTime;
+        // 顶级片段 0.02–1.4
+        v.currentTime = 0.02; click('set-start'); await wait(220);
+        v.currentTime = 1.4; click('set-end'); await wait(1000);
+        // 选中的父片段内继续切子片段 0.2–0.7
+        v.currentTime = 0.2; click('set-start'); await wait(220);
+        v.currentTime = 0.7; click('set-end'); await wait(1000);
+        click('loop');
+        const loopOn = document.querySelector('[data-vtool="loop"]')?.classList.contains('on');
+        click('jump-start'); await wait(140);
+        const jumpS = v.currentTime;
+        click('jump-end'); await wait(140);
+        const jumpE = v.currentTime;
+        const chips = [...document.querySelectorAll('#map .ml-vregions .vreg-chip')].map((c) => ({
+          label: c.querySelector('.vreg-label')?.textContent || '',
+          child: c.classList.contains('child'),
+          active: c.classList.contains('active'),
+          img: c.querySelector('img.vreg-thumb')?.getAttribute('src') || '',
+        }));
+        const clearVisible = !document.querySelector('[data-vtool="clear"]')?.hidden;
+        click('clear');
+        await wait(80);
+        const clearedHidden = Boolean(document.querySelector('[data-vtool="clear"]')?.hidden) && !document.querySelector('.vreg-chip.active');
+        return { dur: v.duration, tools, frameNext, framePrev, jumpS, jumpE, loopOn, chips, clearVisible, clearedHidden };
+      });
+      assert(info.tools.join(',') === 'frame-prev,frame-next,set-start,set-end,loop,jump-start,jump-end,screenshot,clear', '工具按钮不齐：' + JSON.stringify(info.tools));
+      assert(info.frameNext > 0 && info.frameNext < 0.08 && info.framePrev <= info.frameNext, '逐帧步进异常：' + JSON.stringify(info));
+      assert(info.chips.length === 2, '片段标签数量不对：' + JSON.stringify(info.chips));
+      assert(info.chips[0].child === false && info.chips[1].child === true, '子片段未缩进显示：' + JSON.stringify(info.chips));
+      assert(info.chips.every((c) => /^\/assets\//.test(c.img)), '片段缺少第一帧缩略图：' + JSON.stringify(info.chips));
+      assert(info.loopOn === true && info.clearVisible === true && info.clearedHidden === true, '循环 / 取消选中状态异常：' + JSON.stringify(info));
+      assert(info.jumpS >= 0.15 && info.jumpS <= 0.2 && info.jumpE >= 0.65 && info.jumpE <= 0.7, '跳到片段首尾异常：' + JSON.stringify(info));
+      const saved = await apiMap(mutApi, created.id);
+      const regions = saved.data.nodeData.media[0].regions || [];
+      assert(regions.length === 2 && regions[0].start === 0.02 && regions[0].end === 1.4 && regions[1].parent === regions[0].id && regions[1].start === 0.2 && regions[1].end === 0.7, '嵌套片段落盘异常：' + JSON.stringify(regions));
+      assert(regions.every((r) => /^\/assets\//.test(r.thumb || '')), '缩略图未落盘：' + JSON.stringify(regions));
+      // 资料窗口视频也应带同一套工具台与片段标签（原视频只存一份，片段共享）
+      await p.evaluate(() => document.querySelector('#map .ml-video-wrap .ml-expand')?.click());
+      await p.waitForFunction(() => Boolean(document.querySelector('.dock-float .docp-video')), { timeout: 8000 });
+      await sleep(400);
+      const docInfo = await p.evaluate(() => ({
+        tools: document.querySelectorAll('.dock-float .docp .ml-vstudy .ml-vtool').length,
+        chips: document.querySelectorAll('.dock-float .docp .vreg-chip').length,
+        thumbs: document.querySelectorAll('.dock-float .docp .vreg-chip img.vreg-thumb').length,
+        sources: [...document.querySelectorAll('video')].map((v) => v.currentSrc || v.src).filter(Boolean).length,
+      }));
+      assert(docInfo.tools >= 9 && docInfo.chips === 2 && docInfo.thumbs === 2, '资料窗口视频学习工具台缺失：' + JSON.stringify(docInfo));
+      return `工具 ${info.tools.length} 个 · 帧步进 ${info.frameNext.toFixed(3)}s · 落盘 ${regions.length} 个片段（嵌套 parent=${regions[1].parent}）+ 首帧缩略图 · 循环 / 跳转 / 清选 OK · 资料窗口同步 ${docInfo.chips} 个标签`;
+    } finally {
+      await p.close().catch(() => {});
+    }
+  });
+
   // ============================================================
   beginGroup('D. 真实库只读：Maya汇总 媒体卡片与文档预览（浏览器）');
   await step('D1', '真实 Maya汇总：文档单元格 / 视频卡片 / 图片节点渲染', async () => {
@@ -3837,7 +3924,7 @@ async function main() {
   const passed = results.reduce((s, g) => s + g.items.filter((i) => i.ok).length, 0);
   const report = { generatedAt: new Date().toISOString(), total, passed, groups: results, realMaps: realList.maps.length, folders: realList.folders.length, tmpRealMaps: tempRealMaps };
   fs.writeFileSync(path.join(ROOT, 'kb', 'e2e-full-report.json'), JSON.stringify(report, null, 2), 'utf8');
-  const lines = [`# Neuron 全功能测试报告（真实数据）`, '', `- 运行时间：${report.generatedAt}`, `- 真实库：${realList.maps.length} 张知识图谱 / ${realList.folders.length} 个文件夹（只读验证）`, `- 写入测试库：从真实库克隆 ${tempRealMaps.length} 张代表知识图谱 + 真实附件（${linkedAssets.size} 个）`, `- 结果：**${passed}/${total} 通过**`, ''];
+  const lines = [`# Weave 全功能测试报告（真实数据）`, '', `- 运行时间：${report.generatedAt}`, `- 真实库：${realList.maps.length} 张知识图谱 / ${realList.folders.length} 个文件夹（只读验证）`, `- 写入测试库：从真实库克隆 ${tempRealMaps.length} 张代表知识图谱 + 真实附件（${linkedAssets.size} 个）`, `- 结果：**${passed}/${total} 通过**`, ''];
   for (const g of results) {
     lines.push(`## ${g.group}`, '', '| 编号 | 检查项 | 结果 | 说明 |', '|---|---|---|---|');
     for (const it of g.items) lines.push(`| ${it.id} | ${it.name.replace(/\|/g, '\\|')} | ${it.ok ? '✅ 通过' : '❌ 失败'} | ${String(it.detail || '').replace(/\|/g, '\\|').replace(/\n/g, ' ')} |`);

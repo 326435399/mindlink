@@ -3,7 +3,7 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <title>Neuron 播放器</title>
+  <title>Weave 播放器</title>
   <style>
     html, body { height: 100%; margin: 0; background: #eef4ef; color: #1f2d25; font-family: "Microsoft YaHei", "PingFang SC", "Noto Sans SC", system-ui, sans-serif; }
     body { display: flex; flex-direction: column; }
@@ -20,7 +20,7 @@
   </style>
 </head>
 <body>
-  <header><span class="ico">▶</span><span class="t" id="ptitle">Neuron 播放器</span><span class="hint">可拖到副屏 / 与主窗口并排</span><button id="pDock" type="button" title="把这份视频作为「资料窗口」拼进主窗口（像 Unity 一样停靠 / 分屏）">⧉ 拼入主窗口</button></header>
+  <header><span class="ico">▶</span><span class="t" id="ptitle">Weave 播放器</span><span class="hint">可拖到副屏 / 与主窗口并排</span><button id="pDock" type="button" title="把这份视频作为「资料窗口」拼进主窗口（像 Unity 一样停靠 / 分屏）">⧉ 拼入主窗口</button></header>
   <main id="pstage"></main>
   <script>
     (function () {
@@ -29,7 +29,7 @@
       const src = p.get('src') || '';
       const embed = p.get('embed') || '';
       const t = Math.max(0, Number(p.get('t')) || 0);
-      document.title = title + ' · Neuron';
+      document.title = title + ' · Weave';
       document.getElementById('ptitle').textContent = title;
       const stage = document.getElementById('pstage');
       function fail(msg) {

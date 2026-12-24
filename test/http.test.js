@@ -55,7 +55,7 @@ test('HTTP API：建图/保存/搜索/反链/删除', async () => {
 
     // 读静态资源
     const html = await fetch(`${base}/`).then((r) => r.text());
-    assert.match(html, /MindLink/);
+    assert.match(html, /Weave/);
     const js = await fetch(`${base}/vendor/mind-elixir/MindElixir.js`).then((r) => r.text());
     assert.match(js, /MindElixir|default/);
     const css = await fetch(`${base}/static/app.js`).then((r) => r.text()).catch(() => '');
@@ -717,7 +717,7 @@ test('HTTP API：附件定位 /api/reveal、/api/asset-path 与独立播放页 /
     assert.equal(player.status, 200);
     assert.match(player.headers.get('content-type') || '', /text\/html/);
     const html = await player.text();
-    assert.ok(html.includes('Neuron 播放器'));
+    assert.ok(html.includes('Weave 播放器'));
     assert.ok(html.includes('ptitle'));
     assert.ok(html.includes('requestPictureInPicture') === false);
   } finally {

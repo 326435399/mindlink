@@ -507,7 +507,7 @@ function renderMapList() {
   const q = String(state.libFilterText || '').trim().toLowerCase();
   renderLibCrumb(q);
   if (!state.maps.length && !(state.folders || []).length) {
-    els.mapList.appendChild(make('div', 'map-empty', '还没有 Neuron。点右上角「新建」，或导入一个 XMind 文件。'));
+    els.mapList.appendChild(make('div', 'map-empty', '还没有 Weave。点右上角「新建」，或导入一个 XMind 文件。'));
     return;
   }
   const frag = document.createDocumentFragment();
@@ -552,7 +552,7 @@ function renderMapList() {
     frag.appendChild(more);
   }
   if (!folders.length && !direct.length) {
-    frag.appendChild(make('div', 'map-empty', cur ? '这个文件夹是空的。\n可以点左上角 📁＋ 新建子文件夹，或把知识图谱拖到这里。' : '还没有 Neuron。点顶栏「新建」或「导入」开始。'));
+    frag.appendChild(make('div', 'map-empty', cur ? '这个文件夹是空的。\n可以点左上角 📁＋ 新建子文件夹，或把知识图谱拖到这里。' : '还没有 Weave。点顶栏「新建」或「导入」开始。'));
   }
   els.mapList.appendChild(frag);
 }
@@ -685,7 +685,7 @@ async function promptNewFolder(parentPath = '') {
     title: '新建分类文件夹',
     label: parentPath ? `在「${parentPath}」下新建` : '新建文件夹（可用 / 建多级，例如 学习/Unity）',
     placeholder: '文件夹名',
-    hint: '文件夹只影响 Neuron 库侧栏的归类，不会改变知识图谱内容；可以随时重命名或把知识图谱拖进拖出。',
+    hint: '文件夹只影响 Weave 库侧栏的归类，不会改变知识图谱内容；可以随时重命名或把知识图谱拖进拖出。',
   });
   if (name === null) return;
   const full = parentPath ? `${parentPath}/${name}` : name;
@@ -854,7 +854,7 @@ async function deleteMap(meta) {
 // 固定为 XMind 逻辑图（右向）风格：XMind 浅绿护眼主题 —— 浅绿画布 + 白色卡片 + 绿色主干 + 柔和分支线
 const ML_THEME = {
   ...MindElixir.THEME,
-  name: 'MindLink Green',
+  name: 'Weave Green',
   palette: ['#4c9e72', '#d99a45', '#5a93c9', '#c97a68', '#8879c9', '#c0779f', '#5ea98d', '#7c8f84'],
   cssVar: {
     ...MindElixir.THEME.cssVar,
@@ -1750,7 +1750,7 @@ function focusNodeElement(el, { silent = false, toggle = false } = {}) {
 
 function focusSelectedPart() {
   if (!state.currentMapId) {
-    toast('先打开一份 Neuron，再按 F 聚焦');
+    toast('先打开一份 Weave，再按 F 聚焦');
     return;
   }
   const el = state.selectedNodeId ? findNodeElement(state.selectedNodeId) : null;
@@ -4849,7 +4849,7 @@ async function addLink(nodeId, target) {
     toast('不能链接到自己');
     return { ok: false, error: '不能链接到自己' };
   }
-  if (!state.currentMapId) return { ok: false, error: '还没有打开 Neuron' };
+  if (!state.currentMapId) return { ok: false, error: '还没有打开 Weave' };
   try {
     await flushSave();
     const result = await api('/api/links', jsonOptions('POST', {
@@ -4982,8 +4982,8 @@ async function searchPicker() {
     }
   }
 
-  // 文件级引用：把「整张 Neuron」当作目标，链接到该文件的根节点（中心主题）
-  els.pickerResults.appendChild(make('div', 'picker-section', '引用整张 Neuron 文件（跳到该文件的根节点）'));
+  // 文件级引用：把「整张 Weave」当作目标，链接到该文件的根节点（中心主题）
+  els.pickerResults.appendChild(make('div', 'picker-section', '引用整张 Weave 文件（跳到该文件的根节点）'));
   if (maps.length) {
     for (const m of maps) {
       const item = make('div', 'picker-item picker-map-item');
@@ -4993,24 +4993,24 @@ async function searchPicker() {
       item.appendChild(titleRow);
       const isCurrent = m.id === state.currentMapId;
       item.appendChild(make('div', 'pi-meta', `${m.nodeCount} 个神经元${isCurrent ? ' · 当前文件' : ''} · 点击引用整张文件`));
-      item.title = '链接到这张 Neuron 的根节点（中心主题）：跨文件引用，点击可跳到该文件';
+      item.title = '链接到这张 Weave 的根节点（中心主题）：跨文件引用，点击可跳到该文件';
       item.addEventListener('click', async () => {
         try {
           const rec = await api(`/api/maps/${m.id}`);
           const root = rec?.data?.nodeData;
-          if (!root?.id) throw new Error('这张 Neuron 没有根节点');
+          if (!root?.id) throw new Error('这张 Weave 没有根节点');
           await pickTarget({ mapId: m.id, nodeId: root.id, topic: root.topic || m.title || '' });
         } catch (err) {
-          toast('引用整张 Neuron 失败：' + err.message);
+          toast('引用整张 Weave 失败：' + err.message);
         }
       });
       els.pickerResults.appendChild(item);
     }
   } else if (!q) {
-    els.pickerResults.appendChild(make('div', 'picker-empty', '还没有其它 Neuron 文件'));
+    els.pickerResults.appendChild(make('div', 'picker-empty', '还没有其它 Weave 文件'));
   }
   if (!results.length && !maps.length) {
-    els.pickerResults.appendChild(make('div', 'picker-empty', '没有找到匹配的节点或 Neuron 文件'));
+    els.pickerResults.appendChild(make('div', 'picker-empty', '没有找到匹配的节点或 Weave 文件'));
   }
 }
 
@@ -5240,8 +5240,8 @@ function openTemplateDialog() {
   const list = openListDialog({
     id: 'templateModal',
     ariaLabel: '从模板新建',
-    heading: `从模板新建 Neuron（${PERSONAL_TEMPLATES.length} 个）`,
-    hint: '选一个个人场景模板，会新建并打开一张知识图谱（当前打开的 Neuron 不受影响）；模板里的提示文字都可以直接改。',
+    heading: `从模板新建 Weave（${PERSONAL_TEMPLATES.length} 个）`,
+    hint: '选一个个人场景模板，会新建并打开一张知识图谱（当前打开的 Weave 不受影响）；模板里的提示文字都可以直接改。',
   });
   for (const tpl of PERSONAL_TEMPLATES) {
     const row = make('div', 'trash-row');
@@ -5369,8 +5369,8 @@ async function exportOfflineHtml({ mapId = state.currentMapId, nodeId = null, ti
       throw new Error(msg || ('导出失败 (HTTP ' + res.status + ')'));
     }
     const html = await res.text();
-    const skipped = Number(res.headers.get('X-Neuron-Export-Skipped') || 0);
-    const nodeCount = Number(res.headers.get('X-Neuron-Export-Nodes') || 0);
+    const skipped = Number(res.headers.get('X-Weave-Export-Skipped') || 0);
+    const nodeCount = Number(res.headers.get('X-Weave-Export-Nodes') || 0);
     const blob = new Blob([html], { type: 'text/html;charset=utf-8' });
     if (typeof window.showSaveFilePicker === 'function') {
       let handle = null;
@@ -5500,7 +5500,7 @@ async function saveMapAsFile(mapId = state.currentMapId) {
     try {
       handle = await window.showSaveFilePicker({
         suggestedName,
-        types: [{ description: 'Neuron 单文件 (.lcyx)', accept: { 'application/octet-stream': ['.lcyx'] } }],
+        types: [{ description: 'Weave 单文件 (.lcyx)', accept: { 'application/octet-stream': ['.lcyx'] } }],
       });
     } catch (err) {
       if (err?.name === 'AbortError') return; // 用户在系统对话框里取消
@@ -5547,7 +5547,7 @@ async function loadVaultInfo() {
     const info = await api('/api/vault-info');
     if (els.vaultPath) {
       els.vaultPath.textContent = info.dir || '';
-      els.vaultPath.title = `每个 Neuron 都是这个文件夹里的一个单独文件（.mind.json）；图片 / 视频 / 文档在旁边的 assets 子文件夹：\n${info.dir}`;
+      els.vaultPath.title = `每个 Weave 都是这个文件夹里的一个单独文件（.mind.json）；图片 / 视频 / 文档在旁边的 assets 子文件夹：\n${info.dir}`;
     }
   } catch { /* ignore */ }
 }
@@ -5605,7 +5605,7 @@ async function importBackupFile(file) {
 }
 
 // 打开自己的 .lcyx 单文件（也兼容旧 .neuron 与 .mlpack 备份）
-async function openNeuronFile() {
+async function openWeaveFile() {
   if (window.neuronDesktop?.pickOpenPath) {
     try {
       const target = await window.neuronDesktop.pickOpenPath();
@@ -5629,7 +5629,7 @@ async function openNeuronFile() {
   els.backupImport.click();
 }
 
-// ---------------- 参考窗口（在新窗口打开完整 Neuron，不打断主窗口） ----------------
+// ---------------- 参考窗口（在新窗口打开完整 Weave，不打断主窗口） ----------------
 function buildRefUrl(target) {
   const p = new URLSearchParams({ ref: '1' });
   if (target?.mapId) p.set('mapId', target.mapId);
@@ -5645,7 +5645,7 @@ function buildGraphUrl(focusKey = null, mapId = state.currentMapId) {
   return '/graph' + (q ? '?' + q : '');
 }
 
-// 打开独立的 Neuron 星空图谱窗口（每点一次开一个独立窗口，可拖到副屏自由摆放）
+// 打开独立的 Weave 星空图谱窗口（每点一次开一个独立窗口，可拖到副屏自由摆放）
 // 打开独立星空图谱窗口并定位某个节点（右键菜单「在星空图谱中显示」；孤立无链接节点也会由图谱作为孤立点返回）
 function openNodeInStarGraph(nodeId) {
   if (!state.currentMapId || !nodeId) return null;
@@ -5728,7 +5728,7 @@ function syncEdgeToggles() {
     btn.setAttribute('aria-expanded', String(!collapsed));
     btn.setAttribute('aria-label', label);
   };
-  set(els.edgeSideToggle, state.sideCollapsed, '›', '‹', '展开 Neuron 库（左栏）', '收起 Neuron 库（左栏）', '收起或展开 Neuron 库');
+  set(els.edgeSideToggle, state.sideCollapsed, '›', '‹', '展开 Weave 库（左栏）', '收起 Weave 库（左栏）', '收起或展开 Weave 库');
   set(els.edgeInspToggle, state.inspCollapsed, '‹', '›', '展开节点面板（右栏）', '收起节点面板（右栏）', '收起或展开节点面板');
 }
 
@@ -5839,17 +5839,17 @@ function setupHostBridge() {
 let fileMenuEl = null;
 function fileMenuItems() {
   return [
-    { id: 'new', icon: '🆕', label: '新建知识图谱', desc: '新建一张空白 Neuron（应用内对话框，默认取库）', run: () => createNewMap() },
+    { id: 'new', icon: '🆕', label: '新建知识图谱', desc: '新建一张空白 Weave（应用内对话框，默认取库）', run: () => createNewMap() },
     { id: 'template', icon: '🧩', label: '从模板新建…', desc: '用现成模板快速开始（读书笔记 / 周报 / 复盘 / 会议纪要 / 旅行规划 等）', run: () => openTemplateDialog() },
-    { id: 'open', icon: '📂', label: '打开 .lcyx / 备份…', desc: '打开单文件 .lcyx（兼容旧 .neuron / .mlpack 备份）', key: 'Ctrl+O', run: () => openNeuronFile() },
+    { id: 'open', icon: '📂', label: '打开 .lcyx / 备份…', desc: '打开单文件 .lcyx（兼容旧 .neuron / .mlpack 备份）', key: 'Ctrl+O', run: () => openWeaveFile() },
     { id: 'import', icon: '📥', label: '导入 XMind…', desc: '导入 .xmind 文件（每张画布变成一张知识图谱）', run: () => pickXmindFile() },
     { sep: true },
-    { id: 'save', icon: '💾', label: '保存', desc: '把当前 Neuron 保存到本地 vault（平时也会自动保存）', key: 'Ctrl+S', run: () => manualSave() },
+    { id: 'save', icon: '💾', label: '保存', desc: '把当前 Weave 保存到本地 vault（平时也会自动保存）', key: 'Ctrl+S', run: () => manualSave() },
     { id: 'saveas', icon: '📄', label: '另存为 .lcyx 单文件…', desc: '导出自包含单文件（含图片 / 视频 / 文档附件）', key: 'Ctrl+Shift+S', run: () => saveMapAsFile() },
-    { id: 'exportmd', icon: '📝', label: '导出 Markdown…', desc: '把当前 Neuron 的全部节点 / 备注 / 标签 / 附件链接导出为 .md 文件', run: () => exportMarkdown({ mapId: state.currentMapId, title: state.title }) },
+    { id: 'exportmd', icon: '📝', label: '导出 Markdown…', desc: '把当前 Weave 的全部节点 / 备注 / 标签 / 附件链接导出为 .md 文件', run: () => exportMarkdown({ mapId: state.currentMapId, title: state.title }) },
     { sep: true },
-    { id: 'history', icon: '🕘', label: '历史版本…', desc: '查看当前 Neuron 保存前自动保留的旧版本，可一键恢复（恢复前会先保留当前版本）', run: () => openHistoryDialog() },
-    { id: 'trash', icon: '🗑', label: '回收站…', desc: '查看最近删除的 Neuron，可一键恢复回库', run: () => openTrashDialog() },
+    { id: 'history', icon: '🕘', label: '历史版本…', desc: '查看当前 Weave 保存前自动保留的旧版本，可一键恢复（恢复前会先保留当前版本）', run: () => openHistoryDialog() },
+    { id: 'trash', icon: '🗑', label: '回收站…', desc: '查看最近删除的 Weave，可一键恢复回库', run: () => openTrashDialog() },
   ];
 }
 
@@ -5916,7 +5916,7 @@ function formatListSize(bytes) {
   return `${n} B`;
 }
 
-// ---------------- 回收站弹窗：列出已删除的 Neuron，可逐条恢复回库 ----------------
+// ---------------- 回收站弹窗：列出已删除的 Weave，可逐条恢复回库 ----------------
 async function openTrashDialog() {
   closeListDialog();
   let items = [];
@@ -5931,7 +5931,7 @@ async function openTrashDialog() {
     id: 'trashModal',
     ariaLabel: '回收站',
     heading: `回收站（${items.length}）`,
-    hint: '删除的 Neuron 会先放进库目录的 .trash 文件夹（最多保留最近 200 张）。恢复后回到库里，但原先指向它的跨图链接不会自动恢复。',
+    hint: '删除的 Weave 会先放进库目录的 .trash 文件夹（最多保留最近 200 张）。恢复后回到库里，但原先指向它的跨图链接不会自动恢复。',
   });
   if (loadError) {
     list.appendChild(make('div', 'trash-empty', '读取回收站失败：' + loadError));
@@ -5965,11 +5965,11 @@ async function openTrashDialog() {
   }
 }
 
-// ---------------- 历史版本弹窗：当前 Neuron 保存前自动保留的旧版，可一键恢复 ----------------
+// ---------------- 历史版本弹窗：当前 Weave 保存前自动保留的旧版，可一键恢复 ----------------
 async function openHistoryDialog() {
   closeListDialog();
   const mapId = state.currentMapId;
-  if (!mapId) { toast('还没有打开 Neuron，没有历史版本可看', 2200); return; }
+  if (!mapId) { toast('还没有打开 Weave，没有历史版本可看', 2200); return; }
   const mapTitle = state.title;
   let items = [];
   let loadError = '';
@@ -5989,7 +5989,7 @@ async function openHistoryDialog() {
   if (loadError) {
     list.appendChild(make('div', 'trash-empty', '读取历史版本失败：' + loadError));
   } else if (!items.length) {
-    list.appendChild(make('div', 'trash-empty', '还没有历史版本：这张 Neuron 修改保存一次后，旧版会自动留在这里'));
+    list.appendChild(make('div', 'trash-empty', '还没有历史版本：这张 Weave 修改保存一次后，旧版会自动留在这里'));
   } else {
     for (const it of items) {
       const row = make('div', 'trash-row');
@@ -6112,8 +6112,8 @@ function openOrganizeModal() {
       });
       bar.appendChild(b);
     };
-    addScopeBtn('all', '全库', '统计 / 查看全部 Neuron 的标签');
-    addScopeBtn('map', '当前图', state.currentMapId ? '只看当前打开的 Neuron' : '先打开一张 Neuron 再选当前图');
+    addScopeBtn('all', '全库', '统计 / 查看全部 Weave 的标签');
+    addScopeBtn('map', '当前图', state.currentMapId ? '只看当前打开的 Weave' : '先打开一张 Weave 再选当前图');
     const filterInput = make('input', 'org-filter');
     filterInput.type = 'search';
     filterInput.placeholder = '筛选标签…';
@@ -6187,7 +6187,7 @@ function openOrganizeModal() {
           main.appendChild(make('div', 'org-row-meta', n.mapTitle + (n.folder ? ` · ${n.folder}` : '')));
           if (n.note) main.appendChild(make('div', 'org-row-note', n.note));
           row.appendChild(main);
-          row.title = '点击打开这张 Neuron 并定位到这个节点';
+          row.title = '点击打开这张 Weave 并定位到这个节点';
           row.addEventListener('click', () => jumpToNode(n.mapId, n.nodeId));
           list.appendChild(row);
         }
@@ -6244,7 +6244,7 @@ function openOrganizeModal() {
           main.appendChild(make('div', 'org-row-meta', `${m.folder || '根目录'} · ${m.nodeCount} 个节点`));
           row.appendChild(main);
           row.dataset.mapId = m.id;
-          row.title = '点击打开这张 Neuron';
+          row.title = '点击打开这张 Weave';
           row.addEventListener('click', () => jumpToNode(m.id, null));
           list.appendChild(row);
         }
@@ -6259,7 +6259,7 @@ function openOrganizeModal() {
   const renderNodes = async () => {
     body.innerHTML = '';
     if (!state.currentMapId) {
-      body.appendChild(make('div', 'org-empty', '先打开一张 Neuron，再查看它里面的孤立节点'));
+      body.appendChild(make('div', 'org-empty', '先打开一张 Weave，再查看它里面的孤立节点'));
       return;
     }
     const summary = make('div', 'org-summary', '读取中…');
@@ -6360,9 +6360,9 @@ function pickXmindFile() {
   els.fileImport.click();
 }
 
-/** 顶栏「保存」按钮 / Ctrl+S：手动保存当前 Neuron */
+/** 顶栏「保存」按钮 / Ctrl+S：手动保存当前 Weave */
 async function manualSave() {
-  if (!state.currentMapId) { toast('还没有打开 Neuron，没有可保存的内容'); return false; }
+  if (!state.currentMapId) { toast('还没有打开 Weave，没有可保存的内容'); return false; }
   if (state.editingNodeId || document.querySelector('#input-box')) { toast('正在编辑节点文字：先按 Enter 确认（或 Esc 取消），再保存'); return false; }
   if (!state.dirty) { toast('已是最新保存（没有未保存的修改）', 1600); return true; }
   try {
@@ -6456,7 +6456,7 @@ function helpMenuItems() {
       main: () => openGuideWindow(), dock: () => openBeginnerGuide(), dockTitle: '把新手指引拼进主窗口作为面板',
     },
     {
-      id: 'help', icon: '📖', label: '使用说明', desc: '完整的 Neuron 使用文档（Windows 桌面版）',
+      id: 'help', icon: '📖', label: '使用说明', desc: '完整的 Weave 使用文档（Windows 桌面版）',
       main: () => openHelpWindow(), dock: () => openDockPanel('help'), dockTitle: '把使用说明拼进主窗口作为面板',
     },
   ];
@@ -6521,7 +6521,7 @@ function setupHelpMenuUI() {
   document.addEventListener('keydown', (e) => {
     if (e.key === 'Escape' && helpMenuEl) { closeHelpMenu(); e.stopPropagation(); }
   }, true);
-  // 新手指引 iframe 里点「打开范例知识图谱」→ 通知宿主的 Neuron 窗口打开范例
+  // 新手指引 iframe 里点「打开范例知识图谱」→ 通知宿主的 Weave 窗口打开范例
   window.addEventListener('message', (e) => {
     if (e.origin !== location.origin) return;
     const m = e.data || {};
@@ -6575,7 +6575,7 @@ async function openGuideDemoMap() {
   const created = await api('/api/maps', jsonOptions('POST', { title: GUIDE_DEMO_TITLE, folder: '' }));
   const now = new Date().toISOString();
   const nodeData = {
-    id: 'guide-root', topic: '🚀 Neuron 新手指引（范例）', expanded: true,
+    id: 'guide-root', topic: '🚀 Weave 新手指引（范例）', expanded: true,
     children: [
       { id: 'g1', topic: '1️⃣ 基本编辑（最先学会）', expanded: true, children: [
         { id: 'g1a', topic: '双击或 F2 改文字 · Tab 加子节点 · Enter 加同级' },
@@ -6587,7 +6587,7 @@ async function openGuideDemoMap() {
       { id: 'g2', topic: '2️⃣ 双向链接（🔗）', expanded: true, children: [
         { id: 'g2a', topic: '起点：有跳转双链到这个节点 → 点右上角 🔗 跳到「终点」', mark: '重点' },
         { id: 'g2b', topic: '终点：和「起点」互相链接（双向）' },
-        { id: 'g2c', topic: '搜索任意关键词后，可在右键 / 搜索里引用别的 Neuron 文件' },
+        { id: 'g2c', topic: '搜索任意关键词后，可在右键 / 搜索里引用别的 Weave 文件' },
       ] },
       { id: 'g3', topic: '3️⃣ 书签（主窗口底部）', expanded: true, children: [
         { id: 'g3a', topic: '⭐ 书签示例：缩放 / 平移后，点底部书签「书签示例」会跳回这里（保留缩放）' },
@@ -6627,7 +6627,7 @@ function windowKinds() {
   return [
     {
       id: 'ref', icon: '📚', label: '参考窗',
-      desc: '完整工作窗口：可搜索 / 编辑全部 Neuron，修改实时同步',
+      desc: '完整工作窗口：可搜索 / 编辑全部 Weave，修改实时同步',
       standalone: () => openRefWindow(null),
       dock: () => openDockPanel('ref'),
       dockTitle: '拼入主窗口作为「参考视图」面板',
@@ -7045,7 +7045,7 @@ function registerDockKinds() {
     create(panel, body) {
       const frame = document.createElement('iframe');
       frame.className = 'dock-frame';
-      frame.title = 'Neuron 星空图谱';
+      frame.title = 'Weave 星空图谱';
       frame.src = graphPanelUrl(panel);
       body.appendChild(frame);
       panel.frame = frame;
@@ -7089,7 +7089,7 @@ function registerDockKinds() {
     create(panel, body) {
       const frame = document.createElement('iframe');
       frame.className = 'dock-frame';
-      frame.title = 'Neuron 参考视图';
+      frame.title = 'Weave 参考视图';
       frame.src = refPanelUrl(panel);
       body.appendChild(frame);
       return {
@@ -7114,7 +7114,7 @@ function registerDockKinds() {
     create(panel, body) {
       const frame = document.createElement('iframe');
       frame.className = 'dock-frame';
-      frame.title = 'Neuron 新手指引';
+      frame.title = 'Weave 新手指引';
       frame.src = '/static/guide.html?embed=1';
       body.appendChild(frame);
       return { destroy() { frame.remove(); } };
@@ -7127,7 +7127,7 @@ function registerDockKinds() {
     create(panel, body) {
       const frame = document.createElement('iframe');
       frame.className = 'dock-frame';
-      frame.title = 'Neuron 使用说明';
+      frame.title = 'Weave 使用说明';
       frame.src = '/help?embed=1';
       body.appendChild(frame);
       return { destroy() { frame.remove(); } };
@@ -7213,8 +7213,8 @@ const LAYOUT_TEMPLATES = [
   {
     id: 'ref-right',
     label: '◫ 左知识图谱 · 右参考视图',
-    hint: '知识图谱 58% | 参考视图 42%（右侧可搜索全部 Neuron、可编辑，实时同步）',
-    toast: '已切换为：左知识图谱 · 右参考视图（右侧可搜索全部 Neuron，编辑实时同步）',
+    hint: '知识图谱 58% | 参考视图 42%（右侧可搜索全部 Weave、可编辑，实时同步）',
+    toast: '已切换为：左知识图谱 · 右参考视图（右侧可搜索全部 Weave，编辑实时同步）',
     build: () => ({
       layout: layoutSplitNode('tpl-root', 'row', [tplMap(), tplGroup('ref')], [0.58, 0.42]),
       panels: [layoutPanelDef('ref')],
@@ -7233,7 +7233,7 @@ const LAYOUT_TEMPLATES = [
   {
     id: 'doc-ref',
     label: '◨ 左知识图谱 · 右上资料窗口 · 右下参考视图',
-    hint: '知识图谱在左铺满；右上资料窗口；右下参考视图（可搜索 / 编辑其它 Neuron，实时同步）',
+    hint: '知识图谱在左铺满；右上资料窗口；右下参考视图（可搜索 / 编辑其它 Weave，实时同步）',
     star: true,
     build: () => ({
       layout: layoutSplitNode('tpl-root', 'row', [tplMap(), tplRightColumn('ref')], [0.58, 0.42]),
@@ -7545,7 +7545,7 @@ async function jumpToBookmark(bm) {
 
 function addBookmarkAtCurrentView(name) {
   if (!BOOKMARKS_ENABLED) { toast('书签是主窗口专属功能：请在主窗口使用书签'); return null; }
-  if (!state.currentMapId) { toast('先打开一份 Neuron 再加书签'); return null; }
+  if (!state.currentMapId) { toast('先打开一份 Weave 再加书签'); return null; }
   const nodeId = state.selectedNodeId;
   if (!nodeId || !findNodeElement(nodeId)) { toast('先点选一个节点，再加书签（会记住节点和当前缩放位置）'); return null; }
   const node = findNodeElement(nodeId)?.nodeObj;
@@ -8942,7 +8942,7 @@ function bindEvents() {
     }
     if ((e.ctrlKey || e.metaKey) && !e.altKey && e.key.toLowerCase() === 'o') {
       e.preventDefault();
-      openNeuronFile();
+      openWeaveFile();
       return;
     }
     if ((e.ctrlKey || e.metaKey) && !e.altKey && e.key.toLowerCase() === 's') {
@@ -8998,7 +8998,7 @@ function getMapTransformEl() {
   return els.map.querySelector('.map-canvas') || mind?.map || null;
 }
 
-// 另一个窗口保存了当前打开的 Neuron：重新读取唯一数据源，保留本窗口的缩放 / 位置 / 选中
+// 另一个窗口保存了当前打开的 Weave：重新读取唯一数据源，保留本窗口的缩放 / 位置 / 选中
 async function reloadCurrentMapFromServer(mapId, { preserveView = true, reason = '' } = {}) {
   const rec = await api(`/api/maps/${mapId}`);
   if (state.currentMapId !== mapId) return;
@@ -9046,7 +9046,7 @@ async function reloadCurrentMapFromServer(mapId, { preserveView = true, reason =
   } finally {
     state.silent = false;
   }
-  if (reason === 'external') toast('另一个窗口修改了这份 Neuron，已同步', 2000);
+  if (reason === 'external') toast('另一个窗口修改了这份 Weave，已同步', 2000);
 }
 
 let externalApplying = false;
@@ -9098,13 +9098,13 @@ async function handleRemoteMapDeleted(id) {
   state.history = [];
   state.histIndex = -1;
   state.lastFocus = null;
-  els.mapTitle.textContent = '未打开 Neuron';
+  els.mapTitle.textContent = '未打开 Weave';
   els.emptyState.classList.remove('hidden');
   showInspectorEmpty();
   updateNavButtons();
   setSaveStatus('');
   if (state.maps.length) await openMap(state.maps[0].id, { pushHistory: true });
-  toast('这份 Neuron 已在另一个窗口被删除', 3000);
+  toast('这份 Weave 已在另一个窗口被删除', 3000);
 }
 
 function setupSync() {
@@ -9173,7 +9173,7 @@ async function boot() {
       els.emptyState.classList.remove('hidden');
       const titleEl = els.emptyState.querySelector('.empty-title');
       const subEl = els.emptyState.querySelector('.empty-sub');
-      if (titleEl) titleEl.textContent = '搜索全部 Neuron 资料';
+      if (titleEl) titleEl.textContent = '搜索全部 Weave 资料';
       if (subEl) subEl.textContent = '在搜索框输入关键词；这里和主窗口功能一致。按住 Shift 点击链接可再开一个新窗口';
       showInspectorEmpty();
       setTimeout(() => {

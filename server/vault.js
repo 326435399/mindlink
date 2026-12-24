@@ -18,7 +18,7 @@ export const HISTORY_RETENTION_DAYS = 15;
 const HISTORY_RETENTION_MS = HISTORY_RETENTION_DAYS * 24 * 60 * 60 * 1000;
 const HISTORY_MIN_INTERVAL_MS = 60 * 1000; // 同一张图最多每分钟留 1 个版本
 const HISTORY_GC_INTERVAL_MS = 24 * 60 * 60 * 1000; // 过期引用清理 / gc 最多每天做一次（启动后首次保存或查看列表时触发）
-const HISTORY_IDENTITY = 'Neuron <neuron@127.0.0.1>';
+const HISTORY_IDENTITY = 'Weave <neuron@127.0.0.1>';
 const HISTORY_GIT_TIMEOUT_MS = 15000;
 const HISTORY_GC_TIMEOUT_MS = 60000;
 const BACKUP_MANIFEST = 'mindlink-backup.json';
@@ -867,7 +867,7 @@ function importFileBase(filename) {
 }
 
 /**
- * 导入 .xmind 时决定每张画布在 Neuron 库里的名字：
+ * 导入 .xmind 时决定每张画布在 Weave 库里的名字：
  * - 有文件名：单画布直接用文件名；多画布用「文件名 - 画布名」，默认画布名（画布 1…）则用「文件名 2、文件名 3」
  * - 没有文件名：用有意义的画布名 → 根主题 → 回退原画布名
  */
@@ -2006,7 +2006,7 @@ export class Vault {
       data: structuredClone(rec.data),
       links: structuredClone(rec.links),
       resolvedLinks: this.resolveLinks(rec),
-      // 指向本图各节点的入链（含其它 Neuron 的单向引用与双向链接），供节点角标 / 右键菜单使用
+      // 指向本图各节点的入链（含其它 Weave 的单向引用与双向链接），供节点角标 / 右键菜单使用
       incomingLinks: this.incomingLinks(rec),
       bookmarks: structuredClone(this._ensureBookmarks(rec)),
     };
@@ -2273,8 +2273,8 @@ export class Vault {
     if (!src || !sNode || !dst || !dNode) return fail(400, '缺少源节点或目标节点');
     const from = this.maps.get(src);
     const to = this.maps.get(dst);
-    if (!from) return fail(404, '源 Neuron 不存在');
-    if (!to) return fail(404, '目标 Neuron 不存在');
+    if (!from) return fail(404, '源 Weave 不存在');
+    if (!to) return fail(404, '目标 Weave 不存在');
     if (!findNode(from.data?.nodeData, sNode)) return fail(404, '源节点不存在');
     if (!findNode(to.data?.nodeData, dNode)) return fail(404, '目标节点不存在');
     if (src === dst && sNode === dNode) return fail(400, '不能把节点链接到它自己');
@@ -2349,8 +2349,8 @@ export class Vault {
     if (!src || !sNode || !dst || !dNode) return fail(400, '缺少源节点或目标节点');
     const from = this.maps.get(src);
     const to = this.maps.get(dst);
-    if (!from) return fail(404, '源 Neuron 不存在');
-    if (!to) return fail(404, '目标 Neuron 不存在');
+    if (!from) return fail(404, '源 Weave 不存在');
+    if (!to) return fail(404, '目标 Weave 不存在');
     const fromNode = findNode(from.data?.nodeData, sNode);
     const toNode = findNode(to.data?.nodeData, dNode);
     if (!fromNode) return fail(404, '源节点不存在');
@@ -3227,7 +3227,7 @@ export class Vault {
     };
   }
 
-  /** 全库知识网络：所有 Neuron 的节点（按 `图ID:节点ID` 唯一键）+ 层级边 + 显式知识链接边 */
+  /** 全库知识网络：所有 Weave 的节点（按 `图ID:节点ID` 唯一键）+ 层级边 + 显式知识链接边 */
   // 单张知识图谱的局部星空图谱：只包含该文件，从根节点向下最多 depth 层（默认 6），避免大库整图把前端卡死
   _graphSingleMap(mapId, depth = 6) {
     const m = this.maps.get(String(mapId || ''));
@@ -3331,7 +3331,7 @@ export class Vault {
     };
   }
 
-  // 文件级“星图”：每个 Neuron 文件缩成一个节点，只显示不同文件之间的知识链接
+  // 文件级“星图”：每个 Weave 文件缩成一个节点，只显示不同文件之间的知识链接
   _graphMapStars() {
     const maps = [];
     const nodes = [];
@@ -3412,7 +3412,7 @@ export class Vault {
       edgeSeen.add(key);
       edges.push({ source, target, kind });
     };
-    // 稳定顺序（创建时间），前端按这个顺序给不同 Neuron 分配颜色
+    // 稳定顺序（创建时间），前端按这个顺序给不同 Weave 分配颜色
     const records = [...this.maps.values()]
       .sort((a, b) => String(a.createdAt || '').localeCompare(String(b.createdAt || '')) || String(a.id).localeCompare(String(b.id)));
     for (const m of records) {
@@ -4054,10 +4054,10 @@ export class Vault {
     try {
       zip = unzipSync(new Uint8Array(buffer));
     } catch {
-      throw new Error('不是有效的 Neuron 文件 / 备份包（无法解压）');
+      throw new Error('不是有效的 Weave 文件 / 备份包（无法解压）');
     }
     const rawManifest = zip[BACKUP_MANIFEST] || zip['manifest.json'];
-    if (!rawManifest) throw new Error('文件里找不到 ' + BACKUP_MANIFEST + '（请确认选的是 Neuron 导出的 .lcyx 单文件、旧版 .neuron 单文件或 .mlpack 备份）');
+    if (!rawManifest) throw new Error('文件里找不到 ' + BACKUP_MANIFEST + '（请确认选的是 Weave 导出的 .lcyx 单文件、旧版 .neuron 单文件或 .mlpack 备份）');
     let manifest;
     try {
       manifest = JSON.parse(strFromU8(rawManifest));

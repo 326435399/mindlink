@@ -3,7 +3,7 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <title>MindLink · Neuron 知识网络</title>
+  <title>Weave · 本地知识库</title>
   <link rel="stylesheet" href="/vendor/mind-elixir/MindElixir.css">
   <link rel="stylesheet" href="/static/style.css">
   <link rel="stylesheet" href="/static/dock.css">
@@ -11,19 +11,19 @@
 <body>
   <div id="app">
     <header id="topbar">
-      <div class="brand" id="brand" title="操作约定：单击 = 内置打开 / 跳转；Shift+单击 = 用系统默认程序 / 新窗口打开；右键 = 更多菜单；中键拖动 = 平移画布；F = 聚焦选中节点">MindLink</div>
+      <div class="brand" id="brand" title="操作约定：单击 = 内置打开 / 跳转；Shift+单击 = 用系统默认程序 / 新窗口打开；右键 = 更多菜单；中键拖动 = 平移画布；F = 聚焦选中节点">Weave</div>
       <div class="nav">
         <button id="btnBack" class="icon-btn" title="后退 / 撤销上一步跳转（Ctrl+Z）" disabled>←</button>
         <button id="btnForward" class="icon-btn" title="前进 / 重做跳转（Ctrl+Y）" disabled>→</button>
       </div>
       <div id="mapTitle" class="map-title">未打开知识图谱</div>
       <div class="search-wrap">
-        <input id="searchInput" type="search" placeholder="搜索 Neuron  Ctrl+K" title="支持语法：tag:标签（精确标签）· in:图名/文件夹（限定范围）· -词（排除）· &quot;短语&quot; · OR（任一组命中）" autocomplete="off">
+        <input id="searchInput" type="search" placeholder="搜索 Weave  Ctrl+K" title="支持语法：tag:标签（精确标签）· in:图名/文件夹（限定范围）· -词（排除）· &quot;短语&quot; · OR（任一组命中）" autocomplete="off">
         <div id="searchResults" class="search-results hidden"></div>
       </div>
       <div class="actions">
         <span id="saveStatus" class="save-status"></span>
-        <button id="btnSave" class="btn primary" title="立即保存当前 Neuron（Ctrl+S）；平时也会自动保存，这个按钮用于手动确认保存">保存</button>
+        <button id="btnSave" class="btn primary" title="立即保存当前 Weave（Ctrl+S）；平时也会自动保存，这个按钮用于手动确认保存">保存</button>
         <button id="btnFile" class="btn" title="文件：新建 / 打开 / 导入 XMind / 保存 / 另存为 .lcyx">文件 ▾</button>
         <button id="btnOpenWin" class="btn" title="窗口 / 视口：参考窗、星空图谱、资料窗口（单击在新窗口打开；Shift+单击或菜单里「⧉ 拼入」= 直接拼进主窗口作为停靠面板）；以后新增的窗口 / 视口也会出现在这个菜单里">窗口 ▾</button>
         <button id="btnHelpWin" class="btn" title="帮助：新手指引（所有功能 + 范例知识图谱）/ 使用说明（单击新窗口打开；Shift+单击或行内「⧉ 拼入」= 拼进主窗口作为面板）">帮助 ▾</button>
@@ -34,17 +34,17 @@
         <button id="btnRefDock" class="btn hidden" title="把这个独立参考窗作为面板拼进主窗口（像 Unity 一样停靠 / 分屏）">⧉ 拼入主窗</button>
       </div>
     </header>
-    <!-- 最左 / 最右边缘箭头：收起 / 展开 Neuron 库（左）与节点面板（右） -->
-    <button id="edgeSideToggle" class="edge-toggle edge-left" type="button" title="收起 Neuron 库（左栏）" aria-label="收起或展开 Neuron 库">‹</button>
+    <!-- 最左 / 最右边缘箭头：收起 / 展开 Weave 库（左）与节点面板（右） -->
+    <button id="edgeSideToggle" class="edge-toggle edge-left" type="button" title="收起 Weave 库（左栏）" aria-label="收起或展开 Weave 库">‹</button>
     <button id="edgeInspToggle" class="edge-toggle edge-right" type="button" title="收起节点面板（右栏）" aria-label="收起或展开节点面板">›</button>
 
     <div id="body">
       <aside id="sidebar">
         <div class="side-head">
-          <span>Neuron 库</span>
+          <span>Weave 库</span>
           <span class="side-head-tools">
             <button id="btnOrganize" class="icon-btn small" title="知识整理：标签聚合 / 孤立知识图谱 / 孤立节点">🏷</button>
-            <button id="btnNewFolder" class="icon-btn small" title="新建分类文件夹（整理 Neuron 库）">📁＋</button>
+            <button id="btnNewFolder" class="icon-btn small" title="新建分类文件夹（整理 Weave 库）">📁＋</button>
             <button id="btnRefresh" class="icon-btn small" title="刷新列表">⟳</button>
           </span>
         </div>
@@ -53,12 +53,12 @@
         </div>
         <div id="libCrumb" class="lib-crumb" aria-label="当前文件夹路径"></div>
         <div id="mapList" class="map-list"></div>
-        <div id="vaultFoot" class="vault-foot" title="每个 Neuron 都是这个文件夹里的一个单独文件（.mind.json）；图片 / 视频 / 文档在旁边的 assets 子文件夹">
+        <div id="vaultFoot" class="vault-foot" title="每个 Weave 都是这个文件夹里的一个单独文件（.mind.json）；图片 / 视频 / 文档在旁边的 assets 子文件夹">
           <span class="vf-label">库文件夹</span>
           <span id="vaultPath" class="vf-path">读取中…</span>
           <button id="btnOpenVault" class="icon-btn small" type="button" title="在文件管理器中打开库文件夹">📂</button>
         </div>
-        <div id="sidebarResizer" class="sidebar-resizer" title="拖动调整 Neuron 库宽度（160–460px），双击恢复默认"></div>
+        <div id="sidebarResizer" class="sidebar-resizer" title="拖动调整 Weave 库宽度（160–460px），双击恢复默认"></div>
       </aside>
 
       <div id="dockRoot" class="dock-root">
@@ -74,8 +74,8 @@
               <div id="map"></div>
               <div id="editBadge" class="edit-badge hidden">✏️ 编辑模式 · 拖右下角手柄调整图片 / 视频大小 · 右键可退出 / Esc</div>
               <div id="emptyState" class="empty-state">
-                <div class="empty-title">还没有打开 Neuron</div>
-                <div class="empty-sub">左侧选一份 Neuron，或点右上角「新建 / 导入 XMind」</div>
+                <div class="empty-title">还没有打开 Weave</div>
+                <div class="empty-sub">左侧选一份 Weave，或点右上角「新建 / 导入 XMind」</div>
               </div>
             </main>
           </div>
@@ -129,14 +129,14 @@
               <div class="field">
                 <div class="label" data-tip="从这个节点跳转到的其他节点或网页（出链）；双向链接会同时写进对方的出链。单击在当前窗口跳转，Shift+单击在新窗口打开。">跳转链接（出链）</div>
                 <div id="outLinks" class="link-list"></div>
-                <button id="btnAddLink" class="btn small" data-tip="搜索并选择全库任意节点建立跳转链接（双向），或引用整张 Neuron 文件">＋ 添加跳转链接 / 引用整张 Neuron</button>
+                <button id="btnAddLink" class="btn small" data-tip="搜索并选择全库任意节点建立跳转链接（双向），或引用整张 Weave 文件">＋ 添加跳转链接 / 引用整张 Weave</button>
               </div>
               <div class="field">
                 <div class="label" data-tip="单向引用本节点的节点：它指向这里，但本节点还没有指回去。双向链接同时显示在上方「出链」里。">反向链接</div>
                 <div id="backLinks" class="link-list"></div>
               </div>
               <div class="field">
-                <div class="label" data-tip="在全部 Neuron 的标题 / 备注 / 别名中提到当前节点标题或别名、但双方还没有链接的节点（至少 2 个字才参与匹配）。单击跳转；点 🔗 一键建立双向链接。">未链接提及</div>
+                <div class="label" data-tip="在全部 Weave 的标题 / 备注 / 别名中提到当前节点标题或别名、但双方还没有链接的节点（至少 2 个字才参与匹配）。单击跳转；点 🔗 一键建立双向链接。">未链接提及</div>
                 <div id="unlinkedMentions" class="link-list"></div>
               </div>
             </div>
@@ -220,7 +220,7 @@
     <div id="mapItemMenu" class="img-menu hidden" role="menu">
       <button id="miOpen" class="im-item" type="button">📂 打开这张知识图谱</button>
       <button id="miExportOffline" class="im-item" type="button">📦 导出离线知识点（HTML）…</button>
-      <div class="im-tip">把整张知识图谱导出成一个自包含 HTML 文件：发到手机用浏览器即可离线查看（备注 / 图片 / 文档 / 小视频内嵌，不依赖 Neuron）</div>
+      <div class="im-tip">把整张知识图谱导出成一个自包含 HTML 文件：发到手机用浏览器即可离线查看（备注 / 图片 / 文档 / 小视频内嵌，不依赖 Weave）</div>
     </div>
 
     <!-- 外部视频链接 -->

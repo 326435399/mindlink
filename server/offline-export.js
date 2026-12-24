@@ -1,5 +1,5 @@
 // 离线知识点导出：把任意节点子树 / 整张知识图谱打包成一个自包含 HTML（单文件）
-// · 手机 / 电脑直接用浏览器打开即可离线查看（不依赖 Neuron、不联网、无外部 CSS/JS）
+// · 手机 / 电脑直接用浏览器打开即可离线查看（不依赖 Weave、不联网、无外部 CSS/JS）
 // · 内嵌：富文本、备注、标记、标签、图片（base64）、Markdown / TXT / Word 文档正文、小视频（base64）、PDF（base64 下载）
 // · 链接：本包内节点互跳（#锚点）、外部网页链接；跨文件 / 子树外节点显示为不可点引用
 // · 防爆内存：单个较大附件超过预算时跳过并明确提示，不阻断整份导出
@@ -370,7 +370,7 @@ export async function buildOfflineHtml(vault, { mapId, nodeId = null, now = new 
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
-<meta name="generator" content="Neuron Offline Export">
+<meta name="generator" content="Weave Offline Export">
 <meta name="color-scheme" content="light">
 <title>${escTitle} · 离线知识点</title>
 <style>
@@ -450,7 +450,7 @@ body{margin:0;background:var(--bg);color:var(--ink);font-family:"PingFang SC","M
 <body>
 <header class="top">
   <div class="top-inner">
-    <div class="kicker">NEURON · 离线知识点</div>
+    <div class="kicker">WEAVE · 离线知识点</div>
     <h1>${escTitle}</h1>
     <div class="meta">${scopeText} · 来自《${escMapTitle}》 · ${total} 个节点 · 导出于 ${escapeHtml(stamp)}</div>
     <div class="search-row"><input id="q" type="search" placeholder="搜索这份离线知识点…" autocomplete="off"><button id="qClear" type="button">清空</button></div>
@@ -460,7 +460,7 @@ body{margin:0;background:var(--bg);color:var(--ink);font-family:"PingFang SC","M
 <main class="wrap" id="doc">
 ${rootHtml}
 </main>
-<footer class="footer">由 Neuron 导出 · 单文件自包含 HTML，可直接发到手机用浏览器离线打开（图片 / 文档 / 视频已尽量内嵌，外部链接需联网）。</footer>
+<footer class="footer">由 Weave 导出 · 单文件自包含 HTML，可直接发到手机用浏览器离线打开（图片 / 文档 / 视频已尽量内嵌，外部链接需联网）。</footer>
 <button class="to-top" id="toTop" type="button" aria-label="回到顶部">↑</button>
 <div id="imgViewer" role="dialog" aria-label="放大预览"><img alt=""></div>
 <script>

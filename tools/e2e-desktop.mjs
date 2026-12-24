@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-// Windows 桌面版（Electron）冒烟验收：用临时库启动解包版 Neuron.exe，验证预加载接口、
+// Windows 桌面版（Electron）冒烟验收：用临时库启动解包版 Weave.exe，验证预加载接口、
 // 新建（无 window.prompt）、真实图片/视频编辑模式、XMind 带图粘贴。
 import { spawn, spawnSync } from 'node:child_process';
 import fs from 'node:fs';
@@ -9,7 +9,7 @@ import v8 from 'node:v8';
 import puppeteer from 'puppeteer-core';
 
 const ROOT = process.cwd();
-const EXE = path.join(ROOT, 'dist', 'win-unpacked', 'Neuron.exe');
+const EXE = path.join(ROOT, 'dist', 'win-unpacked', 'Weave.exe');
 const PORT = 5251;
 const DBG = 9231;
 const BASE = `http://127.0.0.1:${PORT}`;
@@ -40,7 +40,7 @@ fs.writeFileSync(path.join(profileDir, 'IndexedDB', 'file__0.indexeddb.blob', '1
 const env = { ...process.env, MINDLINK_VAULT: vaultDir, MINDLINK_PORT: String(PORT), MINDLINK_XMIND_PROFILE: profileDir };
 delete env.ELECTRON_RUN_AS_NODE;
 delete env.NODE_OPTIONS; // 打包应用不支持 NODE_OPTIONS（宿主注入的 require shim 会刷错误日志）
-// 独立 userData 目录：避免与用户正在运行的 Neuron 抢单实例锁
+// 独立 userData 目录：避免与用户正在运行的 Weave 抢单实例锁
 const udata = path.join(tmp, 'electron-userdata');
 const app = spawn(EXE, [`--remote-debugging-port=${DBG}`, `--user-data-dir=${udata}`], { cwd: ROOT, env, stdio: ['ignore', 'pipe', 'pipe'] });
 let stderr = '';
@@ -198,7 +198,7 @@ try {
       const btn = document.getElementById('btnHelpWin')?.textContent?.trim() || '';
       return {
         btn,
-        helpOk: /Neuron 使用说明/.test(help) && /双链图谱/.test(help) && /Windows 桌面版/.test(help) && !/网页版/.test(help) && help.length > 5000,
+        helpOk: /Weave 使用说明/.test(help) && /双链图谱/.test(help) && /Windows 桌面版/.test(help) && !/网页版/.test(help) && help.length > 5000,
         helpLen: help.length,
         guideOk: /id="btnOpenDemo"/.test(guide) && /新手指引 · 范例/.test(guide) && /打开范例知识图谱/.test(guide),
         guideLen: guide.length,

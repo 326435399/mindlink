@@ -1,4 +1,4 @@
-// Neuron 星空图谱 · 星系视图：逐级钻取（全部星系 → 领域星系 → 文件夹星系 → 文件星系 → 文件双链图谱）
+// Weave 星空图谱 · 星系视图：逐级钻取（全部星系 → 领域星系 → 文件夹星系 → 文件星系 → 文件双链图谱）
 // - 知识图谱（主视图）侧重整理（父子层级）；星空图谱侧重关联：只画跳转双链（显式节点链接 + 行内 mindlink://），父子关系不是链接、不进入星空图谱
 // - 每一层只画当前星系及它的下一层，点天体 / 顶部层级路径前进（更小星系）或后退（更大星系），转场方向不同
 // - 文件内部（scope=outline）= 双链图谱：参与双链的本文件节点 + 被链接到的其他文件节点，按所属分支 / 外部文件分簇，只画双链边
@@ -1395,7 +1395,7 @@ function buildView() {
       addNode({
         id: 'ln:' + ln.key, kind: 'lnode',
         lkey: ln.key, nodeId: ln.nodeId, mapId: ln.mapId, mapTitle: ln.mapTitle || '',
-        external: ext, topic: ln.topic || '（空主题）', mark: ln.mark || '',
+        external: ext, topic: ln.topic || '（空主题）', mark: ln.mark || '', terminal: Boolean(ln.terminal),
         section: ln.section || '', path: ln.path || '',
         out: ln.out || 0, in: ln.in || 0, degree: deg,
         color: ext ? linkExternalColor(ln.mapId) : linkSectionColor(ln.section),
@@ -2338,7 +2338,7 @@ function draw(now = performance.now()) {
   const manyMaps = mapStars > 24; // 几十个文件恒星时不逐个铺标签：放大 / 悬停 / 选中才显示文件名
   const multiGroup = nodes.filter((n) => n.kind === 'group').length > 14;
   const lnodeCount = nodes.filter((n) => n.kind === 'lnode').length;
-  const manyNeurons = lnodeCount > 80; // 双链图节点较多时先隐藏标签，放大 / 悬停 / 选中 / 搜索命中再显示
+  const manyWeaves = lnodeCount > 80; // 双链图节点较多时先隐藏标签，放大 / 悬停 / 选中 / 搜索命中再显示
 
   order.forEach((n, idx) => {
     if (focusSet && !focusSet.has(n.id)) return;
@@ -2444,7 +2444,7 @@ function draw(now = performance.now()) {
       const sub = n.isCore ? `${n.fileCount} 个文件 · 当前文件夹` : (multiGroup ? `${n.fileCount} 个文件` : `${n.fileCount} 个文件 · 点击进入`);
       drawHaloText(ctx, sub, p.x, ly + size + 3, { size: clamp(9.8 * Math.sqrt(k), 8.2, 10.5), color: '#5f7568' });
     } else if (n.kind === 'lnode') {
-      const showLabel = !manyNeurons || isSel || isHover || n.degree >= 3 || k >= 1.05 || Boolean(matches && matches.has(n.id));
+      const showLabel = !manyWeaves || isSel || isHover || n.degree >= 3 || k >= 1.05 || Boolean(matches && matches.has(n.id));
       if (showLabel) {
         const size = clamp((n.external ? 10.4 : 11.2) * Math.sqrt(k), 8.2, 12.4);
         const color = isSel ? '#1f6a45' : (n.external ? '#54707a' : (n.mark ? '#a55f10' : '#26382d'));
@@ -3302,6 +3302,12 @@ function renderPlaceholder() {
       make('div', 'gd-rel-empty', `共 ${fmt(c.neurons || 0)} 个神经元 · 还没有建立任何「跳转双链」`),
       '这个文件还没有节点链接、行内 mindlink:// 链接，也没有其他文件链接到它。去主视图给节点加上链接后，这里就会出现双链关系图。'
     ));
+    if (c.marked) {
+      const markNote = c.terminalNodes
+        ? `有 ${c.terminalNodes} 个 🏷 标记节点作为最终节点显示（默认不展开子树，防止星图过大）`
+        : `${c.marked} 个 🏷 标记节点已被展开（可取消顶栏「展开标记节点」恢复折叠）`;
+      els.detail.appendChild(withTip(make('div', 'gd-rel-empty', markNote), '打了 🏷 标记的节点在星空图谱里作为最终节点：默认不展开它的子树、也不沿它继续向外展开双链；可在星空图谱顶栏勾选「展开标记节点」临时展开。'));
+    }
     return;
   }
   const allLinks = data.links || [];
@@ -3869,6 +3875,7 @@ function renderStats() {
     const c = data.counts || {};
     if (!c.links) {
       text = `《${data.map.title}》· 双链图谱 · 共 ${fmt(c.neurons || 0)} 个神经元 · 还没有任何跳转双链（不显示知识图谱父子层级）`;
+      if (c.marked) text += data.expandMarks ? ` · ${c.marked} 个 🏷 标记（已展开标记节点）` : ` · ${c.terminalNodes ?? c.marked} 个 🏷 最终节点（标记默认不展开子节点）`;
     } else {
       text = `《${data.map.title}》· 双链图谱 · ${c.linkedNodes} 个节点（本文件 ${c.localNodes} · 外部 ${c.externalNodes}）· ${c.links} 条双链（跨文件 ${c.crossLinks} · 文件内 ${c.internalLinks}）`;
       if (c.bidirectionalLinks) text += ` · ${c.bidirectionalLinks} 条双向`;
@@ -4520,7 +4527,7 @@ async function loadGraph({ preserve = false, notify = false, silent = false, ani
       else toast(`已刷新：${data.maps.length} 个文件 · ${data.domains.length} 个领域`);
     }
   } catch (err) {
-    if (!silent) toast('读取 Neuron 网络失败：' + (err.message || err));
+    if (!silent) toast('读取 Weave 网络失败：' + (err.message || err));
   }
 }
 

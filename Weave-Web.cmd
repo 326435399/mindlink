@@ -3,7 +3,7 @@ chcp 65001 >nul
 cd /d "%~dp0"
 where node >nul 2>nul
 if errorlevel 1 (
-  echo [Neuron] Node.js not found. Please install Node.js 22+ first.
+  echo [Weave] Node.js not found. Please install Node.js 22+ first.
   pause
   exit /b 1
 )

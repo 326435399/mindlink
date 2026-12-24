@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-// 一键启动浏览器版 Neuron：若本机服务已在运行，直接打开浏览器；否则启动内置本地服务，就绪后打开默认浏览器。
+// 一键启动浏览器版 Weave：若本机服务已在运行，直接打开浏览器；否则启动内置本地服务，就绪后打开默认浏览器。
 // 环境变量：PORT（默认 5178）、MINDLINK_VAULT（数据目录，默认项目下 vault）、NEURON_NO_BROWSER=1（不弹浏览器，供验证/无桌面环境）。
 import { spawn } from 'node:child_process';
 import path from 'node:path';
@@ -9,7 +9,7 @@ const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const PORT = Number(process.env.PORT || 5178);
 const URL = `http://127.0.0.1:${PORT}/`;
 
-async function isNeuronUp() {
+async function isWeaveUp() {
   try {
     const res = await fetch(`http://127.0.0.1:${PORT}/api/health`, { signal: AbortSignal.timeout(1200) });
     if (!res.ok) return false;
@@ -42,8 +42,8 @@ function openBrowser(url) {
 const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 
 async function main() {
-  if (await isNeuronUp()) {
-    console.log(`Neuron 已在运行：${URL}`);
+  if (await isWeaveUp()) {
+    console.log(`Weave 已在运行：${URL}`);
     openBrowser(URL);
     return;
   }
@@ -56,7 +56,7 @@ async function main() {
   child.on('error', (err) => {
     exited = true;
     process.exitCode = 1;
-    console.error(`启动 Neuron 服务失败：${err.message}`);
+    console.error(`启动 Weave 服务失败：${err.message}`);
   });
   child.on('exit', (code) => {
     exited = true;
@@ -66,7 +66,7 @@ async function main() {
   const deadline = Date.now() + 20000;
   while (!exited && Date.now() < deadline) {
     await sleep(150);
-    if (await isNeuronUp()) {
+    if (await isWeaveUp()) {
       openBrowser(URL);
       return;
     }

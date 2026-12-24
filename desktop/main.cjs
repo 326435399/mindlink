@@ -1,10 +1,10 @@
-// Neuron 桌面版主进程：启动内置本地服务（仅监听 127.0.0.1）并打开应用窗口
+// Weave 桌面版主进程：启动内置本地服务（仅监听 127.0.0.1）并打开应用窗口
 const { app, BrowserWindow, dialog, ipcMain, Menu, shell } = require('electron');
 const fs = require('node:fs');
 const path = require('node:path');
 const { pathToFileURL } = require('node:url');
 
-app.setName('Neuron');
+app.setName('Weave');
 const APP_ROOT = path.resolve(__dirname, '..');
 const ICON_PATH = path.join(APP_ROOT, 'build', 'icon.ico');
 
@@ -21,6 +21,17 @@ function readConfig() {
     const cfg = JSON.parse(raw);
     return cfg && typeof cfg === 'object' ? cfg : {};
   } catch {
+    // 更名 Weave 前的旧版 Neuron 桌面配置：首次启动时沿用原来的数据文件夹设置
+    try {
+      const legacyFile = path.join(app.getPath('appData'), 'Neuron', 'config.json');
+      if (fs.existsSync(legacyFile)) {
+        const legacy = JSON.parse(fs.readFileSync(legacyFile, 'utf8'));
+        if (legacy && typeof legacy === 'object') {
+          writeConfig(legacy);
+          return legacy;
+        }
+      }
+    } catch { /* ignore */ }
     return {};
   }
 }
@@ -31,7 +42,7 @@ function writeConfig(cfg) {
   } catch { /* ignore */ }
 }
 function defaultVaultDir() {
-  return path.join(app.getPath('documents'), 'Neuron', 'vault');
+  return path.join(app.getPath('documents'), 'Weave', 'vault');
 }
 function portableVaultDir() {
   return path.join(path.dirname(app.getPath('exe')), 'vault');
@@ -54,9 +65,9 @@ async function resolveVaultDir() {
   fs.mkdirSync(def, { recursive: true });
   const res = await dialog.showMessageBox({
     type: 'question',
-    title: '欢迎使用 Neuron',
-    message: '选择 Neuron 数据文件夹',
-    detail: `Neuron 的知识图谱、附件都保存在一个数据文件夹（vault）里。\n\n• 默认新建：${def}\n• 如果你已有 Neuron 的 vault 数据文件夹，可以直接选择它继续使用。\n\n之后也可以在菜单「文件 → 切换数据文件夹…」里修改。`,
+    title: '欢迎使用 Weave',
+    message: '选择 Weave 数据文件夹',
+    detail: `Weave 的知识图谱、附件都保存在一个数据文件夹（vault）里。\n\n• 默认新建：${def}\n• 如果你已有 Weave 的 vault 数据文件夹，可以直接选择它继续使用。\n\n之后也可以在菜单「文件 → 切换数据文件夹…」里修改。`,
     buttons: ['使用默认新库', '选择已有数据文件夹…', '退出'],
     defaultId: 1,
     cancelId: 2,
@@ -66,7 +77,7 @@ async function resolveVaultDir() {
   let chosen = def;
   if (res.response === 1) {
     const picked = await dialog.showOpenDialog({
-      title: '选择 Neuron 数据文件夹（vault）',
+      title: '选择 Weave 数据文件夹（vault）',
       defaultPath: path.dirname(def),
       properties: ['openDirectory', 'createDirectory'],
       buttonLabel: '使用这个文件夹',
@@ -107,7 +118,7 @@ function createMainWindow() {
     height: 920,
     minWidth: 1024,
     minHeight: 640,
-    title: 'Neuron',
+    title: 'Weave',
     backgroundColor: '#f7f8fb',
     show: false,
     autoHideMenuBar: true,
@@ -153,7 +164,7 @@ async function switchVaultFolder() {
   if (switchingVault) return;
   const cur = vaultDir;
   const picked = await dialog.showOpenDialog({
-    title: '切换 Neuron 数据文件夹（vault）',
+    title: '切换 Weave 数据文件夹（vault）',
     defaultPath: cur ? path.dirname(cur) : app.getPath('documents'),
     properties: ['openDirectory', 'createDirectory'],
     buttonLabel: '使用这个文件夹并重启',
@@ -166,9 +177,9 @@ async function switchVaultFolder() {
   switchingVault = true;
   await dialog.showMessageBox({
     type: 'info',
-    title: 'Neuron',
+    title: 'Weave',
     message: '数据文件夹已切换',
-    detail: `新数据文件夹：\n${next}\n\nNeuron 将重新启动以加载新的数据。`,
+    detail: `新数据文件夹：\n${next}\n\nWeave 将重新启动以加载新的数据。`,
     buttons: ['确定'],
     noLink: true,
   });
@@ -184,7 +195,7 @@ function buildMenu() {
         { label: '打开数据文件夹', click: () => { if (vaultDir) shell.openPath(vaultDir); } },
         { label: '切换数据文件夹…', click: () => switchVaultFolder() },
         { type: 'separator' },
-        { label: '退出 Neuron', role: 'quit' },
+        { label: '退出 Weave', role: 'quit' },
       ],
     },
     {
@@ -235,12 +246,12 @@ function buildMenu() {
         },
         { type: 'separator' },
         {
-          label: '关于 Neuron',
+          label: '关于 Weave',
           click: () => {
             dialog.showMessageBox(mainWindow, {
               type: 'info',
-              title: '关于 Neuron',
-              message: 'Neuron · 本地优先的知识库',
+              title: '关于 Weave',
+              message: 'Weave · 本地优先的知识库',
               detail: `版本 ${app.getVersion()}\n数据文件夹：${vaultDir}\n服务地址：http://127.0.0.1:${serverPort}（仅本机可访问）`,
               buttons: ['确定'],
               noLink: true,
@@ -271,9 +282,9 @@ if (!gotLock) {
     win.webContents.on('will-prevent-unload', (event) => {
       const choice = dialog.showMessageBoxSync(win, {
         type: 'warning',
-        title: 'Neuron',
+        title: 'Weave',
         message: '还有修改没有保存成功',
-        detail: '现在关闭窗口会丢失这些修改。可以点「继续编辑」保持窗口打开（Neuron 会在后台自动重试保存），或点「仍然关闭」放弃这些修改。',
+        detail: '现在关闭窗口会丢失这些修改。可以点「继续编辑」保持窗口打开（Weave 会在后台自动重试保存），或点「仍然关闭」放弃这些修改。',
         buttons: ['继续编辑', '仍然关闭'],
         defaultId: 0,
         cancelId: 0,
@@ -288,9 +299,9 @@ if (!gotLock) {
     const name = /\.lcyx$/i.test(safeName) ? safeName : safeName + '.lcyx';
     const lastDir = readConfig().lastSaveDir || app.getPath('documents');
     const res = await dialog.showSaveDialog(mainWindow, {
-      title: '另存为 Neuron 单文件',
+      title: '另存为 Weave 单文件',
       defaultPath: path.join(lastDir, name),
-      filters: [{ name: 'Neuron 单文件 (*.lcyx)', extensions: ['lcyx'] }],
+      filters: [{ name: 'Weave 单文件 (*.lcyx)', extensions: ['lcyx'] }],
       properties: ['createDirectory', 'showOverwriteConfirmation'],
     });
     if (res.canceled || !res.filePath) return null;
@@ -320,11 +331,11 @@ if (!gotLock) {
   ipcMain.handle('neuron:pick-open-path', async () => {
     const lastDir = readConfig().lastOpenDir || app.getPath('documents');
     const res = await dialog.showOpenDialog(mainWindow, {
-      title: '打开 Neuron 文件',
+      title: '打开 Weave 文件',
       defaultPath: lastDir,
       filters: [
-        { name: 'Neuron 单文件 (*.lcyx;*.neuron)', extensions: ['lcyx', 'neuron'] },
-        { name: 'Neuron 备份包 (*.mlpack)', extensions: ['mlpack'] },
+        { name: 'Weave 单文件 (*.lcyx;*.neuron)', extensions: ['lcyx', 'neuron'] },
+        { name: 'Weave 备份包 (*.mlpack)', extensions: ['mlpack'] },
       ],
       properties: ['openFile'],
     });
@@ -347,7 +358,7 @@ if (!gotLock) {
       buildMenu();
       createMainWindow();
     } catch (err) {
-      dialog.showErrorBox('Neuron 启动失败', String(err?.stack || err));
+      dialog.showErrorBox('Weave 启动失败', String(err?.stack || err));
       app.quit();
     }
     app.on('activate', () => {
