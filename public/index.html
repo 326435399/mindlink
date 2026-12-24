@@ -95,7 +95,7 @@
                 <input id="nodeTagInput" class="label-input" type="text" placeholder="添加标签…" autocomplete="off" spellcheck="false">
               </div>
               <div class="field">
-                <div class="label" data-tip="别名是节点的其他叫法（可多个）：用于全局搜索，也参与「未链接提及」匹配。输入后回车添加，可用逗号一次加多个。">别名</div>
+                <div class="label" data-tip="别名是节点的其他叫法（可多个）：用于全局搜索与提及匹配。输入后回车添加，可用逗号一次加多个。">别名</div>
                 <div id="nodeAliases" class="label-chips"></div>
                 <input id="nodeAliasInput" class="label-input" type="text" placeholder="添加别名…" autocomplete="off" spellcheck="false">
               </div>
@@ -123,7 +123,7 @@
                 <input id="subtitleFileInput" type="file" accept=".srt,.vtt,text/vtt,application/x-subrip" hidden>
               </div>
               <div class="field">
-                <div class="label" data-tip="备注显示在节点下方，也会进入全局搜索、未链接提及匹配，并会导出到离线知识点 / Markdown。">备注</div>
+                <div class="label" data-tip="备注显示在节点下方，也会进入全局搜索，并会导出到离线知识点 / Markdown。">备注</div>
                 <textarea id="nodeNote" rows="4" placeholder="写点补充说明…"></textarea>
               </div>
               <div class="field">
@@ -134,10 +134,6 @@
               <div class="field">
                 <div class="label" data-tip="单向引用本节点的节点：它指向这里，但本节点还没有指回去。双向链接同时显示在上方「出链」里。">反向链接</div>
                 <div id="backLinks" class="link-list"></div>
-              </div>
-              <div class="field">
-                <div class="label" data-tip="在全部 Weave 的标题 / 备注 / 别名中提到当前节点标题或别名、但双方还没有链接的节点（至少 2 个字才参与匹配）。单击跳转；点 🔗 一键建立双向链接。">未链接提及</div>
-                <div id="unlinkedMentions" class="link-list"></div>
               </div>
             </div>
           </aside>

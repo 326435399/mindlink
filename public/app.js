@@ -111,7 +111,6 @@ const els = {
   outLinks: $('outLinks'),
   btnAddLink: $('btnAddLink'),
   backLinks: $('backLinks'),
-  unlinkedMentions: $('unlinkedMentions'),
   linkPicker: $('linkPicker'),
   btnClosePicker: $('btnClosePicker'),
   pickerInput: $('pickerInput'),
@@ -1887,8 +1886,6 @@ async function doSaveNow(mapId) {
       const ss = String(t.getSeconds()).padStart(2, '0');
       setSaveStatus(`已保存 ${hh}:${mm}:${ss}`);
       if (recovered) toast('已自动重新保存成功（之前保存失败的内容已落盘）', 2800);
-      // 保存落盘后刷新一次「未链接提及」：新建节点的提及要等节点写进文件后才能被搜到
-      if (state.selectedNodeId) setTimeout(() => { if (state.currentMapId === mapId) loadMentions(state.selectedNodeId); }, 0);
     }
     if (state.pendingExternalMapId === state.currentMapId) setTimeout(() => { applyPendingExternal(); }, 30);
     // 同时用 BroadcastChannel 通知同浏览器的其它窗口（与 SSE 互为兜底，响应更快）
@@ -1936,7 +1933,6 @@ function renderInspector() {
   renderMediaSection(node);
   renderOutLinks(nodeId);
   loadBacklinks(nodeId);
-  loadMentions(nodeId);
 }
 
 function renderImageSection(node) {
@@ -2465,9 +2461,10 @@ function renderDocPanel(panel, body) {
     const item = p.item || { kind: 'video', url: p.src || '', name: title };
     const mediaOwner = findMediaOwnerForItem(item); // 按 url + clip 区间匹配，避免多个片段子节点共用同一原视频时认错节点
     const vItem = mediaOwner?.item || item; // 拿到节点里保存的同一份附件对象（片段 / 字幕改动才能随文件保存）
+    const docClip = getVideoClip(vItem);
     const video = document.createElement('video');
     video.className = 'docp-video';
-    video.controls = true;
+    video.controls = !docClip; // 片段资料同样用只覆盖片段长度的自定义控制条
     video.autoplay = true;
     video.playsInline = true;
     video.src = vItem.url;
@@ -2499,8 +2496,9 @@ function renderDocPanel(panel, body) {
     fb.classList.add('hidden');
     wrap.appendChild(fb);
     video.addEventListener('error', () => { wrap.classList.add('video-failed'); fb.classList.remove('hidden'); });
+    if (docClip) buildClipControls({ video, item: vItem, host: wrap, bigPlay: true });
     root.appendChild(wrap);
-    root.appendChild(make('div', 'docp-hint', '可拖标题栏移动 / 拖边框缩放 / 拖到主窗口边缘分屏 · 右键：更多'));
+    root.appendChild(make('div', 'docp-hint', docClip ? '片段资料：进度条只覆盖片段时长 · 可拖标题栏移动 / 拖边框缩放 · 右键：更多' : '可拖标题栏移动 / 拖边框缩放 / 拖到主窗口边缘分屏 · 右键：更多'));
     // 视频下方：学习工具台（逐帧 / 设起终点 / 循环 / 跳转 / 截图）+ 片段标签 + 字幕状态
     const regionOwner = mediaOwner ? { node: mediaOwner.node, item: vItem, el: mediaOwner.el } : null;
     root.appendChild(buildVideoStudyPanel({ item: vItem, video, owner: regionOwner, allowAdd: true }));
@@ -3282,6 +3280,22 @@ function getVideoClip(item) {
   return normalizeVideoClip(item?.clip);
 }
 
+function eachClipDescendantCount(node, url) {
+  let n = 0;
+  eachClipDescendantMedia(node, url, () => { n++; });
+  return n;
+}
+
+/** 遍历某个节点下所有片段子节点（递归）里与 url 相同的视频附件：用于字幕继承 / 移除同步 */
+function eachClipDescendantMedia(node, url, fn) {
+  for (const c of Array.isArray(node?.children) ? node.children : []) {
+    for (const m of Array.isArray(c?.media) ? c.media : []) {
+      if (m && m.url === url && getVideoClip(m)) fn(m);
+    }
+    eachClipDescendantMedia(c, url, fn);
+  }
+}
+
 /** 视频的区域标签 / 字幕变化后：重绘画布上同视频的节点内区域条 + 通知资料窗口刷新 + 刷新右侧面板 */
 function refreshVideoStudyUi(url, nodeId = null) {
   if (url) {
@@ -3305,7 +3319,10 @@ function attachVideoSubtitleTrack(video, item) {
   track.srclang = 'zh';
   track.src = sub.url;
   track.default = true;
-  track.addEventListener('load', () => { try { track.track.mode = 'showing'; } catch { /* ignore */ } });
+  track.addEventListener('load', () => {
+    try { track.track.mode = 'showing'; } catch { /* ignore */ }
+    try { video.__clipSync?.(); } catch { /* ignore */ }
+  });
   video.appendChild(track);
 }
 
@@ -3365,6 +3382,165 @@ function attachVideoClipGuard(video, item) {
   return guard;
 }
 
+/** 把 <input type=range> 的滑块拖动夹在片段内：pointerdown 期间不让 timeupdate 把 value 抢回去 */
+function bindClipSeekDrag(seek, endDrag) {
+  seek.addEventListener('pointerdown', () => {
+    const up = () => { window.removeEventListener('pointerup', up); window.removeEventListener('pointercancel', up); endDrag(); };
+    window.addEventListener('pointerup', up);
+    window.addEventListener('pointercancel', up);
+  });
+}
+
+/**
+ * 片段子节点 / 片段资料的自定义播放器控制条：进度条与时间显示只覆盖片段本身（0 ~ end-start），
+ * 不再显示原视频总时长（如 15:57）和整条进度条。宿主元素会加 clip-mode 类。
+ */
+function buildClipControls({ video, item, host, bigPlay = true }) {
+  const clip = getVideoClip(item);
+  if (!clip || !host || !video) return null;
+  attachVideoClipGuard(video, item);
+  video.controls = false; // 原生控制条只能显示整段原视频，片段改用自定义控制条
+  host.classList.add('clip-mode');
+  const bounds = () => videoClipBounds(item.clip, video.duration || Infinity) || clip;
+
+  const bar = make('div', 'clip-ctl');
+  const playBtn = make('button', 'cc-btn cc-play', '▶');
+  playBtn.type = 'button';
+  playBtn.dataset.tip = '播放 / 暂停这一片段（也可以直接点画面）';
+  const timeEl = make('span', 'cc-time');
+  const curEl = make('span', 'cc-cur', '0:00');
+  const durEl = make('span', 'cc-dur', formatClipTime(clip.end - clip.start));
+  timeEl.append(curEl, make('span', 'cc-sep', ' / '), durEl);
+  const seek = document.createElement('input');
+  seek.type = 'range';
+  seek.className = 'cc-seek';
+  seek.min = '0';
+  seek.step = '0.01';
+  seek.value = '0';
+  seek.setAttribute('aria-label', '片段进度');
+  seek.dataset.tip = '片段进度条：范围只覆盖当前片段（0 ~ 片段时长），拖不出片段外';
+  const ccBtn = make('button', 'cc-btn cc-cc', 'CC');
+  ccBtn.type = 'button';
+  ccBtn.dataset.tip = '字幕开 / 关（片段视频沿用同一份字幕）';
+  const muteBtn = make('button', 'cc-btn cc-mute', '🔊');
+  muteBtn.type = 'button';
+  muteBtn.dataset.tip = '静音 / 取消静音';
+  const fsBtn = make('button', 'cc-btn cc-full', '⛶');
+  fsBtn.type = 'button';
+  fsBtn.dataset.tip = '全屏播放（片段控制条一起全屏）';
+  bar.append(playBtn, timeEl, seek, ccBtn, muteBtn, fsBtn);
+  host.appendChild(bar);
+
+  let big = null;
+  if (bigPlay) {
+    big = make('button', 'clip-bigplay', '▶');
+    big.type = 'button';
+    big.dataset.tip = '播放这一片段';
+    big.setAttribute('aria-label', '播放片段');
+    host.appendChild(big);
+  }
+
+  let dragging = false;
+  const sync = () => {
+    const b = bounds();
+    const dur = Math.max(0.01, b.end - b.start);
+    const rel = Math.min(Math.max(0, (Number(video.currentTime) || 0) - b.start), dur);
+    const paused = video.paused || video.ended;
+    playBtn.textContent = paused ? '▶' : '⏸';
+    playBtn.dataset.tip = paused ? '播放这一片段（也可以直接点画面）' : '暂停（也可以直接点画面）';
+    if (big) big.hidden = !paused;
+    host.classList.toggle('clip-playing', !paused);
+    curEl.textContent = formatClipTime(rel);
+    durEl.textContent = formatClipTime(dur);
+    if (!dragging) seek.value = String(rel);
+    seek.max = String(Math.round(dur * 100) / 100);
+    seek.style.setProperty('--p', (dur > 0 ? (rel / dur) * 100 : 0).toFixed(2) + '%');
+    muteBtn.textContent = video.muted || video.volume === 0 ? '🔇' : '🔊';
+    const hasSub = Boolean(item.subtitle?.url);
+    ccBtn.hidden = !hasSub;
+    const tr = hasSub ? video.querySelector('track[src]')?.track : null;
+    ccBtn.classList.toggle('on', Boolean(hasSub && (!tr || tr.mode === 'showing')));
+  };
+  const togglePlay = () => {
+    if (video.paused || video.ended) {
+      const b = bounds();
+      if (video.currentTime < b.start - 0.005 || video.currentTime >= b.end - 0.04) {
+        try { video.currentTime = b.start; } catch { /* ignore */ }
+      }
+      try {
+        const p = video.play();
+        if (p && typeof p.catch === 'function') p.catch(() => {});
+      } catch { /* ignore */ }
+    } else {
+      try { video.pause(); } catch { /* ignore */ }
+    }
+  };
+  playBtn.addEventListener('click', (e) => { e.preventDefault(); e.stopPropagation(); togglePlay(); });
+  big?.addEventListener('click', (e) => { e.preventDefault(); e.stopPropagation(); togglePlay(); });
+  // 直接点画面也能播放 / 暂停；Shift+单击仍交给宿主打开资料窗口
+  video.addEventListener('click', (e) => {
+    if (e.shiftKey) return;
+    e.preventDefault();
+    togglePlay();
+  });
+  seek.addEventListener('pointerdown', () => { dragging = true; });
+  bindClipSeekDrag(seek, () => {
+    if (!dragging) return;
+    dragging = false;
+    try { video.currentTime = bounds().start + (Number(seek.value) || 0); } catch { /* ignore */ }
+    sync();
+  });
+  seek.addEventListener('input', () => {
+    const b = bounds();
+    const dur = Math.max(0.01, b.end - b.start);
+    const rel = Math.min(Math.max(0, Number(seek.value) || 0), dur);
+    curEl.textContent = formatClipTime(rel);
+    seek.style.setProperty('--p', ((rel / dur) * 100).toFixed(2) + '%');
+    try { video.currentTime = b.start + rel; } catch { /* ignore */ }
+  });
+  seek.addEventListener('change', () => { dragging = false; sync(); });
+  ccBtn.addEventListener('click', (e) => {
+    e.preventDefault(); e.stopPropagation();
+    const tr = video.querySelector('track[src]')?.track;
+    if (!tr) return;
+    try { tr.mode = tr.mode === 'showing' ? 'hidden' : 'showing'; } catch { /* ignore */ }
+    sync();
+  });
+  muteBtn.addEventListener('click', (e) => {
+    e.preventDefault(); e.stopPropagation();
+    video.muted = !video.muted;
+    if (!video.muted && video.volume === 0) { try { video.volume = 1; } catch { /* ignore */ } }
+    sync();
+  });
+  fsBtn.addEventListener('click', (e) => {
+    e.preventDefault(); e.stopPropagation();
+    try {
+      if (document.fullscreenElement === host) document.exitFullscreen();
+      else if (host.requestFullscreen) host.requestFullscreen().catch(() => {});
+      else if (video.requestFullscreen) video.requestFullscreen().catch(() => {});
+    } catch { /* ignore */ }
+  });
+  for (const ev of ['loadedmetadata', 'loadeddata', 'durationchange', 'play', 'pause', 'ended', 'timeupdate', 'seeking', 'seeked', 'volumechange', 'emptied']) {
+    video.addEventListener(ev, sync);
+  }
+  const onFs = () => {
+    if (!host.isConnected) { document.removeEventListener('fullscreenchange', onFs); return; }
+    sync();
+  };
+  document.addEventListener('fullscreenchange', onFs);
+  let raf = 0;
+  const tick = () => {
+    if (!host.isConnected) { raf = 0; return; }
+    sync();
+    if (!video.paused && !video.ended) raf = requestAnimationFrame(tick);
+  };
+  video.addEventListener('play', () => { cancelAnimationFrame(raf); raf = requestAnimationFrame(tick); });
+  video.addEventListener('pause', () => { cancelAnimationFrame(raf); raf = 0; sync(); });
+  video.__clipSync = sync;
+  sync();
+  return bar;
+}
+
 function countClipChildren(el) {
   const node = el?.nodeObj;
   if (!node) return 0;
@@ -3388,6 +3564,9 @@ async function createSegmentChildNode({ owner, item, start, end, poster, index }
   const n = index || countClipChildren(parentEl) + 1;
   const mediaItem = { kind: 'video', url: item.url, name: item.name || '视频', clip: { start, end } };
   if (item.subtitle?.url) mediaItem.subtitle = { ...item.subtitle };
+  // 跟随父节点设置：父视频调整过的显示尺寸（宽 / 高）直接继承，片段子节点不用再拖一次
+  if (Number(item.width) > 0) mediaItem.width = Number(item.width);
+  if (Number(item.height) > 0) mediaItem.height = Number(item.height);
   if (poster) mediaItem.poster = poster;
   const child = {
     id: newClipNodeId(),
@@ -3421,6 +3600,8 @@ async function convertRegionsToChildNodes({ item, video, owner }) {
     if (!parentEl) continue;
     const mediaItem = { kind: 'video', url: item.url, name: item.name || '视频', clip: { start: r.start, end: r.end } };
     if (item.subtitle?.url) mediaItem.subtitle = { ...item.subtitle };
+    if (Number(item.width) > 0) mediaItem.width = Number(item.width);
+    if (Number(item.height) > 0) mediaItem.height = Number(item.height);
     if (r.thumb) mediaItem.poster = r.thumb;
     const child = { id: newClipNodeId(), topic: r.label || `片段 ${count + 1}`, media: [mediaItem] };
     await mind.addChild(parentEl, child);
@@ -3691,6 +3872,14 @@ function buildVideoStudyPanel({ item, video, owner, allowAdd = true }) {
     }
     const startBtn = tools.querySelector('[data-vtool="set-start"]');
     if (startBtn) startBtn.classList.toggle('on', Boolean(st.pending));
+    const subBtn = tools.querySelector('[data-vtool="subtitle"]');
+    if (subBtn) {
+      const hasSub = Boolean(item.subtitle?.url);
+      subBtn.textContent = hasSub ? '💬 换字幕' : '💬 字幕';
+      subBtn.dataset.tip = hasSub
+        ? `已加载字幕「${item.subtitle.name || '字幕'}」：点击更换本地 .srt / .vtt 字幕文件（片段子节点会一起继承）`
+        : '选择本地字幕文件（.srt / .vtt）：自动转成 WebVTT 并保存到库里；节点内与资料窗口都会显示，之后切出的片段子节点也会继承字幕';
+    }
   };
 
   const addTool = (id, text, tip, onClick) => {
@@ -3820,6 +4009,10 @@ function buildVideoStudyPanel({ item, video, owner, allowAdd = true }) {
     try { video.currentTime = clampVideoTime(last, dur); } catch { /* ignore */ }
   });
   addTool('screenshot', '📷 截图', '截取当前停下的这一帧：复制成 PNG 到剪贴板（可直接粘贴到其它软件当讲解图，也可以在选中节点 / 编辑节点标题 / 写备注时直接 Ctrl+V 贴进节点）；剪贴板不可用时自动下载 PNG', () => captureFrameForClipboard(video));
+  addTool('subtitle', '💬 字幕', '选择本地字幕文件（.srt / .vtt）：自动转成 WebVTT 并保存到库里；节点内与资料窗口都会显示，之后切出的片段子节点也会继承字幕', () => {
+    if (!owner || !owner.node) { toast('当前视频不在打开的知识图谱里，无法挂字幕（请在主窗口打开这张知识图谱后再试）', 3000); return; }
+    pickSubtitleFileForVideo(video, item);
+  });
   const clearBtn = addTool('clear', '✕', '放弃未完成的新片段 / 取消选中旧版区域标签', () => {
     st.activeId = null;
     st.pending = null;
@@ -3928,10 +4121,13 @@ function buildVideoStudyPanel({ item, video, owner, allowAdd = true }) {
         x.addEventListener('click', (e) => {
           e.preventDefault();
           e.stopPropagation();
+          const info = findMediaOwnerForItem(item);
           delete item.subtitle;
-          if (owner.item && owner.item !== item) delete owner.item.subtitle;
+          if (owner?.item && owner.item !== item) delete owner.item.subtitle;
+          if (info?.item && info.item !== item) delete info.item.subtitle;
+          if (info?.node) eachClipDescendantMedia(info.node, item.url, (m) => { if (m !== item) delete m.subtitle; });
           scheduleSave();
-          refreshVideoStudyUi(item.url, owner.node?.id || null);
+          refreshVideoStudyUi(item.url, owner?.node?.id || null);
           toast('已移除视频字幕');
         });
         chip.appendChild(x);
@@ -3965,6 +4161,7 @@ function buildVideoStudyPanel({ item, video, owner, allowAdd = true }) {
         [...video.querySelectorAll('track')].forEach((t) => t.remove());
       }
     } catch { /* ignore */ }
+    try { video.__clipSync?.(); } catch { /* ignore */ }
     const regions = getVideoRegions(item);
     if (st.activeId && !regions.some((r) => r.id === st.activeId)) st.activeId = null;
     refreshAll();
@@ -3992,13 +4189,22 @@ function pickSubtitleFileForVideo(video, item) {
       const saved = await uploadAssetFile(new File([vtt], 'subtitle.vtt', { type: 'text/vtt' }));
       if (!saved?.url) throw new Error('字幕保存失败');
       item.subtitle = { url: saved.url, name: String(file.name || '字幕').slice(0, 120) };
+      const subOwner = findMediaOwnerForItem(item);
+      if (subOwner?.item && subOwner.item !== item) subOwner.item.subtitle = { ...item.subtitle };
+      // 片段子节点继承字幕：在父节点加载字幕后，已有的片段 / 孙片段节点一起带上（已单独设过字幕的片段不覆盖）
+      if (subOwner?.node) {
+        eachClipDescendantMedia(subOwner.node, item.url, (m) => {
+          if (m !== item && !m.subtitle?.url) m.subtitle = { ...item.subtitle };
+        });
+      }
       if (video) {
         [...video.querySelectorAll('track')].forEach((t) => t.remove());
         attachVideoSubtitleTrack(video, item);
+        try { video.__clipSync?.(); } catch { /* ignore */ }
       }
       scheduleSave();
-      refreshVideoStudyUi(item.url, findMediaOwnerForItem(item)?.node?.id || null);
-      toast(`已加载字幕：${item.subtitle.name}`, 2600);
+      refreshVideoStudyUi(item.url, subOwner?.node?.id || null);
+      toast(`已加载字幕：${item.subtitle.name}${subOwner?.node && eachClipDescendantCount(subOwner.node, item.url) ? '（片段子节点也会一起显示）' : ''}`, 2800);
     } catch (err) {
       toast('字幕加载失败：' + (err?.message || err), 3600);
     }
@@ -4222,17 +4428,20 @@ function renderNodeMedia(el, node) {
       wrap.title = materialInteractionHint(item) + ' · 右键：资料窗口播放 / 默认程序打开 / 编辑模式';
       const customW = Number(item.width);
       const customH = Number(item.height);
+      const clipInfo = getVideoClip(item);
       if (customW > 0) {
         wrap.style.width = Math.round(customW) + 'px';
         wrap.style.maxWidth = 'none';
       }
-      if (customH > 0) {
+      // 片段子节点下面还要放自定义控制条：wrap 高度自适应，视频本身保持父节点设置的宽高
+      if (customH > 0 && !clipInfo) {
         wrap.style.height = Math.round(customH) + 'px';
       }
-      // 单击 = 节点内嵌播放（原生控制条）；Shift+单击 = 资料窗口播放（Shift 按住时 CSS 让 video 让出点击，落到 wrap 上）
+      // 普通视频：单击 = 节点内嵌播放（原生控制条）；Shift+单击 = 资料窗口播放
+      // 片段子节点：原生控制条会显示整段原视频（如 15:57），改用只覆盖片段长度的自定义控制条（buildClipControls）
       const video = document.createElement('video');
       video.src = item.url;
-      video.controls = true;
+      video.controls = !clipInfo;
       video.preload = 'metadata';
       video.playsInline = true;
       video.title = item.name || '视频';
@@ -4240,7 +4449,8 @@ function renderNodeMedia(el, node) {
       attachVideoSubtitleTrack(video, item);
       attachVideoClipGuard(video, item); // 片段子节点：只播放 [start, end] 这一段
       if (customH > 0) {
-        video.style.height = '100%';
+        // 片段：视频高度直接用父节点设置的高度（wrap 还要给控制条留位置）；普通视频维持 wrap 内 100%
+        video.style.height = clipInfo ? Math.round(customH) + 'px' : '100%';
         video.style.maxHeight = 'none';
         video.style.objectFit = 'contain';
       }
@@ -4266,6 +4476,10 @@ function renderNodeMedia(el, node) {
         openMaterialInDoc(item);
       });
       wrap.appendChild(expand);
+      if (clipInfo) {
+        wrap.title = `片段 ${formatClipTime(clipInfo.start)}–${formatClipTime(clipInfo.end)}：只播放这一段（进度条也只覆盖片段）· 点击画面播放/暂停 · Shift+单击：在资料窗口打开 · 右键：更多`;
+        buildClipControls({ video, item, host: wrap, bigPlay: true });
+      }
       box.appendChild(wrap);
       // 视频区域标签（片段）+ 字幕 chip：点标签直接播放这一段
       box.appendChild(buildVideoStudyPanel({ item, video, owner: { node: el.nodeObj, item, el }, allowAdd: true }));
@@ -4875,7 +5089,6 @@ function renderLabelEditor(node, field) {
         e.stopPropagation();
         const id = node.id;
         applyNodeLabels(id, field, readLabelList(node, field).filter((t) => t.toLowerCase() !== name.toLowerCase()));
-        loadMentions(id);
       });
       chip.appendChild(x);
       box.appendChild(chip);
@@ -4930,7 +5143,6 @@ function bindLabelInput(input, field) {
     }
     if (next.length === existing.length) return; // 全是重复项
     applyNodeLabels(id, field, next);
-    loadMentions(id);
   };
   input.addEventListener('keydown', (e) => {
     if (e.key === 'Enter' || e.key === ',' || e.key === '，') {
@@ -4943,63 +5155,9 @@ function bindLabelInput(input, field) {
       const list = readLabelList(node, field);
       if (!list.length) return;
       applyNodeLabels(id, field, list.slice(0, -1));
-      loadMentions(id);
     }
   });
   input.addEventListener('blur', () => { if (input.value.trim()) commit(); });
-}
-
-// ---------------- 未链接提及（提到节点标题 / 别名但还没有链接的其它节点） ----------------
-let mentionToken = 0;
-async function loadMentions(nodeId) {
-  const token = ++mentionToken;
-  const mapId = state.currentMapId;
-  if (!els.unlinkedMentions) return;
-  const boxEl = els.unlinkedMentions;
-  els.unlinkedMentions.innerHTML = '';
-  if (!mapId || !nodeId) return;
-  try {
-    const data = await api(`/api/mentions?mapId=${encodeURIComponent(mapId)}&nodeId=${encodeURIComponent(nodeId)}`);
-    if (token !== mentionToken || state.selectedNodeId !== nodeId) return;
-    const mentions = Array.isArray(data?.mentions) ? data.mentions : [];
-    const terms = Array.isArray(data?.terms) ? data.terms : [];
-    if (!terms.length) {
-      renderLinkEmpty(boxEl, '标题少于 2 个字，无法匹配提及');
-      return;
-    }
-    if (!mentions.length) {
-      renderLinkEmpty(boxEl, '没有未链接的提及');
-      return;
-    }
-    if (data.total > mentions.length) {
-      boxEl.appendChild(make('div', 'mention-more', `共 ${data.total} 条，显示前 ${mentions.length} 条`));
-    }
-    const whereText = { note: '备注', topic: '标题', alias: '别名' };
-    for (const m of mentions) {
-      const row = make('div', 'link-row mention-row');
-      const labelBox = make('div', 'lr-label');
-      labelBox.appendChild(make('div', 'lr-name', m.topic));
-      labelBox.appendChild(make('div', 'lr-map', `${m.mapTitle} · 在${whereText[m.where] || '备注'}中提到「${m.matched}」`));
-      if (m.snippet) labelBox.appendChild(make('div', 'lr-snippet', m.snippet));
-      row.appendChild(labelBox);
-      const linkBtn = make('button', 'lr-link', '🔗');
-      linkBtn.type = 'button';
-      linkBtn.title = '建立双向链接（两个节点互相可跳转）';
-      linkBtn.addEventListener('click', async (e) => {
-        e.preventDefault();
-        e.stopPropagation();
-        linkBtn.disabled = true;
-        const r = await addLink(nodeId, { mapId: m.mapId, nodeId: m.nodeId });
-        if (!r?.ok) linkBtn.disabled = false;
-      });
-      row.appendChild(linkBtn);
-      row.title = '点击在当前窗口跳到这个节点 · Shift+点击在新窗口打开';
-      row.addEventListener('click', (e) => followNodeLink(m.mapId, m.nodeId, { newWindow: e.shiftKey }));
-      boxEl.appendChild(row);
-    }
-  } catch (err) {
-    if (token === mentionToken && state.selectedNodeId === nodeId) renderLinkEmpty(boxEl, '加载失败：' + err.message);
-  }
 }
 
 // ---------------- 链接的增删 ----------------

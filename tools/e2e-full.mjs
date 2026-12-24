@@ -3321,7 +3321,7 @@ async function main() {
     }
   });
 
-  await step('C38', '知识整理（个人库）：节点面板编辑标签 / 别名并落盘 · 未链接提及一键建立链接 · 左栏 🏷 知识整理弹窗（标签聚合 / 孤立知识图谱 / 孤立节点）· 高级搜索语法（tag: / in: / -排除 / OR）', async () => {
+  await step('C38', '知识整理（个人库）：节点面板编辑标签 / 别名并落盘（未链接提及区块已移除）· 左栏 🏷 知识整理弹窗（标签聚合 / 孤立知识图谱 / 孤立节点）· 高级搜索语法（tag: / in: / -排除 / OR）', async () => {
     const orgApi = apiFn(mutBase);
     const aMeta = await mutApi('/api/maps', jsonOpt('POST', { title: '整理测试甲', folder: '整理测试' }));
     await mutApi('/api/maps/' + aMeta.id, jsonOpt('PUT', {
@@ -3359,6 +3359,8 @@ async function main() {
       data: { nodeData: { id: 'org-root-c', topic: '孤岛根', children: [{ id: 'oc1', topic: '孤岛独苗' }] }, direction: 1 },
       links: {},
     }));
+    // 甲、乙之间先建立一条跨图双向链接（未链接提及界面已移除，孤立知识图谱判定仍需要甲 / 乙不是孤岛）
+    await orgApi('/api/links', jsonOpt('POST', { from: { mapId: aMeta.id, nodeId: 'oa1' }, to: { mapId: bMeta.id, nodeId: 'ob1' } }));
     const p = await newPage(`${mutBase}/?mapId=${aMeta.id}`);
     try {
       await p.waitForFunction(() => window.__mindlink && document.querySelectorAll('#map .me-tpc').length >= 4, { timeout: 15000 });
@@ -3409,25 +3411,12 @@ async function main() {
       }
       assert(nodeA.tags.includes('新标签') && nodeA.aliases.includes('别名甲') && nodeA.aliases.includes('别名乙'), '标签 / 别名未落盘：' + JSON.stringify({ t: nodeA.tags, a: nodeA.aliases }));
 
-      // 未链接提及：应看到乙图的 ob1（标题含「整理吸附提及」），点 🔗 一键双向链接后从列表消失
-      await p.waitForFunction(() => [...document.querySelectorAll('#unlinkedMentions .mention-row')].some((r) => (r.textContent || '').includes('整理吸附提及')), { timeout: 6000 });
-      const mention = await p.evaluate(() => {
-        const row = [...document.querySelectorAll('#unlinkedMentions .mention-row')].find((r) => (r.textContent || '').includes('整理吸附提及'));
-        return row ? { text: row.textContent || '', meta: row.querySelector('.lr-map')?.textContent || '', snip: row.querySelector('.lr-snippet')?.textContent || '' } : null;
-      });
-      assert(mention && /整理测试乙 权重/.test(mention.meta) && /在备注中提到/.test(mention.meta) && /吸附/.test(mention.snip), '未链接提及内容不对：' + JSON.stringify(mention));
-      await p.evaluate(() => {
-        const row = [...document.querySelectorAll('#unlinkedMentions .mention-row')].find((r) => (r.textContent || '').includes('整理吸附提及'));
-        row?.querySelector('.lr-link')?.click();
-      });
-      await p.waitForFunction(() => ![...document.querySelectorAll('#unlinkedMentions .mention-row')].some((r) => (r.textContent || '').includes('整理吸附提及')), { timeout: 8000 });
-      const recA2 = await orgApi('/api/maps/' + aMeta.id);
-      const recB2 = await orgApi('/api/maps/' + bMeta.id);
-      const outTo = (recA2.links?.oa1 || []).map((l) => l.to);
-      const backTo = (recB2.links?.ob1 || []).map((l) => l.to);
-      assert(outTo.includes(`${bMeta.id}:ob1`) && backTo.includes(`${aMeta.id}:oa1`), '一键链接未建立双向链接：' + JSON.stringify({ outTo, backTo }));
-      const outText = await p.evaluate(() => document.getElementById('outLinks')?.textContent || '');
-      assert(/整理吸附提及/.test(outText), '出链列表未刷新：' + outText);
+      // 未链接提及区块已按需求从节点面板移除（不再显示；后端接口保留但界面不渲染）
+      const mentionsGone = await p.evaluate(() => ({
+        box: Boolean(document.getElementById('unlinkedMentions')),
+        label: [...document.querySelectorAll('#inspectorBody .label')].some((el) => (el.textContent || '').includes('未链接提及')),
+      }));
+      assert(mentionsGone.box === false && mentionsGone.label === false, '未链接提及区块仍显示：' + JSON.stringify(mentionsGone));
 
       // 左栏 🏷 知识整理：标签聚合 → 点标签看节点；孤立知识图谱；当前图孤立节点
       await p.click('#btnOrganize');
@@ -3484,7 +3473,7 @@ async function main() {
       const sOr = await typeSearch('整理吸附技巧 OR 整理专属重绘词');
       assert(sOr.items.some((t) => t.includes('整理吸附技巧')) && sOr.items.some((t) => t.includes('整理吸附重绘')), '高级搜索 OR 不对：' + JSON.stringify(sOr));
       await p.evaluate(() => { const i = document.getElementById('searchInput'); i.value = ''; i.dispatchEvent(new Event('input', { bubbles: true })); });
-      return `标签 / 别名编辑落盘 OK · 未链接提及「${mention.meta}」→ 一键链接双向 OK · 知识整理：${org.chips.length} 个标签 / #整理标签甲 2 节点 / 孤立知识图谱含孤岛丙（共 ${orphanMaps.rows.length} 张）/ 孤立节点 ${orphanNodes.rows.join('、')} · 搜索语法 tag: in: -排除 OR 全部命中`;
+      return `标签 / 别名编辑落盘 OK · 未链接提及区块已移除 · 知识整理：${org.chips.length} 个标签 / #整理标签甲 2 节点 / 孤立知识图谱含孤岛丙（共 ${orphanMaps.rows.length} 张）/ 孤立节点 ${orphanNodes.rows.join('、')} · 搜索语法 tag: in: -排除 OR 全部命中`;
     } finally {
       await p.close().catch(() => {});
       for (const meta of [aMeta, bMeta, cMeta]) await mutApi('/api/maps/' + meta.id, { method: 'DELETE' }).catch(() => {});
@@ -3503,7 +3492,7 @@ async function main() {
         tipLabels: [...document.querySelectorAll('#inspector .field .label[data-tip]')].length,
         hintText: document.getElementById('inspectorEmpty')?.textContent || '',
       }));
-      assert(dom.labelTips === 0 && dom.hintInline === 0 && dom.tipLabels >= 8 && !/统一约定/.test(dom.hintText), '节点面板精简不符合：' + JSON.stringify(dom));
+      assert(dom.labelTips === 0 && dom.hintInline === 0 && dom.tipLabels >= 7 && !/统一约定/.test(dom.hintText), '节点面板精简不符合：' + JSON.stringify(dom));
       await pp.evaluate(() => {
         const el = document.querySelector('#inspector .label[data-tip]');
         const r = el.getBoundingClientRect();
@@ -3567,13 +3556,24 @@ async function main() {
     }
   });
 
-  await step('C40', '视频片段子节点：设起点/终点生成子节点（可继续嵌套拆分）· 只播片段区间 · 逐帧/循环/跳转 · 封面 · 资料窗口 · 粘贴截图', async () => {
+  await step('C40', '视频片段子节点：设起点/终点生成子节点（可继续嵌套拆分）· 只播片段区间 · 自定义片段控制条（时长只显示片段）· 继承父视频尺寸/字幕 · 资料窗口 · 粘贴截图', async () => {
     const created = await mutApi('/api/maps', jsonOpt('POST', { title: '视频片段子节点测试', folder: '知识库/Maya' }));
-    const data = { nodeData: { id: 'r', topic: '视频片段子节点测试', media: [{ kind: 'video', url: assets.video.url, name: 'tiny.mp4' }] } };
+    const vttUp = await fetch(mutBase + '/api/assets', {
+      method: 'POST',
+      headers: { 'Content-Type': 'text/vtt', 'X-File-Name': encodeURIComponent('demo.vtt') },
+      body: 'WEBVTT\n\n00:00.000 --> 00:02.000\n演示字幕\n',
+    }).then((r) => r.json());
+    assert(vttUp && vttUp.url && vttUp.url.startsWith('/assets/'), '字幕资产上传失败：' + JSON.stringify(vttUp));
+    const data = {
+      nodeData: {
+        id: 'r', topic: '视频片段子节点测试',
+        media: [{ kind: 'video', url: assets.video.url, name: 'tiny.mp4', width: 420, height: 236, subtitle: { url: vttUp.url, name: 'demo.vtt' } }],
+      },
+    };
     await mutApi('/api/maps/' + created.id, jsonOpt('PUT', { title: '视频片段子节点测试', data, links: {} }));
     const p = await newPage(`${mutBase}/?mapId=${created.id}`);
     try {
-      await p.waitForFunction(() => window.MindLinkHost && document.querySelectorAll('#map .ml-vstudy .ml-vtool').length >= 9, { timeout: 15000 });
+      await p.waitForFunction(() => window.MindLinkHost && document.querySelectorAll('#map .ml-vstudy .ml-vtool').length >= 10, { timeout: 15000 });
       // 选中根节点（程序化选中，避免无头浏览器布局尚未稳定时点偏）
       await p.evaluate(() => {
         const tpc = document.querySelector('#map .me-tpc');
@@ -3622,15 +3622,55 @@ async function main() {
         // 根节点设起点 0.02 / 终点 1.4 → 生成片段子节点
         v.currentTime = 0.02; click('set-start'); await wait(220);
         v.currentTime = 1.4; click('set-end');
-        const childTpc = await waitSel((n) => String(n.topic || '').startsWith('片段 1') && n.id !== rootTpc.nodeObj.id);
+        const childTpc = await waitSel((n, tpc) => String(n.topic || '').startsWith('片段 1') && n.id !== rootTpc.nodeObj.id && Boolean(tpc.querySelector('video')));
         const childId = childTpc?.nodeObj?.id || '';
         const childClip = childTpc?.nodeObj?.media?.[0]?.clip || null;
         const childPoster = childTpc?.querySelector('video')?.getAttribute('poster') || '';
         const childChip = childTpc?.querySelector('.vclip-chip')?.textContent || '';
+        const childMedia = childTpc?.nodeObj?.media?.[0] || {};
         // 子节点视频只播片段：播到终点自动暂停
         const cv = await waitVideo(childTpc);
-        await wait(150);
+        await wait(200);
         const childStartAt = cv.currentTime;
+        // 自定义片段控制条：只覆盖片段长度（0 ~ 1.38s），时间显示 0:00 / 0:01.4，不再显示原视频总时长
+        const childBar = childTpc.querySelector('.clip-ctl');
+        const childSeek = childBar?.querySelector('.cc-seek');
+        const childBig = childTpc.querySelector('.clip-bigplay');
+        const childWrap = childTpc.querySelector('.ml-video-wrap');
+        const ctl = {
+          controls: cv.controls,
+          hasBar: Boolean(childBar),
+          seekMax: childSeek?.max || '',
+          dur: childBar?.querySelector('.cc-dur')?.textContent || '',
+          cur0: childBar?.querySelector('.cc-cur')?.textContent || '',
+          bigHidden: Boolean(childBig?.hidden),
+          wrapW: Math.round(childWrap?.getBoundingClientRect().width || 0),
+          videoH: Math.round(cv.getBoundingClientRect().height || 0),
+          inheritW: childMedia.width || 0,
+          inheritH: childMedia.height || 0,
+          inheritSub: childMedia.subtitle?.url || '',
+          subBtn: childTpc.querySelector('[data-vtool="subtitle"]')?.textContent || '',
+        };
+        await wait(300);
+        const ccBtn = childBar?.querySelector('.cc-cc');
+        const cc0 = { hidden: Boolean(ccBtn?.hidden), on: Boolean(ccBtn?.classList.contains('on')) };
+        ccBtn?.click();
+        await wait(100);
+        const ccOff = { mode: cv.querySelector('track[src]')?.track?.mode || '', on: Boolean(ccBtn?.classList.contains('on')) };
+        ccBtn?.click();
+        await wait(100);
+        const ccOn = { mode: cv.querySelector('track[src]')?.track?.mode || '', on: Boolean(ccBtn?.classList.contains('on')) };
+        // 拖片段进度条到相对 0.69s → 原视频绝对 0.71s
+        childSeek.value = '0.69';
+        childSeek.dispatchEvent(new Event('input', { bubbles: true }));
+        await wait(160);
+        const seekRel = { t: cv.currentTime, cur: childBar?.querySelector('.cc-cur')?.textContent || '' };
+        // 自定义播放按钮：播放时大播放键隐藏，再点暂停
+        childBar?.querySelector('.cc-play')?.click();
+        await wait(280);
+        const playBtn = { paused: cv.paused, bigHidden: Boolean(childBig?.hidden), icon: childBar?.querySelector('.cc-play')?.textContent || '' };
+        childBar?.querySelector('.cc-play')?.click();
+        await wait(120);
         cv.currentTime = 1.2;
         await cv.play().catch(() => {});
         await wait(900);
@@ -3653,8 +3693,9 @@ async function main() {
         // 在片段子节点里继续切：0.4–0.9 → 孙节点（再嵌套）
         cv.currentTime = 0.4; click('set-start'); await wait(220);
         cv.currentTime = 0.9; click('set-end');
-        const grandTpc = await waitSel((n) => n.id !== childId && n.id !== rootTpc.nodeObj.id && n.media?.[0]?.clip);
+        const grandTpc = await waitSel((n, tpc) => n.id !== childId && n.id !== rootTpc.nodeObj.id && n.media?.[0]?.clip && Boolean(tpc.querySelector('video')));
         const grandClip = grandTpc?.nodeObj?.media?.[0]?.clip || null;
+        const grandMedia = grandTpc?.nodeObj?.media?.[0] || {};
         const gv = await waitVideo(grandTpc);
         await wait(120);
         // 跳到片段开头 / 结尾
@@ -3666,10 +3707,22 @@ async function main() {
           dur: v.duration, tools, frameNext, framePrev, childId, childClip, childPoster, childChip,
           childStartAt, autoPause, loopState, invalidToast, grandId: grandTpc?.nodeObj?.id || '', grandClip, jumpS, jumpE,
           grandChip: grandTpc?.querySelector('.vclip-chip')?.textContent || '',
+          ctl, seekRel, playBtn, cc0, ccOff, ccOn,
+          grandInherit: { width: grandMedia.width || 0, height: grandMedia.height || 0, sub: grandMedia.subtitle?.url || '' },
           toast: document.getElementById('toast')?.textContent || '',
         };
       });
-      assert(info.tools.join(',') === 'frame-prev,frame-next,set-start,set-end,loop,jump-start,jump-end,screenshot,clear', '工具按钮不齐：' + JSON.stringify(info.tools));
+      assert(info.tools.join(',') === 'frame-prev,frame-next,set-start,set-end,loop,jump-start,jump-end,screenshot,subtitle,clear', '工具按钮不齐：' + JSON.stringify(info.tools));
+      assert(info.ctl.controls === false && info.ctl.hasBar === true, '片段视频应使用自定义控制条而不是原生控制条：' + JSON.stringify(info.ctl));
+      assert(Math.abs(Number(info.ctl.seekMax) - 1.38) < 0.04 && info.ctl.dur === '0:01.4', '片段进度条范围 / 时长未按片段裁剪：' + JSON.stringify(info.ctl));
+      assert(info.ctl.cur0 === '0:00' && info.ctl.bigHidden === false, '片段初始时间 / 大播放键异常：' + JSON.stringify(info.ctl));
+      assert(info.ctl.wrapW >= 410 && info.ctl.wrapW <= 430 && info.ctl.videoH >= 226 && info.ctl.videoH <= 246, '片段视频未继承父视频尺寸 420×236：' + JSON.stringify(info.ctl));
+      assert(info.ctl.inheritW === 420 && info.ctl.inheritH === 236 && info.ctl.inheritSub === vttUp.url, '片段媒体未继承尺寸 / 字幕：' + JSON.stringify(info.ctl));
+      assert(info.grandInherit.width === 420 && info.grandInherit.height === 236 && info.grandInherit.sub === vttUp.url, '孙片段未继续继承尺寸 / 字幕：' + JSON.stringify(info.grandInherit));
+      assert(/字幕/.test(info.ctl.subBtn), '学习工具台缺少字幕按钮：' + JSON.stringify(info.ctl.subBtn));
+      assert(info.cc0.hidden === false && info.cc0.on === true && info.ccOff.mode === 'hidden' && info.ccOff.on === false && info.ccOn.mode === 'showing' && info.ccOn.on === true, '片段控制条 CC 字幕开关异常：' + JSON.stringify([info.cc0, info.ccOff, info.ccOn]));
+      assert(Math.abs(info.seekRel.t - 0.71) < 0.04 && info.seekRel.cur === '0:00.7', '片段进度条拖动映射异常：' + JSON.stringify(info.seekRel));
+      assert(info.playBtn.paused === false && info.playBtn.bigHidden === true && info.playBtn.icon === '⏸', '自定义播放按钮异常：' + JSON.stringify(info.playBtn));
       assert(info.frameNext > 0 && info.frameNext < 0.08 && info.framePrev <= info.frameNext, '逐帧步进异常：' + JSON.stringify(info));
       assert(info.childId && info.childClip && info.childClip.start === 0.02 && info.childClip.end === 1.4, '未生成片段子节点或区间不对：' + JSON.stringify(info));
       assert(/^\/assets\//.test(info.childPoster), '片段子节点缺少第一帧封面：' + JSON.stringify(info.childPoster));
@@ -3689,6 +3742,8 @@ async function main() {
       assert(c1?.media?.[0]?.url === assets.video.url && c1?.media?.[0]?.clip?.start === 0.02 && c1?.media?.[0]?.clip?.end === 1.4, '子节点片段落盘异常：' + JSON.stringify(c1));
       assert(c2?.media?.[0]?.url === assets.video.url && c2?.media?.[0]?.clip?.start === 0.4 && c2?.media?.[0]?.clip?.end === 0.9, '孙节点嵌套片段落盘异常：' + JSON.stringify(c2));
       assert(/^\/assets\//.test(c1?.media?.[0]?.poster || '') && /^\/assets\//.test(c2?.media?.[0]?.poster || ''), '片段封面未落盘：' + JSON.stringify([c1?.media?.[0]?.poster, c2?.media?.[0]?.poster]));
+      assert(c1?.media?.[0]?.width === 420 && c1?.media?.[0]?.height === 236 && c2?.media?.[0]?.width === 420 && c2?.media?.[0]?.height === 236, '片段尺寸未随父节点落盘：' + JSON.stringify([c1?.media?.[0], c2?.media?.[0]]));
+      assert(c1?.media?.[0]?.subtitle?.url === vttUp.url && c2?.media?.[0]?.subtitle?.url === vttUp.url, '片段字幕未随父节点落盘：' + JSON.stringify([c1?.media?.[0]?.subtitle, c2?.media?.[0]?.subtitle]));
       // 资料窗口：打开孙节点的视频（同一原视频 + clip），守卫区间应为 0.4–0.9
       await p.evaluate(() => {
         const id = window.__mindlink.state.selectedNodeId;
@@ -3701,16 +3756,24 @@ async function main() {
         const panels = [...document.querySelectorAll('.dock-float .docp')];
         const panel = panels.find((el) => el.querySelector('.vclip-chip')) || panels[0];
         const v = panel?.querySelector('video');
+        const bar = panel?.querySelector('.clip-ctl');
+        const stage = panel?.querySelector('.docp-video-stage');
         return {
           panels: panels.length,
           tools: panel ? panel.querySelectorAll('.ml-vstudy .ml-vtool').length : 0,
           chip: panel?.querySelector('.vclip-chip')?.textContent || '',
           guard: v?.__vClipGuard ? { start: v.__vClipGuard.start, end: v.__vClipGuard.end } : null,
           poster: v?.getAttribute('poster') || '',
+          controls: v?.controls,
+          hasBar: Boolean(bar),
+          seekMax: bar?.querySelector('.cc-seek')?.max || '',
+          dur: bar?.querySelector('.cc-dur')?.textContent || '',
+          stageClip: Boolean(stage?.classList.contains('clip-mode')),
           videos: [...document.querySelectorAll('.dock-float video')].map((x) => ({ src: x.getAttribute('src'), guard: Boolean(x.__vClipGuard), poster: x.getAttribute('poster') || '' })),
         };
       });
-      assert(docInfo.tools >= 9 && /片段/.test(docInfo.chip) && docInfo.guard && docInfo.guard.start === 0.4 && docInfo.guard.end === 0.9 && /^\/assets\//.test(docInfo.poster), '资料窗口片段视频异常：' + JSON.stringify(docInfo));
+      assert(docInfo.tools >= 10 && /片段/.test(docInfo.chip) && docInfo.guard && docInfo.guard.start === 0.4 && docInfo.guard.end === 0.9 && /^\/assets\//.test(docInfo.poster), '资料窗口片段视频异常：' + JSON.stringify(docInfo));
+      assert(docInfo.controls === false && docInfo.hasBar === true && docInfo.stageClip === true && Math.abs(Number(docInfo.seekMax) - 0.5) < 0.04 && docInfo.dur === '0:00.5', '资料窗口片段控制条未按片段裁剪：' + JSON.stringify(docInfo));
       // 粘贴截图到选中的片段子节点（模拟剪贴板里的 PNG 文件）→ 节点图片落盘
       const pasted = await p.evaluate(async () => {
         const c = document.createElement('canvas'); c.width = 64; c.height = 48;
@@ -3743,7 +3806,7 @@ async function main() {
       saved = await apiMap(mutApi, created.id);
       const grandSaved = saved.data.nodeData.children[0].children[0];
       assert(/^\/assets\//.test(grandSaved.image?.url || '') && grandSaved.image?.width === 40 && grandSaved.image?.height === 30, '粘贴的截图未落盘：' + JSON.stringify(grandSaved.image));
-      return `子节点片段 ${info.childClip.start}–${info.childClip.end}s（自动停在终点 ${info.autoPause.t.toFixed(2)}s / 循环 OK）→ 孙节点 ${info.grandClip.start}–${info.grandClip.end}s · 封面 + 资料窗口守卫 ${docInfo.guard.start}–${docInfo.guard.end}s · 选中/编辑标题粘贴截图均已落盘`;
+      return `子节点片段 ${info.childClip.start}–${info.childClip.end}s（自动停在终点 ${info.autoPause.t.toFixed(2)}s / 循环 OK）· 自定义控制条 0~${info.ctl.seekMax}s 显示 ${info.ctl.cur0} / ${info.ctl.dur} · 继承父尺寸 ${info.ctl.wrapW}×${info.ctl.videoH} 与字幕 → 孙节点 ${info.grandClip.start}–${info.grandClip.end}s · 资料窗口控制条 0~${docInfo.seekMax}s 显示 ${docInfo.dur} · 选中/编辑标题粘贴截图均已落盘`;
     } finally {
       await p.close().catch(() => {});
     }
