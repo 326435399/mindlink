@@ -347,26 +347,44 @@ test('新版星空图谱：领域总览 / 当前文件关联网络 / 章节折�
   assert.equal(ol.counts.neurons, 8);
   assert.equal(ol.counts.marked, 1);
   assert.equal(ol.counts.treeLinks, 0);
-  assert.equal(ol.counts.localNodes, 3); // a1x / a2x / a3 参与双链
-  assert.equal(ol.counts.externalNodes, 3); // 乙的 b1/b2 + 丙的 c1
-  assert.equal(ol.counts.linkedNodes, 6);
-  assert.equal(ol.links.length, 3);
-  assert.equal(ol.counts.crossLinks, 3);
+  assert.equal(ol.counts.localNodes, 3); // a1（最终节点）/ a2x / a3
+  assert.equal(ol.counts.externalNodes, 2); // 乙的 b2 + 丙的 c1（b1 只由被折叠的 a1x 指过去，默认不出现）
+  assert.equal(ol.counts.linkedNodes, 5);
+  assert.equal(ol.links.length, 2);
+  assert.equal(ol.counts.crossLinks, 2);
   assert.equal(ol.counts.internalLinks, 0);
   assert.equal(ol.counts.bidirectionalLinks, 1); // a3 ⇄ c1（a→c + c→a）
-  const a1x = ol.nodes.find((n) => n.nodeId === 'a1x');
-  assert.equal(a1x.external, false);
-  assert.equal(a1x.section, '章节A');
-  assert.ok(a1x.path.includes('甲根'));
-  assert.ok(!('children' in a1x)); // 节点只带分组 / 路径信息，不带父子结构
-  const b1 = ol.nodes.find((n) => n.nodeId === 'b1');
-  assert.equal(b1.external, true);
-  assert.equal(b1.mapId, b.id);
-  assert.equal(b1.topic, '目标一');
-  const lAB1 = ol.links.find((l) => l.source === 'm:a1x' && l.target === `x:${b.id}:b1`);
-  assert.ok(lAB1, '缺少跨文件双链 a1x → b1');
-  assert.equal(lAB1.bidirectional, false);
-  assert.equal(lAB1.cross, true);
+  const a2x = ol.nodes.find((n) => n.nodeId === 'a2x');
+  assert.equal(a2x.external, false);
+  assert.equal(a2x.section, '章节B');
+  assert.ok(a2x.path.includes('甲根'));
+  assert.ok(!('children' in a2x)); // 节点只带分组 / 路径信息，不带父子结构
+  // 标记节点 = 最终节点：a1 保留为孤立终点，它的子树 a1x 默认折叠不出现
+  const a1Node = ol.nodes.find((n) => n.nodeId === 'a1' && !n.external);
+  assert.ok(a1Node && a1Node.mark === '骨骼组' && a1Node.terminal === true && a1Node.degree === 0);
+  assert.ok(!ol.nodes.some((n) => n.nodeId === 'a1x' && !n.external), '标记节点的子节点应默认折叠');
+  assert.equal(ol.counts.terminalNodes, 1);
+  assert.equal(ol.expandMarks, false);
+  const b2 = ol.nodes.find((n) => n.nodeId === 'b2');
+  assert.equal(b2.external, true);
+  assert.equal(b2.mapId, b.id);
+  assert.equal(b2.topic, '目标二');
+  // a1x→b1 因 a1 折叠被隐藏（b1 也不出现在本文件的默认双链图里）
+  assert.ok(!ol.nodes.some((n) => n.nodeId === 'b1' && n.external));
+  assert.ok(!ol.links.some((l) => l.source === 'm:a1x'));
+  const lAB2 = ol.links.find((l) => l.source === 'm:a2x' && l.target === `x:${b.id}:b2`);
+  assert.ok(lAB2, '缺少跨文件双链 a2x → b2');
+  assert.equal(lAB2.cross, true);
+
+  // 显式展开标记节点后：a1 的子树恢复，a1x→b1 重新出现
+  const olExp = vault.graph({ scope: 'outline', mapId: a.id, expandMarks: true });
+  assert.equal(olExp.expandMarks, true);
+  assert.equal(olExp.counts.terminalNodes, 1);
+  assert.equal(olExp.counts.localNodes, 4);
+  assert.equal(olExp.counts.externalNodes, 3);
+  assert.ok(olExp.nodes.some((n) => n.nodeId === 'a1x' && !n.external));
+  assert.equal(olExp.links.length, 3);
+  assert.ok(olExp.links.some((l) => l.source === 'm:a1x' && l.target === `x:${b.id}:b1`));
   const lAC = ol.links.find((l) => l.source === 'm:a3' && l.target === `x:${c.id}:c1`);
   assert.ok(lAC, '缺少双向双链 a3 ⇄ c1');
   assert.equal(lAC.bidirectional, true);
@@ -416,7 +434,12 @@ test('新版星空图谱：领域总览 / 当前文件关联网络 / 章节折�
     assert.equal(r3.scope, 'outline');
     assert.equal(r3.outline, undefined);
     assert.equal(r3.counts.treeLinks, 0);
-    assert.equal(r3.links.length, 3);
+    assert.equal(r3.links.length, 2);
+    assert.equal(r3.counts.terminalNodes, 1);
+    const r3e = await fetch(`${base}/api/graph?scope=outline&mapId=${a.id}&expandMarks=1`).then((r) => r.json());
+    assert.equal(r3e.expandMarks, true);
+    assert.equal(r3e.links.length, 3);
+    assert.ok(r3e.nodes.some((n) => n.nodeId === 'a1x' && !n.external));
     assert.equal((await fetch(`${base}/api/graph?scope=file`)).status, 400);
     assert.equal((await fetch(`${base}/api/graph?scope=outline&mapId=nope`)).status, 404);
     const r4 = await fetch(`${base}/api/graph/pairs?a=${a.id}&b=${b.id}&limit=1`).then((r) => r.json());

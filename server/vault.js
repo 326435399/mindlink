@@ -2900,9 +2900,10 @@ export class Vault {
     const cached = this._walkCache.get(m.id);
     if (cached && cached.root === root) return cached.idx;
     const idx = new Map();
-    const walk = (n, depth, section, parents) => {
+    const walk = (n, depth, section, parents, suppressed) => {
       const id = String(n.id);
       const topic = String(n.topic || '（空主题）');
+      const mark = depth > 0 && typeof n.mark === 'string' ? n.mark.trim().slice(0, 60) : '';
       const refs = [];
       if (Array.isArray(n.rich)) {
         for (const r of n.rich) {
@@ -2915,19 +2916,21 @@ export class Vault {
       idx.set(id, {
         id,
         topic,
-        mark: depth > 0 && typeof n.mark === 'string' ? n.mark.trim().slice(0, 60) : '',
+        mark,
+        suppressed: Boolean(suppressed), // 位于某个标记节点的子树里：星空图谱默认把它折叠掉（最终节点不展开）
         section: section || '',
         path: parents.length ? parents.slice(-6).join(' › ') : '',
         refs,
       });
       const kids = Array.isArray(n.children) ? n.children : [];
+      const childSuppressed = Boolean(suppressed || mark);
       for (const k of kids) {
         // 一级分支 = 根的直接子节点：整支共用它的主题作为分组；根自身不属于任何分支
         const nextSection = depth === 0 ? String(k.topic || '（空主题）') : section;
-        walk(k, depth + 1, nextSection, parents.length < 8 ? [...parents, topic] : parents);
+        walk(k, depth + 1, nextSection, parents.length < 8 ? [...parents, topic] : parents, childSuppressed);
       }
     };
-    walk(root, 0, '', []);
+    walk(root, 0, '', [], false);
     this._walkCache.set(m.id, { root, idx });
     if (this._walkCache.size > 160) this._walkCache.delete(this._walkCache.keys().next().value);
     return idx;
@@ -2940,7 +2943,7 @@ export class Vault {
    * - 知识图谱父子层级只用于给节点标"所属分支 / 上下文路径"，不输出 children、不产生任何父子边（treeLinks 恒为 0）
    * - 大文件限制节点 / 边数量（优先保留双链密集部分），counts.totalNodes / totalLinks 给出全量并标记 truncated
    */
-  _graphOutline(mapId, includeNodeId = '') {
+  _graphOutline(mapId, includeNodeId = '', expandMarks = false) {
     const m = this.maps.get(String(mapId || ''));
     if (!m) return null;
     const localIdx = this._walkIndex(m);
@@ -2954,6 +2957,10 @@ export class Vault {
     const nodes = new Map(); // key -> node（key: 本文件 m:<nodeId>；外部 x:<mapId>:<nodeId>）
     const pairs = new Map(); // "a\u0000b"（a<b）-> { a, b, ab, ba, inline, cnt }
     let entries = 0;
+    // 标记节点 = 星空图谱的最终节点：默认不展开（它自己不出边，子树里的节点也不展开）；
+    // 传入 expandMarks=true 时恢复完整双链。指向标记节点本身的链接仍然保留，作为终点。
+    const allowedSource = (info) => Boolean(info) && (expandMarks || (!info.suppressed && !info.mark));
+    const allowedTarget = (info) => Boolean(info) && (expandMarks || !info.suppressed);
 
     const addLocal = (nodeId) => {
       const info = localIdx.get(String(nodeId));
@@ -2963,7 +2970,7 @@ export class Vault {
       if (!n) {
         n = {
           key, nodeId: info.id, mapId: m.id, mapTitle: m.title || '',
-          external: false, topic: info.topic, mark: info.mark,
+          external: false, topic: info.topic, mark: info.mark, terminal: Boolean(info.mark),
           section: info.section, path: info.path, out: 0, in: 0, degree: 0,
         };
         nodes.set(key, n);
@@ -2976,12 +2983,13 @@ export class Vault {
       const idx = this._walkIndex(tm);
       const info = idx?.get(String(nodeId));
       if (!info) return null;
+      if (!allowedTarget(info)) return null;
       const key = 'x:' + tm.id + ':' + info.id;
       let n = nodes.get(key);
       if (!n) {
         n = {
           key, nodeId: info.id, mapId: tm.id, mapTitle: tm.title || '',
-          external: true, topic: info.topic, mark: '',
+          external: true, topic: info.topic, mark: info.mark, terminal: Boolean(info.mark),
           section: info.section, path: info.path, out: 0, in: 0, degree: 0,
         };
         nodes.set(key, n);
@@ -3000,11 +3008,17 @@ export class Vault {
       p.cnt++;
     };
 
-    // 1) 本文件节点级链接（可指向本文件，也可指向其他文件）
+    // 0) 标记节点（最终节点）总是纳入双链图谱，即使它没有任何链接；默认不展开它的子树
+    for (const info of localIdx.values()) {
+      if (info.mark && (expandMarks || !info.suppressed)) addLocal(info.id);
+    }
+
+    // 1) 本文件节点级链接（可指向本文件，也可指向其他文件）；标记节点 / 折叠子树不出边、也不展开子树里的节点
     for (const [sid, arr] of Object.entries(m.links || {})) {
       if (!Array.isArray(arr)) continue;
       const srcId = String(sid);
-      if (!localIdx.has(srcId)) continue;
+      const srcInfo = localIdx.get(srcId);
+      if (!allowedSource(srcInfo)) continue;
       for (const l of arr) {
         if (typeof l?.to !== 'string') continue;
         const sep = l.to.indexOf(':');
@@ -3012,7 +3026,13 @@ export class Vault {
         const tid = l.to.slice(0, sep);
         const tnode = l.to.slice(sep + 1);
         if (!tid || !tnode) continue;
-        const dst = tid === m.id ? addLocal(tnode) : addExternal(tid, tnode);
+        let dst = null;
+        if (tid === m.id) {
+          if (!allowedTarget(localIdx.get(tnode))) continue;
+          dst = addLocal(tnode);
+        } else {
+          dst = addExternal(tid, tnode);
+        }
         if (!dst) continue;
         const src = addLocal(srcId);
         if (!src) continue;
@@ -3022,8 +3042,15 @@ export class Vault {
     }
     // 2) 本文件行内 mindlink:// 链接（本文件或其他文件节点）
     for (const info of localIdx.values()) {
+      if (!allowedSource(info)) continue;
       for (const ref of info.refs) {
-        const dst = ref.tid === m.id ? addLocal(ref.nodeId) : addExternal(ref.tid, ref.nodeId);
+        let dst = null;
+        if (ref.tid === m.id) {
+          if (!allowedTarget(localIdx.get(ref.nodeId))) continue;
+          dst = addLocal(ref.nodeId);
+        } else {
+          dst = addExternal(ref.tid, ref.nodeId);
+        }
         if (!dst) continue;
         const src = addLocal(info.id);
         if (!src) continue;
@@ -3043,12 +3070,14 @@ export class Vault {
         for (const [sid, arr] of Object.entries(sm.links || {})) {
           if (!Array.isArray(arr)) continue;
           const srcId = String(sid);
-          if (!sidx.has(srcId)) continue;
+          if (!allowedSource(sidx.get(srcId))) continue;
           for (const l of arr) {
             if (typeof l?.to !== 'string') continue;
             const sep = l.to.indexOf(':');
             if (sep <= 0 || l.to.slice(0, sep) !== m.id) continue;
-            const dst = addLocal(l.to.slice(sep + 1));
+            const tnode = l.to.slice(sep + 1);
+            if (!allowedTarget(localIdx.get(tnode))) continue;
+            const dst = addLocal(tnode);
             if (!dst) continue;
             const src = addExternal(srcMapId, srcId);
             if (!src) continue;
@@ -3102,7 +3131,8 @@ export class Vault {
     }
     const used = new Set();
     for (const p of keptPairs) { used.add(p.a); used.add(p.b); }
-    let keptNodes = allNodes.filter((n) => used.has(n.key));
+    // 标记节点（最终节点）即使没有任何双链也保留显示，作为星空图谱里的终点 / 孤立节点
+    let keptNodes = allNodes.filter((n) => used.has(n.key) || n.terminal);
     if (includeNodeId) {
       const fk = 'm:' + String(includeNodeId);
       const fn = nodes.get(fk);
@@ -3138,11 +3168,14 @@ export class Vault {
     return {
       scope: 'outline',
       map: this._graphMapMeta(m),
+      expandMarks: Boolean(expandMarks),
       nodes: keptNodes,
       links,
       counts: {
         neurons: totalLocal,
         marked: markedTotal,
+        terminalNodes: keptNodes.filter((n) => n.terminal && !n.external).length,
+        expandMarks: Boolean(expandMarks),
         linkedNodes: keptNodes.length,
         localNodes: localKept,
         externalNodes: keptNodes.length - localKept,
@@ -3316,7 +3349,7 @@ export class Vault {
     if (options && typeof options === 'object') {
       if (options.scope === 'domains') return this._graphDomains();
       if (options.scope === 'file') return this._graphFileNetwork(options.mapId);
-      if (options.scope === 'outline') return this._graphOutline(options.mapId, options.node || '');
+      if (options.scope === 'outline') return this._graphOutline(options.mapId, options.node || '', Boolean(options.expandMarks));
       if (options.scope === 'maps') return this._graphMapStars();
       if (options.scope === 'map' || options.mapId) return this._graphSingleMap(options.mapId, options.depth ?? 6);
     }

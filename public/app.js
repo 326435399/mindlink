@@ -1136,8 +1136,8 @@ function decorateNodeContextMenu(nodeId) {
     li.appendChild(s1);
     li.appendChild(s2);
     li.title = markText
-      ? `取消标记「${markText}」：移除节点上的 🏷 角标与显示名`
-      : '给这个节点打标记：知识图谱节点上显示 🏷 角标；星空图谱双链图谱里用 🏷 标记名作为显示名（右键可取消 / 改名）';
+      ? `取消标记「${markText}」：移除节点上的 🏷 角标与星空图谱最终节点身份`
+      : '给这个节点打标记：知识图谱节点上显示 🏷 角标；星空图谱里作为最终节点（默认不展开它的子节点，防止星图过大）';
     li.addEventListener('click', (e) => {
       e.preventDefault();
       e.stopPropagation();
@@ -1281,8 +1281,9 @@ function decorateNodeContextMenu(nodeId) {
   clampMindMenu(list);
 }
 
-// ---------------- 星空图谱分组标记（mark） ----------------
-// 打了标记的节点：在「星空图谱 › 当前文件 › 章节结构」里，它和全部子节点合并成一个 🏷 节点显示，不随层级自动展开。
+// ---------------- 星空图谱最终节点标记（mark） ----------------
+// 打了标记的节点：在星空图谱「当前文件 · 双链图谱」里作为最终节点（终点），默认不展开它的子树、
+// 也不沿它继续向外展开双链；即使没有链接也会作为孤立最终节点显示。可在星空图谱勾选「展开标记节点」临时展开。
 function countSubtreeNodes(node) {
   let n = 0;
   const stack = [node];
@@ -1305,8 +1306,8 @@ function editNodeMark(nodeId) {
       node.mark = clean;
       const total = countSubtreeNodes(node);
       toast(total > 1
-        ? `已打标记「${clean}」：节点显示 🏷 角标；星空图谱双链图谱里用 🏷 标记名显示（不影响它的 ${total - 1} 个子节点）`
-        : `已打标记「${clean}」：节点显示 🏷 角标；星空图谱双链图谱里用 🏷 标记名显示`, 4200);
+        ? `已打标记「${clean}」：节点显示 🏷 角标；星空图谱里作为最终节点，默认不展开它的 ${total - 1} 个子节点（可在星空图谱勾选「展开标记节点」临时展开）`
+        : `已打标记「${clean}」：节点显示 🏷 角标；星空图谱里作为最终节点（默认不展开子节点）`, 4200);
     } else {
       delete node.mark;
       toast('已取消标记');
@@ -1322,7 +1323,7 @@ function editNodeMark(nodeId) {
     label: '这个节点的标记名称',
     value: topic,
     placeholder: '例如：骨骼创建',
-    hint: '打了标记的节点会在知识图谱节点上显示 🏷 角标，在星空图谱双链图谱里用 🏷 标记名作为节点显示名（不会折叠或合并它的子节点）。留空并确定 = 取消标记。',
+    hint: '打了标记的节点会在知识图谱节点上显示 🏷 角标；在星空图谱里作为最终节点：默认不展开它的子节点、也不沿它继续向外展开双链（可防止星图过大）。留空并确定 = 取消标记。',
     required: false,
     okText: '打标记',
   }).then((name) => {
@@ -1355,7 +1356,7 @@ function syncMarkBadges() {
       badge.dataset.mlMark = text;
       badge.textContent = text;
     }
-    badge.title = `🏷 标记「${mark}」：知识图谱节点上显示角标，星空图谱双链图谱里用这个标记名作为节点显示名（右键节点可取消 / 改名）`;
+    badge.title = `🏷 标记「${mark}」：知识图谱节点上显示角标；星空图谱里作为最终节点，默认不展开它的子节点（右键节点可取消 / 改名）`;
   }
 }
 

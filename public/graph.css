@@ -369,3 +369,5 @@ body.shift-held .np-video-wrap::after {
 .g-linkbar .mode-exit { color: #255540; background: #fff; border-color: #a9cdb8; }
 .g-node-menu .gn-item.gn-danger { color: #b23b31; }
 .g-node-menu .gn-item.gn-danger:hover { background: #fbe9e7; color: #b23b31; }
+.g-check.disabled { opacity: .45; cursor: not-allowed; }
+.g-check input[type="checkbox"] { accent-color: var(--g-accent, #3f8f63); margin: 0; }

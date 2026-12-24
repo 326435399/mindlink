@@ -51,6 +51,7 @@ const els = {
   dock: $('gDock'),
   search: $('gSearch'),
   scope: $('gScope'),
+  expandMarks: $('gExpandMarks'),
   depth: $('gDepth'),
   focusBtn: $('gFocus'),
   back: $('gBack'),
@@ -126,6 +127,7 @@ const state = {
   lightboxSrc: '',
   mediaModalItem: null,
   focusMode: null, // null | 'hops'（沿双链跳 N 层，只看这条链条网络）
+  expandMarks: false, // 标记节点默认作为最终节点不展开子树；勾选「展开标记节点」后恢复完整双链
   focusRoot: null, // 聚焦根节点 id
   focusSet: null, // Set(nodeId)：聚焦模式下允许显示的节点
   rerootOnClick: false, // 聚焦模式下点其它节点是否换根（默认关：只查看详情）
@@ -3724,7 +3726,7 @@ function renderLinkNodeDetail(node) {
   meta.appendChild(make('span', '', `出链 ${node.out}`));
   meta.appendChild(make('span', '', `入链 ${node.in}`));
   meta.appendChild(make('span', '', `共 ${node.degree} 条双链`));
-  if (node.mark) meta.appendChild(make('span', '', '🏷 已打标记'));
+  if (node.mark) meta.appendChild(make('span', '', `🏷 ${data.expandMarks ? '已打标记（已展开子树）' : '最终节点 · 标记不展开子树'}`));
   meta.appendChild(make('span', '', isExt ? '↗ 属于其他文件' : `属于《${map.title || ''}》`));
   meta.dataset.tip = '双链有方向：→ 这个节点指向对方；← 对方指向它；⇄ 双向；行内 mindlink:// 链接用虚线 / ⇢。单击下面任意一行可选中并居中那个节点；双击节点或在主视图定位。';
   els.detail.appendChild(meta);
@@ -3872,7 +3874,7 @@ function renderStats() {
       if (c.bidirectionalLinks) text += ` · ${c.bidirectionalLinks} 条双向`;
       if (c.inlineLinks) text += ` · ${c.inlineLinks} 条行内`;
       if (c.truncated) text += ` · 全量 ${c.totalNodes} 节点 / ${c.totalLinks} 条，显示双链最密集部分`;
-      if (c.marked) text += ` · ${c.marked} 个 🏷 标记`;
+      if (c.marked) text += data.expandMarks ? ` · ${c.marked} 个 🏷 标记（已展开标记节点）` : ` · ${c.terminalNodes ?? c.marked} 个 🏷 最终节点（标记默认不展开子节点）`;
     }
   } else {
     const c = data.counts || {};
@@ -4245,6 +4247,11 @@ function bindEvents() {
     }
   });
 
+  els.expandMarks?.addEventListener('change', () => {
+    state.expandMarks = Boolean(els.expandMarks.checked);
+    if (state.scope === 'outline') loadGraph({ preserve: true, silent: true });
+  });
+
   els.scope.addEventListener('change', () => {
     const next = ['file', 'outline', 'domains'].includes(els.scope.value) ? els.scope.value : 'domains';
     if (next === state.scope) return;
@@ -4406,6 +4413,12 @@ function updateScopeControls() {
     if (opt) opt.disabled = !hasFile;
   }
   els.scope.value = state.scope;
+  if (els.expandMarks) {
+    els.expandMarks.checked = Boolean(state.expandMarks);
+    const wrap = els.expandMarks.closest('.g-marks');
+    if (wrap) wrap.classList.toggle('disabled', state.scope !== 'outline');
+    els.expandMarks.disabled = state.scope !== 'outline';
+  }
 }
 
 function updateNavUI() {
@@ -4436,7 +4449,8 @@ async function loadGraph({ preserve = false, notify = false, silent = false, ani
       const scope = state.scope;
       // 双击直达：URL 带 node 时让服务端把该节点也纳入双链图谱（即使它没有任何链接，也作为孤立节点返回）
       const nodeParam = scope === 'outline' && INIT_NODE_ID ? `&node=${encodeURIComponent(INIT_NODE_ID)}` : '';
-      const res = await fetch(`/api/graph?scope=${scope}&mapId=` + encodeURIComponent(state.mapId) + nodeParam);
+      const markParam = scope === 'outline' && state.expandMarks ? '&expandMarks=1' : '';
+      const res = await fetch(`/api/graph?scope=${scope}&mapId=` + encodeURIComponent(state.mapId) + nodeParam + markParam);
       if (res.status === 404) {
         if (!silent) toast('这个文件已不存在，回到全部星系总览');
         state.scope = 'domains';

@@ -21,6 +21,7 @@
           <option value="domains">全部文件 · 领域总览</option>
         </select>
       </label>
+      <label class="g-check g-marks" title="默认关闭：打了 🏷 标记的节点作为星空图谱的最终节点（不展开它的子树 / 不沿它继续向外展开双链），可大幅减小星图规模。勾选后可临时展开标记节点的子树（仅当前文件 · 双链图谱生效）。"><input id="gExpandMarks" type="checkbox"> 展开标记节点</label>
       <label class="g-check g-depth" title="聚焦时沿双链向外跳转的层数（1–6 层）">聚焦 <input id="gDepth" type="number" min="1" max="6" step="1" value="2"> 层</label>
       <button id="gBack" class="btn hidden" type="button" title="↑ 回到上一个文件 / 更大的星系（也可直接点画布上方层级路径里带 ↑ 的项跳回）">↑ 上层</button>
       <div class="g-actions">

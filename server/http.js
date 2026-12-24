@@ -589,7 +589,11 @@ export function createHttpServer(vault) {
         }
         if (scope === 'outline') {
           if (!mapId) return sendJson(res, 400, { error: '缺少 mapId' });
-          const g = vault.graph({ scope: 'outline', mapId, node: url.searchParams.get('node') || '' });
+          const g = vault.graph({
+            scope: 'outline', mapId,
+            node: url.searchParams.get('node') || '',
+            expandMarks: url.searchParams.get('expandMarks') === '1',
+          });
           return g ? sendJson(res, 200, g) : sendJson(res, 404, { error: '知识图谱不存在' });
         }
         if (scope === 'maps') return sendJson(res, 200, vault.graph({ scope: 'maps' }));
