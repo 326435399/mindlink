@@ -25,7 +25,7 @@ test('HTTP API：历史版本 /api/maps/:id/history 列表与 /history/restore �
       body: JSON.stringify({ title: '历史接口测试' }),
     }).then((r) => r.json());
     const map = await fetch(`${base}/api/maps/${created.id}`).then((r) => r.json());
-    // 第一次保存：覆盖创建时写下的初始文件 → .history 里留下「创建时的版本」
+    // 第一次保存：覆盖创建时写下的初始文件 → .history.git 里留下「创建时的版本」
     const saved = await fetch(`${base}/api/maps/${created.id}`, {
       method: 'PUT',
       headers: { 'Content-Type': 'application/json' },
@@ -59,7 +59,7 @@ test('HTTP API：历史版本 /api/maps/:id/history 列表与 /history/restore �
     });
     const r400 = await post(created.id, { snapshot: '../x.mind.json' });
     assert.equal(r400.status, 400);
-    const r404 = await post(created.id, { snapshot: '9999999999999-0000.mind.json' });
+    const r404 = await post(created.id, { snapshot: '9999999999999-0000' });
     assert.equal(r404.status, 404);
     const rMissing = await post('m_nope', { snapshot: hist.items[0].snapshot });
     assert.equal(rMissing.status, 404);

@@ -547,7 +547,7 @@ export function createHttpServer(vault) {
         return sendJson(res, 405, { error: 'Method Not Allowed' });
       }
 
-      // 历史版本：列出当前图在 vault/.history/ 里的旧版本快照，可一键恢复（恢复前自动把当前版本也存一份）
+      // 历史版本：列出当前图在 vault/.history.git 里的旧版本（git 仓库，保留 15 天），可一键恢复（恢复前自动把当前版本也存一份）
       const historyMatch = pathname.match(/^\/api\/maps\/([\w-]+)\/history$/);
       if (historyMatch) {
         if (method !== 'GET') return sendJson(res, 405, { error: 'Method Not Allowed' });

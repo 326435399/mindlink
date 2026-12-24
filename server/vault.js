@@ -11,12 +11,16 @@ export const FOLDERS_FILE = 'folders.json';
 // 软删除回收站：删除的脑图文件先移到这里（不进索引 / 搜索 / 备份），最多保留最近 TRASH_MAX 条
 export const TRASH_DIR = '.trash';
 const TRASH_MAX = 200;
-// 历史版本快照：覆盖写盘前把旧版本复制到 .history/<图ID>/<时间戳>-<序号>.mind.json（只写不读，不参与列表 / 搜索 / 导出 / 备份）
-export const HISTORY_DIR = '.history';
-const HISTORY_MIN_INTERVAL_MS = 60 * 1000; // 同一张图最多每分钟留 1 份快照
-const HISTORY_MAX_PER_MAP = 10; // 每张图最多保留最近 10 份
-const HISTORY_MAX_TOTAL = 300; // 全库最多 300 份
-const HISTORY_MAX_BYTES = 60 * 1024 * 1024; // 全库快照总大小上限 60MB
+// 历史版本：以 git 仓库（裸库 .history.git）保存快照，覆盖写盘前把旧版提交进 refs/snap/<图ID>/<时间戳>-<序号>
+// 只留最近 15 天：超期的引用自动删除并 git gc 回收；只写对象库，不参与列表 / 搜索 / 导出 / 备份
+export const HISTORY_DIR = '.history.git';
+export const HISTORY_RETENTION_DAYS = 15;
+const HISTORY_RETENTION_MS = HISTORY_RETENTION_DAYS * 24 * 60 * 60 * 1000;
+const HISTORY_MIN_INTERVAL_MS = 60 * 1000; // 同一张图最多每分钟留 1 个版本
+const HISTORY_GC_INTERVAL_MS = 24 * 60 * 60 * 1000; // 过期引用清理 / gc 最多每天做一次（启动后首次保存或查看列表时触发）
+const HISTORY_IDENTITY = 'Neuron <neuron@127.0.0.1>';
+const HISTORY_GIT_TIMEOUT_MS = 15000;
+const HISTORY_GC_TIMEOUT_MS = 60000;
 const BACKUP_MANIFEST = 'mindlink-backup.json';
 // 元信息索引缓存（不参与导出/备份）：启动时按文件 mtime+size 校验，未变动的文件只读索引、不解析整份脑图
 const INDEX_FILE = '.neuron-index.json';
@@ -731,14 +735,17 @@ export class Vault {
     this.dir = path.resolve(dir);
     fs.mkdirSync(this.dir, { recursive: true });
     this.assetsDir = path.join(this.dir, 'assets');
-    // 历史版本快照参数（默认见 HISTORY_* 常量；单测可传小值：historyMinIntervalMs / historyMaxPerMap / historyMaxTotal / historyMaxBytes）
+    // 历史版本（git）参数：默认见 HISTORY_* 常量；单测可传 historyMinIntervalMs / historyRetentionMs / historyGcIntervalMs / historyNow（注入时钟）
     const opt = (v, d) => (v === undefined || v === null ? d : v);
     this._historyMinInterval = Math.max(0, Number(opt(opts.historyMinIntervalMs, HISTORY_MIN_INTERVAL_MS)) || 0);
-    this._historyMaxPerMap = Math.max(1, Number(opt(opts.historyMaxPerMap, HISTORY_MAX_PER_MAP)) || 1);
-    this._historyMaxTotal = Math.max(1, Number(opt(opts.historyMaxTotal, HISTORY_MAX_TOTAL)) || 1);
-    this._historyMaxBytes = Math.max(1, Number(opt(opts.historyMaxBytes, HISTORY_MAX_BYTES)) || 1);
-    this._historyLast = new Map(); // 图ID -> 最近一次快照时间（ms），免去每次写盘都扫 .history
+    this._historyRetention = Math.max(1, Number(opt(opts.historyRetentionMs, HISTORY_RETENTION_MS)) || 1);
+    this._historyGcInterval = Math.max(0, Number(opt(opts.historyGcIntervalMs, HISTORY_GC_INTERVAL_MS)) || 0);
+    this._historyNow = typeof opts.historyNow === 'function' ? opts.historyNow : () => Date.now();
+    this._historyLast = new Map(); // 图ID -> 最近一次快照时间（ms），免去每次保存都查 refs
     this._historySeq = 0;
+    this._historyRepoReady = false; // 是否已确认 .history.git 可用
+    this._historyDisabled = false; // git 不可用 / 仓库路径被占用：本次进程内停用（只 warn 一次，不影响保存）
+    this._historyLastPrune = -Infinity; // 上次过期清理时间（ms）
     this.maps = new Map(); // id -> record（含 fileName；data 为按需读取的惰性属性，见 _attachData）
     this.folders = new Set(); // 分类文件夹路径（"学习/Unity" 形式，已展开所有上级）
     this.corruptFiles = []; // 解析失败被跳过的 .mind.json（loadAll 时收集；供 /api/health 与启动提示，原文件不动）
@@ -1434,9 +1441,75 @@ export class Vault {
     );
   }
 
+  /** 历史版本仓库目录（裸库 .history.git：对象与 refs 都在这里，不往库根目录放文件） */
+  _historyRepo() {
+    return path.join(this.dir, HISTORY_DIR);
+  }
+
+  /** 仓库是否已初始化过（读路径用：只查看历史时不会顺手创建目录） */
+  _historyRepoPresent() {
+    try { return fs.statSync(path.join(this._historyRepo(), 'HEAD')).isFile(); } catch { return false; }
+  }
+
+  /** 调用 git：统一 --git-dir 指向库内 .history.git（windowsHide 防闪黑窗，禁交互提示） */
+  _historyGit(args, input, { timeout = HISTORY_GIT_TIMEOUT_MS } = {}) {
+    const res = spawnSync('git', ['--git-dir', this._historyRepo(), ...args], {
+      input,
+      encoding: 'utf8',
+      maxBuffer: 128 * 1024 * 1024,
+      windowsHide: true,
+      timeout,
+      cwd: this.dir,
+      env: { ...process.env, GIT_TERMINAL_PROMPT: '0' },
+    });
+    if (res.error) throw res.error;
+    return res;
+  }
+
+  /** 确保 .history.git 裸库存在（首次保存时才初始化）；失败则本次进程内停用历史并警告一次 */
+  _historyEnsureRepo() {
+    if (this._historyRepoReady) return true;
+    if (this._historyDisabled) return false;
+    try {
+      const repo = this._historyRepo();
+      let st = null;
+      try { st = fs.statSync(repo); } catch { /* 还没建过 */ }
+      if (st && !st.isDirectory()) throw new Error('仓库路径被同名文件占用');
+      const res = this._historyGit(['init', '--bare', '--quiet']);
+      if (res.status !== 0) throw new Error((res.stderr || '').trim() || 'git init 失败');
+      this._historyRepoReady = true;
+      return true;
+    } catch (err) {
+      this._historyDisabled = true;
+      try { console.warn(`[vault] 历史版本不可用（不影响保存）：${err.message}`); } catch { /* ignore */ }
+      return false;
+    }
+  }
+
+  /** 某张图已有最新版本的时间戳（ms；重启后据此继续遵守最小间隔） */
+  _latestHistoryTs(id) {
+    if (!this._historyRepoPresent()) return null;
+    let out;
+    try {
+      const res = this._historyGit(['for-each-ref', '--format=%(refname)', `refs/snap/${id}/`]);
+      if (res.status !== 0) return null;
+      out = res.stdout;
+    } catch { return null; }
+    let max = null;
+    for (const line of out.split('\n')) {
+      const m = /^refs\/snap\/[^/]+\/(\d+)-\d+$/.exec(line.trim());
+      if (!m) continue;
+      const ts = Number(m[1]);
+      if (max == null || ts > max) max = ts;
+    }
+    return max;
+  }
+
   /**
-   * 覆盖写盘前把旧文件复制进 .history；失败只在控制台提示，绝不影响正常保存（历史只是额外保险）。
-   * force=true 忽略最小间隔（恢复历史版本前强制保留当前版本）。返回是否已保留 / 无需保留（false = 没保住：过大或写入失败）。
+   * 覆盖写盘前把磁盘上的旧版本存进 git：一个快照 = 一个无父提交（refs/snap/<图ID>/<时间戳>-<序号>），
+   * 提交说明存元信息（图ID / 标题 / 节点数 / 字节数），git 负责去重压缩；保留 15 天由 _pruneHistory 清理。
+   * force=true 忽略最小间隔（恢复历史版本前强制保留当前版本）。返回是否已保留 / 无需保留（false = 没保住）。
+   * 任何失败只 console.warn，绝不影响正常保存（历史只是额外保险）。
    */
   _snapshotHistory(rec, full, { force = false } = {}) {
     try {
@@ -1444,26 +1517,42 @@ export class Vault {
       if (!/^[\w-]+$/.test(id)) return false; // 只接受安全 ID，杜绝路径穿越
       let stat;
       try { stat = fs.statSync(full); } catch { return true; } // 新文件：还没有旧版本可保
-      if (!stat.isFile() || stat.size === 0) return true; // 空文件（例如上次写到一半）不值得占快照名额
-      if (stat.size > this._historyMaxBytes) return false; // 单份就超过全库预算：不占名额，避免刚拍完又被立刻清掉
-      const now = Date.now();
-      let last = this._historyLast.get(id);
-      if (last == null) last = this._latestHistoryTs(id);
-      if (!force && last != null && now - last < this._historyMinInterval) return true;
-      const mapDir = path.join(this._historyRoot(), id);
-      fs.mkdirSync(mapDir, { recursive: true });
-      const seq = String(this._historySeq++ % 10000).padStart(4, '0');
-      const snap = path.join(mapDir, `${now}-${seq}${MAP_EXT}`);
-      const tmp = `${snap}.tmp-${process.pid}-${Date.now()}`;
+      if (!stat.isFile() || stat.size === 0) return true; // 空文件（例如上次写到一半）不值得存
+      let content;
+      let parsed;
       try {
-        fs.copyFileSync(full, tmp);
-        fs.renameSync(tmp, snap);
-      } catch (err) {
-        try { fs.rmSync(tmp, { force: true }); } catch { /* ignore */ }
-        throw err;
+        content = fs.readFileSync(full);
+        parsed = JSON.parse(content.toString('utf8'));
+      } catch { return true; } // 旧文件损坏 / 读不出：不把坏内容记进历史
+      if (!parsed?.data?.nodeData) return true;
+      if (parsed.id && String(parsed.id) !== id) return true; // 别的图的内容混进这个文件名：不当作本图历史
+      if (!this._historyEnsureRepo()) return false;
+      const now = this._historyNow();
+      let last = this._historyLast.get(id);
+      if (last == null) {
+        last = this._latestHistoryTs(id);
+        if (last != null) this._historyLast.set(id, last);
       }
+      if (!force && last != null && now - last < this._historyMinInterval) return true;
+      const metaBuf = Buffer.from(JSON.stringify({
+        id,
+        title: String(parsed.title || '未命名'),
+        nodeCount: countNodes(parsed.data.nodeData),
+        size: content.length,
+      }), 'utf8');
+      const seq = String(this._historySeq++ % 10000).padStart(4, '0');
+      const ref = `refs/snap/${id}/${now}-${seq}`;
+      const sec = Math.floor(now / 1000);
+      const stream = Buffer.concat([
+        Buffer.from('feature done\n'),
+        Buffer.from(`blob\nmark :1\ndata ${content.length}\n`), content, Buffer.from('\n'),
+        Buffer.from(`commit ${ref}\ncommitter ${HISTORY_IDENTITY} ${sec} +0800\ndata ${metaBuf.length}\n`), metaBuf, Buffer.from('\n'),
+        Buffer.from(`M 100644 :1 ${id}.mind.json\n\ndone\n`),
+      ]);
+      const res = this._historyGit(['fast-import', '--quiet'], stream);
+      if (res.status !== 0) throw new Error((res.stderr || '').trim() || 'git fast-import 失败');
       this._historyLast.set(id, now);
-      this._pruneHistory(id);
+      this._pruneHistory(now);
       return true;
     } catch (err) {
       try { console.warn(`[vault] 历史版本快照失败（不影响保存）: ${err.message}`); } catch { /* ignore */ }
@@ -1471,97 +1560,78 @@ export class Vault {
     }
   }
 
-  _historyRoot() {
-    return path.join(this.dir, HISTORY_DIR);
-  }
-
-  /** 某张图已有最新快照的时间戳（重启后据此继续遵守最小间隔） */
-  _latestHistoryTs(id) {
-    let names;
-    try { names = fs.readdirSync(path.join(this._historyRoot(), id)); } catch { return null; }
-    let max = null;
-    for (const name of names) {
-      const m = /^(\d+)-\d+\.mind\.json$/.exec(name);
-      if (m) { const ts = Number(m[1]); if (max == null || ts > max) max = ts; }
-    }
-    return max;
-  }
-
-  /** 历史快照清理：单图保留最近 N 份；全库再按「数量 + 总字节」上限从最旧的清起 */
-  _pruneHistory(mapId) {
-    const root = this._historyRoot();
-    const snapRe = /^(\d+)-\d+\.mind\.json$/;
-    const mapDir = path.join(root, mapId);
+  /** 删除超过保留期（默认 15 天）的历史引用并 git gc 回收对象；最多每 HISTORY_GC_INTERVAL_MS 一次，失败只警告 */
+  _pruneHistory(now) {
+    if (now - this._historyLastPrune < this._historyGcInterval) return;
+    this._historyLastPrune = now;
+    if (!this._historyRepoPresent()) return;
+    const cutoff = now - this._historyRetention;
     try {
-      const names = fs.readdirSync(mapDir);
-      const snaps = names.filter((n) => snapRe.test(n)).sort();
-      for (const name of snaps.slice(0, Math.max(0, snaps.length - this._historyMaxPerMap))) {
-        try { fs.rmSync(path.join(mapDir, name), { force: true }); } catch { /* 清理失败不影响保存 */ }
+      const res = this._historyGit(['for-each-ref', '--format=%(refname)', 'refs/snap/']);
+      if (res.status !== 0) return;
+      const expired = [];
+      for (const line of res.stdout.split('\n')) {
+        const ref = line.trim();
+        const m = /^refs\/snap\/[^/]+\/(\d+)-\d+$/.exec(ref);
+        if (m && Number(m[1]) < cutoff) expired.push(ref);
       }
-    } catch { /* ignore */ }
-    let dirs;
-    try { dirs = fs.readdirSync(root, { withFileTypes: true }).filter((d) => d.isDirectory()); } catch { return; }
-    const all = [];
-    let totalBytes = 0;
-    for (const d of dirs) {
-      const dp = path.join(root, d.name);
-      let names;
-      try { names = fs.readdirSync(dp); } catch { continue; }
-      for (const name of names) {
-        const m = snapRe.exec(name);
-        if (!m) continue;
-        try {
-          const st = fs.statSync(path.join(dp, name));
-          totalBytes += st.size;
-          all.push({ file: path.join(dp, name), ts: Number(m[1]), size: st.size });
-        } catch { /* ignore */ }
-      }
-    }
-    if (all.length <= this._historyMaxTotal && totalBytes <= this._historyMaxBytes) return;
-    all.sort((a, b) => a.ts - b.ts || a.file.localeCompare(b.file));
-    let count = all.length;
-    for (const item of all) {
-      if (count <= this._historyMaxTotal && totalBytes <= this._historyMaxBytes) break;
-      try {
-        fs.rmSync(item.file, { force: true });
-        count -= 1;
-        totalBytes -= item.size;
-      } catch { /* ignore */ }
+      if (!expired.length) return;
+      const del = this._historyGit(['update-ref', '--stdin'], expired.map((r) => `delete ${r}\n`).join(''));
+      if (del.status !== 0) throw new Error((del.stderr || '').trim() || 'git update-ref 失败');
+      const gc = this._historyGit(['gc', '--prune=now', '--quiet'], undefined, { timeout: HISTORY_GC_TIMEOUT_MS });
+      if (gc.status !== 0) throw new Error((gc.stderr || '').trim() || 'git gc 失败');
+    } catch (err) {
+      try { console.warn(`[vault] 清理过期历史版本失败（不影响保存）: ${err.message}`); } catch { /* ignore */ }
     }
   }
 
-  /** 某张图的历史版本列表（新 → 旧）；只列完整可解析的快照，损坏 / 无关文件跳过 */
+  /** 某张图的历史版本列表（新 → 旧）；只列 15 天内的有效快照，过期 / 损坏 / 不匹配的条目跳过 */
   listHistory(mapId) {
     const id = String(mapId || '');
     if (!this.maps.has(id)) throw Object.assign(new Error('脑图不存在'), { status: 404 });
-    const mapDir = path.join(this._historyRoot(), id);
-    let names;
-    try { names = fs.readdirSync(mapDir); } catch { return []; }
-    const out = [];
-    for (const name of names) {
-      const m = /^(\d+)-\d+\.mind\.json$/.exec(name);
-      if (!m) continue;
-      const full = path.join(mapDir, name);
-      let stat;
-      try { stat = fs.statSync(full); if (!stat.isFile()) continue; } catch { continue; }
-      let parsed;
-      try { parsed = JSON.parse(fs.readFileSync(full, 'utf8')); } catch { continue; }
-      if (!parsed?.data?.nodeData) continue;
-      if (parsed.id && String(parsed.id) !== id) continue; // 别的图的快照混进来不列出（也不能恢复）
-      out.push({
-        snapshot: name,
-        savedAt: new Date(Number(m[1])).toISOString(),
-        size: stat.size,
-        title: String(parsed.title || '未命名'),
-        nodeCount: countNodes(parsed.data.nodeData),
+    if (!this._historyRepoPresent()) return [];
+    let out;
+    try {
+      const res = this._historyGit([
+        'for-each-ref',
+        '--format=%(refname)%09%(committerdate:unix)%09%(contents:subject)',
+        `refs/snap/${id}/`,
+      ]);
+      if (res.status !== 0) return [];
+      out = res.stdout;
+    } catch { return []; }
+    const now = this._historyNow();
+    const cutoff = now - this._historyRetention;
+    const items = [];
+    for (const line of out.split('\n')) {
+      if (!line) continue;
+      const m = /^refs\/snap\/([^/]+)\/(\d+)-(\d+)\t([^\t]*)\t(.*)$/.exec(line);
+      if (!m || m[1] !== id) continue;
+      const ts = Number(m[2]);
+      const seq = Number(m[3]);
+      if (!Number.isFinite(ts) || ts < cutoff) continue; // 超过 15 天：不再列出（磁盘回收见 _pruneHistory）
+      let meta;
+      try { meta = JSON.parse(m[5]); } catch { continue; }
+      if (!meta || String(meta.id || '') !== id || typeof meta.title !== 'string' || !Number.isFinite(meta.nodeCount) || !Number.isFinite(meta.size)) continue;
+      items.push({
+        snapshot: `${m[2]}-${m[3]}`,
+        savedAt: new Date(ts).toISOString(),
+        size: meta.size,
+        title: meta.title,
+        nodeCount: meta.nodeCount,
+        _ts: ts,
+        _seq: seq,
       });
     }
-    return out.sort((a, b) => b.snapshot.localeCompare(a.snapshot));
+    this._pruneHistory(now); // 查看列表时也触发一次过期清理（受每日节流约束）
+    return items
+      .sort((a, b) => b._ts - a._ts || b._seq - a._seq)
+      .map(({ _ts, _seq, ...rest }) => rest);
   }
 
   /**
-   * 把某张图恢复到指定历史快照的内容（节点树 / 标题 / 链接 / 书签）。
-   * 恢复前先把「当前版本」强制存进 .history（不受最小间隔限制），所以恢复本身也能再退回去；
+   * 把某张图恢复到指定历史版本的内容（节点树 / 标题 / 链接 / 书签）。
+   * 恢复前先把「当前版本」强制存进 git 历史（不受最小间隔限制），所以恢复本身也能再退回去；
    * 当前版本没能保留下来时拒绝恢复（500），避免当前内容白丢。
    */
   restoreHistory(mapId, snapshotInput) {
@@ -1569,19 +1639,32 @@ export class Vault {
     const rec = this.maps.get(id);
     if (!rec) throw Object.assign(new Error('脑图不存在'), { status: 404 });
     const snap = String(snapshotInput || '');
-    // 只接受 .history/<图ID>/ 下的快照文件名（固定格式，杜绝路径穿越）
-    if (!/^\d+-\d+\.mind\.json$/.test(snap)) throw Object.assign(new Error('无效的历史版本'), { status: 400 });
-    const from = path.join(this._historyRoot(), id, snap);
-    let stat;
-    try { stat = fs.statSync(from); } catch { throw Object.assign(new Error('历史版本不存在（可能已被清理）'), { status: 404 }); }
-    if (!stat.isFile()) throw Object.assign(new Error('历史版本不存在（可能已被清理）'), { status: 404 });
+    // 只接受 refs/snap/<图ID>/<时间戳>-<序号> 的版本标识（纯数字 + 连字符，杜绝任意 ref / 路径）
+    if (!/^\d+-\d+$/.test(snap)) throw Object.assign(new Error('无效的历史版本'), { status: 400 });
+    const ts = Number(snap.split('-')[0]);
+    const now = this._historyNow();
+    const gone = () => Object.assign(new Error('历史版本不存在（可能已超过 15 天保留期被清理）'), { status: 404 });
+    if (!Number.isFinite(ts) || ts < now - this._historyRetention) throw gone();
+    if (!this._historyRepoPresent()) throw gone();
+    const ref = `refs/snap/${id}/${snap}`;
+    let exists;
+    let show;
+    try {
+      exists = this._historyGit(['rev-parse', '--verify', '--quiet', `${ref}^{commit}`]);
+      if (!exists || exists.status !== 0) throw gone();
+      show = this._historyGit(['cat-file', '-p', `${ref}:${id}.mind.json`]);
+    } catch (err) {
+      if (err && err.status) throw err;
+      throw Object.assign(new Error('无法读取历史版本（git 不可用）：' + (err?.message || err)), { status: 500 });
+    }
+    if (show.status !== 0) throw Object.assign(new Error('历史版本文件已损坏，无法恢复'), { status: 400 });
     let parsed;
-    try { parsed = JSON.parse(fs.readFileSync(from, 'utf8')); } catch { throw Object.assign(new Error('历史版本文件已损坏，无法恢复'), { status: 400 }); }
+    try { parsed = JSON.parse(show.stdout); } catch { throw Object.assign(new Error('历史版本文件已损坏，无法恢复'), { status: 400 }); }
     if (!parsed?.data?.nodeData) throw Object.assign(new Error('历史版本内容不完整，无法恢复'), { status: 400 });
     if (parsed.id && String(parsed.id) !== id) throw Object.assign(new Error('历史版本与当前文件不匹配，未恢复'), { status: 400 });
     const kept = this._snapshotHistory(rec, path.join(this.dir, rec.fileName), { force: true });
     if (!kept) {
-      throw Object.assign(new Error('恢复前没能把当前版本存入历史（可能文件过大或 .history 不可写），为避免当前内容丢失未执行恢复'), { status: 500 });
+      throw Object.assign(new Error('恢复前没能把当前版本存入历史（git 历史版本不可用），为避免当前内容丢失未执行恢复'), { status: 500 });
     }
     const saved = this.save(
       id,
@@ -1591,7 +1674,7 @@ export class Vault {
         links: parsed.links && typeof parsed.links === 'object' ? parsed.links : {},
         bookmarks: Array.isArray(parsed.bookmarks) ? parsed.bookmarks : [],
       },
-      { skipHistorySnapshot: true } // 上面已强制拍过当前版本，这次写盘不用再拍
+      { skipHistorySnapshot: true } // 上面已强制存过当前版本，这次写盘不用再存
     );
     return { ...saved, restoredFrom: snap };
   }

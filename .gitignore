@@ -15,3 +15,4 @@ vault/.neuron-*.json*
 # 数据目录里的运行时回收站 / 历史版本快照（用户本地数据，不提交）
 vault/.trash/
 vault/.history/
+vault/.history.git/
