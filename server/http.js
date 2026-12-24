@@ -465,6 +465,39 @@ export function createHttpServer(vault, options = {}) {
         });
       }
 
+      // ---------- 自定义模板（vault/.templates，保存当前知识图谱结构为模板） ----------
+      if (pathname === '/api/templates') {
+        if (method === 'GET') {
+          return sendJson(res, 200, { templates: vault.listTemplates ? vault.listTemplates() : [] });
+        }
+        if (method === 'POST') {
+          try {
+            const body = await readJson(req).catch(() => null);
+            if (!body || typeof body !== 'object') return sendJson(res, 400, { error: '请求内容无效' });
+            if (typeof vault.saveTemplate !== 'function') return sendJson(res, 501, { error: '当前库不支持自定义模板' });
+            const tpl = vault.saveTemplate(body);
+            const meta = vault._templateMetaOf(tpl);
+            broadcast({ type: 'templates-changed' }, clientOf(req));
+            return sendJson(res, 201, { ok: true, template: meta });
+          } catch (err) {
+            return sendJson(res, err?.status || 500, { error: err?.message || '保存模板失败' });
+          }
+        }
+      }
+      if (pathname.startsWith('/api/templates/')) {
+        const tid = decodeURIComponent(pathname.slice('/api/templates/'.length));
+        if (method === 'GET') {
+          const tpl = vault.getTemplate ? vault.getTemplate(tid) : null;
+          if (!tpl) return sendJson(res, 404, { error: '模板不存在' });
+          return sendJson(res, 200, { ok: true, template: tpl });
+        }
+        if (method === 'DELETE') {
+          const okDel = vault.deleteTemplate ? vault.deleteTemplate(tid) : false;
+          if (!okDel) return sendJson(res, 404, { error: '模板不存在' });
+          broadcast({ type: 'templates-changed' }, clientOf(req));
+          return sendJson(res, 200, { ok: true });
+        }
+      }
       if (pathname === '/api/maps') {
         if (method === 'GET') return sendJson(res, 200, { maps: vault.list(), folders: vault.listFolders() });
         if (method === 'POST') {

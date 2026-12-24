@@ -13,6 +13,22 @@ function el(tag, cls, text) {
   if (text !== undefined) node.textContent = text;
   return node;
 }
+// 面板类型图标支持 soft-clay：kind.icon 写成 'wi-xxx' 时渲染成 clay 图标（/static/icons/ui-xxx.png），否则原样文字
+function paintIco(node, icon) {
+  const s = String(icon || '');
+  if (/^wi-[a-z-]+$/.test(s)) { node.textContent = ''; node.classList.add('wi', s); }
+  else node.textContent = s || '▦';
+}
+function icoEl(cls, icon) {
+  const node = el('span', cls);
+  paintIco(node, icon);
+  return node;
+}
+function wiIco(name) {
+  const node = el('span', 'wi wi-' + name + ' no-mr');
+  node.setAttribute('aria-hidden', 'true');
+  return node;
+}
 function clamp(v, lo, hi) { return Math.min(hi, Math.max(lo, v)); }
 function uid(prefix) {
   return prefix + Date.now().toString(36).slice(-4) + Math.random().toString(36).slice(2, 6);
@@ -355,10 +371,11 @@ export function createDock({
     const tab = el('div', 'dock-tab' + (group.active === panel.id ? ' active' : ''));
     tab.dataset.tabPanel = panel.id;
     tab.title = `${panel.title} · 按住拖动可停靠分屏（拖到边缘左右上下分屏 / 中间合并成标签页 / 拖出窗口变浮动窗）`;
-    tab.appendChild(el('span', 'dt-ico', panel.icon || kindDef(panel.kind).icon || '▦'));
+    tab.appendChild(icoEl('dt-ico', panel.icon || kindDef(panel.kind).icon || '▦'));
     tab.appendChild(el('span', 'dt-label', panel.title));
     if (canDetach(panel)) {
-      const det = el('button', 'dt-btn dt-detach', '⧉');
+      const det = el('button', 'dt-btn dt-detach');
+      det.appendChild(wiIco('external'));
       det.type = 'button';
       det.title = '变成独立窗口';
       det.addEventListener('pointerdown', (e) => e.stopPropagation());
@@ -366,7 +383,8 @@ export function createDock({
       tab.appendChild(det);
     }
     if (panel.closable) {
-      const close = el('button', 'dt-btn dt-close', '×');
+      const close = el('button', 'dt-btn dt-close');
+      close.appendChild(wiIco('close'));
       close.type = 'button';
       close.title = '关闭面板';
       close.addEventListener('pointerdown', (e) => e.stopPropagation());
@@ -451,22 +469,25 @@ export function createDock({
     const f = el('div', 'dock-float');
     f.dataset.panel = p.id;
     const head = el('div', 'dock-float-head');
-    head.appendChild(el('span', 'df-ico', p.icon || kindDef(p.kind).icon || '▦'));
+    head.appendChild(icoEl('df-ico', p.icon || kindDef(p.kind).icon || '▦'));
     head.appendChild(el('span', 'df-title', p.title));
-    const dockBtn = el('button', 'df-btn df-dock', '⧉');
+    const dockBtn = el('button', 'df-btn df-dock');
+    dockBtn.appendChild(wiIco('home'));
     dockBtn.type = 'button'; dockBtn.title = '停靠回主窗口（也可把标题栏拖到视口边缘分屏 / 中间合并成标签页）';
     dockBtn.addEventListener('pointerdown', (e) => e.stopPropagation());
     dockBtn.addEventListener('click', () => dockApi.dock(p.id));
     head.appendChild(dockBtn);
     if (canDetach(p)) {
-      const pop = el('button', 'df-btn df-pop', '↗');
+      const pop = el('button', 'df-btn df-pop');
+      pop.appendChild(wiIco('external'));
       pop.type = 'button'; pop.title = '变成独立窗口';
       pop.addEventListener('pointerdown', (e) => e.stopPropagation());
       pop.addEventListener('click', () => detachPanel(p.id));
       head.appendChild(pop);
     }
     if (p.closable) {
-      const close = el('button', 'df-btn df-close', '×');
+      const close = el('button', 'df-btn df-close');
+      close.appendChild(wiIco('close'));
       close.type = 'button'; close.title = '关闭';
       close.addEventListener('pointerdown', (e) => e.stopPropagation());
       close.addEventListener('click', () => closePanel(p.id));
@@ -850,7 +871,7 @@ export function createDock({
         document.body.classList.add('docking-drag');
         const p = panels.get(panelId);
         ghost = el('div', 'dock-drag-ghost');
-        ghost.appendChild(el('span', 'dg-ico', p?.icon || '▦'));
+        ghost.appendChild(icoEl('dg-ico', p?.icon || '▦'));
         ghost.appendChild(el('span', 'dg-label', p?.title || '面板'));
         document.body.appendChild(ghost);
       }

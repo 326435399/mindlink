@@ -23,10 +23,10 @@
       </label>
       <label class="g-check g-marks" title="默认关闭：打了 🏷 标记的节点作为星空图谱的最终节点（不展开它的子树 / 不沿它继续向外展开双链），可大幅减小星图规模。勾选后可临时展开标记节点的子树（仅当前文件 · 双链图谱生效）。"><input id="gExpandMarks" type="checkbox"> 展开标记节点</label>
       <label class="g-check g-depth" title="聚焦时沿双链向外跳转的层数（1–6 层）">聚焦 <input id="gDepth" type="number" min="1" max="6" step="1" value="2"> 层</label>
-      <button id="gBack" class="btn hidden" type="button" title="↑ 回到上一个文件 / 更大的星系（也可直接点画布上方层级路径里带 ↑ 的项跳回）">↑ 上层</button>
+      <button id="gBack" class="btn hidden" type="button" title="回到上一个文件 / 更大的星系（也可直接点画布上方层级路径里带箭头的项跳回）"><span class="wi wi-back wi-up"></span>上层</button>
       <div class="g-actions">
-        <button id="gDock" class="btn" type="button" title="把当前星空图谱作为面板拼进主窗口（像 Unity 一样停靠 / 分屏，可随时再拖出成独立窗口）">⧉ 拼入主窗口</button>
-        <button id="gFocus" class="btn" type="button" title="从选中节点出发，沿双链跳转 N 层，只显示这条链条网络（Esc 退出）">🎯 聚焦</button>
+        <button id="gDock" class="btn" type="button" title="把当前星空图谱作为面板拼进主窗口（像 Unity 一样停靠 / 分屏，可随时再拖出成独立窗口）"><span class="wi wi-copy"></span>拼入主窗口</button>
+        <button id="gFocus" class="btn" type="button" title="从选中节点出发，沿双链跳转 N 层，只显示这条链条网络（Esc 退出）"><span class="wi wi-target"></span>聚焦</button>
         <button id="gFit" class="btn" type="button" title="把当前显示的内容适配进视野 (F)">适应</button>
         <button id="gRefresh" class="btn" type="button" title="重新读取最新的文件与链接">刷新</button>
       </div>

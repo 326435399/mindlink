@@ -31,7 +31,7 @@ import {
   decodeSubtitleBytes,
   normalizeSubtitleText,
 } from '/static/video-study.js';
-import { PERSONAL_TEMPLATES, buildTemplateData } from '/static/templates.js';
+import { PERSONAL_TEMPLATES, buildTemplateData, cloneTemplateData, remapTemplateLinks, stripTemplateData } from '/static/templates.js';
 import { createDock } from '/static/dock.js';
 import {
   MATERIAL_ACTIONS,
@@ -82,6 +82,7 @@ const els = {
   brand: $('brand'),
   btnSave: $('btnSave'),
   btnFile: $('btnFile'),
+  btnTemplate: $('btnTemplate'),
   btnOrganize: $('btnOrganize'),
   btnOpenWin: $('btnOpenWin'),
   btnHelpWin: $('btnHelpWin'),
@@ -306,6 +307,69 @@ function make(tag, className, text) {
   return node;
 }
 
+// ---------------- 界面 soft-clay 图标（/static/icons/ui-*.png，见 style.css .wi） ----------------
+function wi(name, extra = '') {
+  const s = document.createElement('span');
+  s.className = 'wi wi-' + name + (extra ? ' ' + extra : '');
+  s.setAttribute('aria-hidden', 'true');
+  return s;
+}
+/** 给按钮 / 菜单项设置「图标 + 文字」（不把 emoji 塞进文案） */
+function setWiText(el, name, text) {
+  if (!el) return;
+  el.textContent = '';
+  if (name) el.appendChild(wi(name));
+  el.appendChild(document.createTextNode(text || ''));
+}
+const EMOJI_TO_WI = {
+  '🆕': 'folder-plus', '🧩': 'bookmark', '📂': 'folder', '🗂': 'folder', '📥': 'download',
+  '💾': 'download', '📄': 'doc', '📝': 'md', '🕘': 'refresh', '🗑': 'trash',
+  '🔗': 'link', '🪟': 'external', '🌐': 'globe', '🎖': 'bookmark', '🏷': 'tag',
+  '✦': 'sparkle', '📦': 'package', '▶': 'play', '👁': 'eye', '🔍': 'eye',
+  '📋': 'copy', '✏️': 'pencil', '✏': 'pencil', '↗': 'external', '📁': 'folder',
+  '📌': 'pin', '📍': 'pin', '✎': 'pencil', '⇄': 'swap', '⬇': 'download',
+  '×': 'close', '＋': 'plus', '+': 'plus', '🏠': 'home', '🗒': 'doc', '📚': 'bookmark',
+  '🎓': 'bookmark', '🧭': 'sparkle', '✅': 'play', '📷': 'image', '💬': 'doc',
+  '🔁': 'refresh', '⤢': 'external', '⧉': 'copy', '🖼': 'image', '🎬': 'video', '🎵': 'audio',
+  '📕': 'pdf', '📘': 'word', '📎': 'doc', '🚀': 'play', '🕸': 'globe', '📖': 'md',
+  '🧠': 'target', '◀': 'back', '▶': 'forward', '⤒': 'download', '⤓': 'download',
+  '🔊': 'volume', '🔇': 'mute', '⛶': 'expand', '⏸': 'pause', '⇤': 'back', '⇥': 'forward',
+  '🔖': 'bookmark', '📍': 'pin', '💬': 'doc', '🔁': 'refresh', '📷': 'image', '✕': 'close',
+};
+/** 菜单行左侧图标：emoji → soft-clay 图标（未知 emoji 仍原样显示） */
+function menuIconEl(emoji, cls = '') {
+  const w = EMOJI_TO_WI[emoji];
+  const el = make('span', 'menu-wi' + (cls ? ' ' + cls : ''));
+  if (w) el.appendChild(wi(w, 'no-mr'));
+  else el.textContent = emoji || '';
+  return el;
+}
+
+// 文本开头若是已知 emoji 图标，就换成 soft-clay 图标 + 剩余文字（供菜单 / 资料工具条 / 视频学习工具等复用）
+const LEADING_EMOJI_KEYS = Object.keys(EMOJI_TO_WI).sort((a, b) => b.length - a.length);
+function splitLeadingEmoji(text) {
+  const raw = String(text ?? '');
+  for (const key of LEADING_EMOJI_KEYS) {
+    if (!raw.startsWith(key)) continue;
+    const nextCh = raw.charAt(key.length);
+    // 只在 emoji 后是空白 / 中文 / 字母 / 结尾时替换，避免把「×」等符号误当图标
+    if (!nextCh || /[\sA-Za-z\u4e00-\u9fff]/.test(nextCh)) {
+      return { icon: EMOJI_TO_WI[key], rest: raw.slice(key.length).replace(/^\s+/, '') };
+    }
+  }
+  return { icon: '', rest: raw };
+}
+/** 把「图标 + 文字」填进按钮 / 菜单项（兼容带旧 emoji 前缀的文案；没前缀时用 fallback 图标名） */
+function setIconLabel(el, text, fallbackIcon) {
+  if (!el) return;
+  const { icon, rest } = splitLeadingEmoji(text);
+  const name = icon || fallbackIcon;
+  el.textContent = '';
+  if (name) el.appendChild(wi(name, 'no-mr'));
+  const body = rest || (icon ? '' : String(text ?? ''));
+  if (body) el.appendChild(document.createTextNode(body));
+}
+
 // ---------------- 统一打开约定（主窗口 / 参考窗共用） ----------------
 // 单击 = 内置查看 / 播放 / 跳转；Shift+单击 = 用系统默认程序打开（本地附件）或用浏览器打开网页；右键 = 更多菜单
 async function openExternally(url, title = '') {
@@ -465,13 +529,14 @@ function renderLibCrumb(q) {
   els.libCrumb.innerHTML = '';
   const segs = state.libFolder ? state.libFolder.split('/') : [];
   const addSeg = (label, path, isLast, home = false) => {
-    const btn = make('button', 'lc-seg' + (isLast ? ' current' : '') + (home ? ' lc-home' : ''), label);
+    const btn = make('button', 'lc-seg' + (isLast ? ' current' : '') + (home ? ' lc-home' : ''));
+    if (home) setWiText(btn, 'home', label); else btn.textContent = label;
     btn.type = 'button';
     btn.title = home ? '回到库根目录' : '打开「' + path + '」';
     if (!isLast) btn.addEventListener('click', () => enterLibFolder(path));
     els.libCrumb.appendChild(btn);
   };
-  addSeg(segs.length ? '🏠 全部' : '🏠 全部', '', segs.length === 0, true);
+  addSeg('全部', '', segs.length === 0, true);
   let acc = '';
   segs.forEach((seg, i) => {
     acc = acc ? `${acc}/${seg}` : seg;
@@ -484,34 +549,45 @@ function buildFolderRow(path, count, opts = {}) {
   const row = make('div', 'folder-item explorer' + (opts.up ? ' lib-up-row' : ''));
   row.dataset.folder = path;
   row.title = opts.up ? '返回上一级文件夹' : `${path}\n单击打开文件夹 · 可把知识图谱拖到这里归类`;
-  row.appendChild(make('span', 'fi-caret', opts.up ? '↰' : '›'));
-  row.appendChild(make('span', 'fi-ico', opts.up ? '⬆' : '📁'));
+  const caret = make('span', 'fi-caret');
+  if (!opts.up) caret.appendChild(wi('forward', 'no-mr')); // 「上一级」行只保留一个向上箭头图标
+  row.appendChild(caret);
+  const ico = make('span', 'fi-ico');
+  const icoWi = wi(opts.up ? 'back' : 'folder', 'no-mr');
+  if (opts.up) icoWi.classList.add('wi-up');
+  ico.appendChild(icoWi);
+  row.appendChild(ico);
   row.appendChild(make('span', 'fi-name', opts.up ? '上一级' : folderName(path)));
   if (!opts.up) {
     const isDefault = state.defaultFolder === path;
     if (isDefault) {
       row.classList.add('is-default');
-      const pin = make('span', 'fi-default', '📌');
+      const pin = make('span', 'fi-default');
+      pin.appendChild(wi('pin', 'no-mr'));
       pin.title = '默认知识库文件夹：之后新建的知识图谱默认放到这里';
       row.appendChild(pin);
     }
     row.appendChild(make('span', 'fi-count', String(count || 0)));
     const acts = make('span', 'fi-actions');
-    const defBtn = make('button', 'fi-btn fi-default-btn' + (isDefault ? ' on' : ''), isDefault ? '📍' : '📌');
+    const defBtn = make('button', 'fi-btn fi-default-btn' + (isDefault ? ' on' : ''));
     defBtn.type = 'button';
+    defBtn.appendChild(wi('pin', 'no-mr'));
     defBtn.title = isDefault ? '取消默认知识库文件夹（新建改放回根目录）' : '设为默认知识库文件夹（之后新建的知识图谱默认放这里）';
     defBtn.addEventListener('click', (e) => { e.stopPropagation(); setDefaultFolder(isDefault ? '' : path); });
     acts.appendChild(defBtn);
-    const addBtn = make('button', 'fi-btn', '＋');
+    const addBtn = make('button', 'fi-btn');
     addBtn.type = 'button';
+    addBtn.appendChild(wi('plus', 'no-mr'));
     addBtn.title = '在此文件夹下新建子文件夹';
     addBtn.addEventListener('click', (e) => { e.stopPropagation(); promptNewFolder(path); });
-    const renBtn = make('button', 'fi-btn', '✎');
+    const renBtn = make('button', 'fi-btn');
     renBtn.type = 'button';
+    renBtn.appendChild(wi('pencil', 'no-mr'));
     renBtn.title = '重命名 / 移动文件夹';
     renBtn.addEventListener('click', (e) => { e.stopPropagation(); promptRenameFolder(path); });
-    const delBtn = make('button', 'fi-btn fi-del', '×');
+    const delBtn = make('button', 'fi-btn fi-del');
     delBtn.type = 'button';
+    delBtn.appendChild(wi('close', 'no-mr'));
     delBtn.title = '删除空文件夹';
     delBtn.addEventListener('click', (e) => { e.stopPropagation(); deleteFolder(path); });
     acts.append(addBtn, renBtn, delBtn);
@@ -603,7 +679,8 @@ function buildMapItem(meta, depth = 0) {
   item.appendChild(make('div', 'mi-title', meta.title));
   item.appendChild(make('div', 'mi-meta', `${meta.nodeCount} 个神经元`));
   if (state.libFilterText) item.appendChild(make('div', 'mi-path', meta.folder || '根目录'));
-  const ren = make('button', 'mi-ren', '✎');
+  const ren = make('button', 'mi-ren');
+  ren.appendChild(wi('pencil', 'no-mr'));
   ren.title = '重命名（改完按 Enter 保存，Esc 取消）';
   ren.type = 'button';
   ren.addEventListener('click', (e) => {
@@ -611,7 +688,8 @@ function buildMapItem(meta, depth = 0) {
     startRenameMap(meta, item);
   });
   item.appendChild(ren);
-  const move = make('button', 'mi-folder-btn', '⇄');
+  const move = make('button', 'mi-folder-btn');
+  move.appendChild(wi('swap', 'no-mr'));
   move.title = '移动到分类文件夹…（也可以直接把知识图谱拖到左侧文件夹上）';
   move.type = 'button';
   move.addEventListener('click', (e) => {
@@ -619,7 +697,8 @@ function buildMapItem(meta, depth = 0) {
     promptMoveMap(meta);
   });
   item.appendChild(move);
-  const exp = make('button', 'mi-exp', '⬇');
+  const exp = make('button', 'mi-exp');
+  exp.appendChild(wi('download', 'no-mr'));
   exp.title = '另存为 .lcyx 单文件（自己选保存位置，含图片 / 视频 / 文档附件；以后用顶栏「打开」即可载入）';
   exp.type = 'button';
   exp.addEventListener('click', (e) => {
@@ -627,13 +706,17 @@ function buildMapItem(meta, depth = 0) {
     saveMapAsFile(meta.id);
   });
   item.appendChild(exp);
-  item.appendChild(make('button', 'mi-reveal', '📂')).title = '在文件管理器中打开这张图谱的文件夹（含 .mind.json 和它的 assets 资源）';
-  item.lastElementChild.type = 'button';
+  const revealBtn = make('button', 'mi-reveal');
+  revealBtn.type = 'button';
+  revealBtn.appendChild(wi('folder', 'no-mr'));
+  revealBtn.title = '在文件管理器中打开这张图谱的文件夹（含 .mind.json 和它的 assets 资源）';
+  item.appendChild(revealBtn);
   item.lastElementChild.addEventListener('click', (e) => {
     e.stopPropagation();
     openVaultFolder(meta.id);
   });
-  const del = make('button', 'mi-del', '×');
+  const del = make('button', 'mi-del');
+  del.appendChild(wi('close', 'no-mr'));
   del.title = '删除知识图谱';
   del.type = 'button';
   del.addEventListener('click', (e) => {
@@ -1129,7 +1212,7 @@ function showCtxFlyout(anchor, kind, nodeId) {
   for (const l of links) {
     const btn = make('button', 'ml-fly-item');
     btn.type = 'button';
-    btn.appendChild(make('span', 'ml-fly-ico', l.type === 'url' ? '🌐' : '🔗'));
+    const flyIco = make('span', 'ml-fly-ico'); flyIco.appendChild(wi(l.type === 'url' ? 'globe' : 'link', 'no-mr')); btn.appendChild(flyIco);
     const txt = make('div', 'ml-fly-txt');
     txt.appendChild(make('div', 'ml-fly-name', l.label || '（空）'));
     const isDead = l.type === 'node' && l.exists === false;
@@ -1196,7 +1279,7 @@ function decorateNodeContextMenu(nodeId) {
     li.dataset.mlCtx = '1';
     const s1 = document.createElement('span');
     s1.className = 'ml-ctx-label';
-    s1.textContent = markText ? `🏷 取消标记「${markText.slice(0, 12)}」` : '🏷 打标记（给节点加 🏷 标记名）';
+    setWiText(s1, 'tag', markText ? `取消标记「${markText.slice(0, 12)}」` : '打标记（给节点加标记名）');
     const s2 = document.createElement('span');
     s2.className = 'key';
     s2.textContent = markText ? '×' : '';
@@ -1222,7 +1305,7 @@ function decorateNodeContextMenu(nodeId) {
     li.title = '给节点打图示标签：学习进度（艾宾浩斯遗忘曲线提醒复习）、重要程度（1–5 档圆形文字牌）、通用图标标签（高频 / 易错 / 疑问 / 灵感 / 常看）；都可以不打。与上面的「打标记」不同：打标记是星空图谱的最终节点分组，这里是节点卡片上方的一排小图标';
     const s1 = document.createElement('span');
     s1.className = 'ml-ctx-label';
-    s1.textContent = '🎖 图示标签（学习进度 / 重要程度 / 图标）';
+    setWiText(s1, 'bookmark', '图示标签（学习进度 / 重要程度 / 图标）');
     const s2 = document.createElement('span');
     s2.className = 'key';
     s2.textContent = '…';
@@ -1253,7 +1336,8 @@ function decorateNodeContextMenu(nodeId) {
       li.title = title;
       const s1 = document.createElement('span');
       s1.className = 'ml-ctx-label';
-      s1.textContent = `${ico} ${label}`;
+      const wico = EMOJI_TO_WI[ico];
+      if (wico) { s1.appendChild(wi(wico)); s1.appendChild(document.createTextNode(label)); } else s1.textContent = `${ico} ${label}`;
       const s2 = document.createElement('span');
       s2.className = 'key';
       s2.textContent = key;
@@ -1284,7 +1368,7 @@ function decorateNodeContextMenu(nodeId) {
       splitLi.title = '把当前节点和它的全部子节点移到一个新建的独立知识图谱文件（放在同一文件夹）；原位置留下一个链接节点（标题取首行，点击跳转新文件），新文件根节点也会链回这里。适合内容变大时拆分 + 跳转';
       const s1 = document.createElement('span');
       s1.className = 'ml-ctx-label';
-      s1.textContent = '🗂 拆分为新知识图谱（保留链接）';
+      setWiText(s1, 'folder', '拆分为新知识图谱（保留链接）');
       const s2 = document.createElement('span');
       s2.className = 'key';
       s2.textContent = '⇥';
@@ -1304,7 +1388,7 @@ function decorateNodeContextMenu(nodeId) {
     li.title = '把这个节点及其子节点导出为一个自包含离线 HTML 文件（含备注 / 图片 / 文档 / 小视频），发到手机用浏览器直接离线查看';
     const s1 = document.createElement('span');
     s1.className = 'ml-ctx-label';
-    s1.textContent = '📦 导出离线知识点（HTML）';
+    setWiText(s1, 'package', '导出离线知识点（HTML）');
     const s2 = document.createElement('span');
     s2.className = 'key';
     s2.textContent = '⤓';
@@ -1324,7 +1408,7 @@ function decorateNodeContextMenu(nodeId) {
     mdLi.title = '把这个节点及其子节点导出为 Markdown 文档（标题层级 + 备注 + 子节点 + 标签 + 附件链接）';
     const m1 = document.createElement('span');
     m1.className = 'ml-ctx-label';
-    m1.textContent = '📝 导出 Markdown（当前分支）';
+    setWiText(m1, 'md', '导出 Markdown（当前分支）');
     const m2 = document.createElement('span');
     m2.className = 'key';
     m2.textContent = '⤓';
@@ -1351,7 +1435,8 @@ function decorateNodeContextMenu(nodeId) {
       li.dataset.mlCtx = '1';
       const s1 = document.createElement('span');
       s1.className = 'ml-ctx-label';
-      s1.textContent = `${ico} ${label}（${links.length}）`;
+      const wico2 = EMOJI_TO_WI[ico];
+      if (wico2) { s1.appendChild(wi(wico2)); s1.appendChild(document.createTextNode(`${label}（${links.length}）`)); } else s1.textContent = `${ico} ${label}（${links.length}）`;
       const s2 = document.createElement('span');
       s2.className = 'key';
       s2.textContent = '›';
@@ -1443,10 +1528,11 @@ function syncMarkBadges() {
       badge.addEventListener('contextmenu', (e) => e.stopPropagation());
       el.appendChild(badge);
     }
-    const text = `🏷 ${mark}`;
-    if (badge.dataset.mlMark !== text) {
-      badge.dataset.mlMark = text;
-      badge.textContent = text;
+    if (badge.dataset.mlMark !== mark) {
+      badge.dataset.mlMark = mark;
+      badge.textContent = '';
+      badge.appendChild(wi('tag', 'no-mr'));
+      badge.appendChild(make('span', 'ml-mark-text', mark));
     }
     badge.title = `🏷 标记「${mark}」：知识图谱节点上显示角标；星空图谱里作为最终节点，默认不展开它的子节点（右键节点可取消 / 改名）`;
   }
@@ -1569,6 +1655,10 @@ function syncIconBadges() {
     const st = study ? studyState(study, now) : null;
     const priority = normalizePriority(node.priority);
     const tags = normalizeIconTags(node.iconTags);
+    const hasBadges = Boolean((study && st) || priority || tags.length);
+    // 徽章行参与布局：给父容器加 .has-badges（CSS 顶部留 34px），避免徽章叠到上一个节点上
+    const host = el.parentElement;
+    if (host && host.classList.contains('me-parent')) host.classList.toggle('has-badges', hasBadges);
     const sig = JSON.stringify([study ? [study.at, study.stage, st.forgotten] : 0, priority, tags]);
     let strip = el.querySelector(':scope > .ml-ibadges');
     if (!strip) {
@@ -2545,6 +2635,13 @@ function mediaLabel(item) {
 function mediaIcon(item) {
   return item ? materialIcon(item) : '📎';
 }
+const MATERIAL_WI = { '📝': 'md', '📄': 'txt', '📕': 'pdf', '📘': 'word', '🖼': 'image', '🎬': 'video', '🎵': 'audio', '▶': 'video', '📎': 'doc' };
+function mediaWiName(item) { return MATERIAL_WI[mediaIcon(item)] || 'doc'; }
+function mediaWiEl(item) {
+  const el = make('span', 'media-wi');
+  el.appendChild(wi(mediaWiName(item), 'no-mr'));
+  return el;
+}
 
 function formatBytes(n) {
   if (!n) return '';
@@ -2563,7 +2660,7 @@ function renderMediaSection(node) {
   }
   for (const item of media) {
     const row = make('div', 'media-row');
-    row.appendChild(make('span', 'mr-ico', mediaIcon(item)));
+    const mrIco = make('span', 'mr-ico'); mrIco.appendChild(mediaWiEl(item)); row.appendChild(mrIco);
     const label = make('div', 'mr-label');
     label.appendChild(make('div', 'mr-name', item.name || item.title || item.url));
     const size = formatBytes(item.size);
@@ -2599,18 +2696,14 @@ function openMediaRowMenu(ctx, x, y) {
   state.mediaRowMenuCtx = ctx;
   const isUrl = ctx.item.kind === 'url';
   if (els.mrExternal) {
-    els.mrExternal.textContent = isUrl
-      ? '🌐 用浏览器打开视频网页'
-      : '↗ 用系统默认程序打开';
+    setWiText(els.mrExternal, isUrl ? 'globe' : 'external', isUrl ? '用浏览器打开视频网页' : '用系统默认程序打开');
   }
   if (els.mrOpen) {
-    els.mrOpen.textContent = isUrl
-      ? '👁 在资料窗口播放'
-      : '👁 在资料窗口查看 / 播放';
+    setWiText(els.mrOpen, 'eye', isUrl ? '在资料窗口播放' : '在资料窗口查看 / 播放');
   }
   els.mrLocate?.classList.toggle('hidden', isUrl);
   els.mrEdit?.classList.toggle('hidden', ctx.item.kind !== 'video');
-  if (els.mrCopyPath) els.mrCopyPath.textContent = isUrl ? '📋 复制链接' : '📋 复制文件路径';
+  if (els.mrCopyPath) setWiText(els.mrCopyPath, 'copy', isUrl ? '复制链接' : '复制文件路径');
   updateEditMenuLabels();
   els.mediaRowMenu.classList.remove('hidden');
   const rect = els.mediaRowMenu.getBoundingClientRect();
@@ -2632,13 +2725,13 @@ function openAssetMenu(ctx, x, y) {
   const item = ctx.item;
   const isUrl = item.kind === 'url';
   if (els.amOpen) {
-    els.amOpen.textContent = item.kind === 'video'
-      ? '👁 在资料窗口播放视频（Shift+单击）'
-      : isUrl ? '▶ 在资料窗口播放' : '👁 在资料窗口阅读文档';
+    setWiText(els.amOpen, 'eye', item.kind === 'video'
+      ? '在资料窗口播放视频（Shift+单击）'
+      : isUrl ? '在资料窗口播放' : '在资料窗口阅读文档');
   }
-  if (els.amExternal) els.amExternal.textContent = isUrl ? '🌐 用浏览器打开视频网页' : '↗ 用系统默认程序打开';
+  if (els.amExternal) setWiText(els.amExternal, isUrl ? 'globe' : 'external', isUrl ? '用浏览器打开视频网页' : '用系统默认程序打开');
   els.amLocate?.classList.toggle('hidden', isUrl);
-  if (els.amCopyPath) els.amCopyPath.textContent = isUrl ? '📋 复制链接' : '📋 复制文件路径';
+  if (els.amCopyPath) setWiText(els.amCopyPath, 'copy', isUrl ? '复制链接' : '复制文件路径');
   const canEditVideo = item.kind === 'video' && !ctx.fromModal && !ctx.fromFloat;
   els.amEdit?.classList.toggle('hidden', !canEditVideo);
   els.amEditSep?.classList.toggle('hidden', !canEditVideo);
@@ -2962,7 +3055,8 @@ function docToolbar(root, panel, actions = []) {
   const tools = make('div', 'docp-tools');
   for (const a of actions) {
     if (!a) continue;
-    const b = make('button', 'docp-btn' + (a.cls ? ' ' + a.cls : ''), a.label);
+    const b = make('button', 'docp-btn' + (a.cls ? ' ' + a.cls : ''));
+    setIconLabel(b, a.label, a.icon);
     b.type = 'button';
     if (a.title) b.title = a.title;
     b.addEventListener('click', (e) => { e.stopPropagation(); a.onClick?.(e); });
@@ -2991,11 +3085,18 @@ function renderDocPanel(panel, body) {
     bar.appendChild(tools);
     root.appendChild(bar);
     const stage = make('div', 'docp-stage docp-slot-stage');
-    stage.appendChild(make('div', 'docp-slot-ico', '📄'));
+    const slotIco = make('div', 'docp-slot-ico');
+    slotIco.appendChild(wi('doc', 'no-mr'));
+    stage.appendChild(slotIco);
     stage.appendChild(make('div', 'docp-slot-h', '按住 Shift 单击知识图谱里的视频（图片 / 文档直接单击即可）'));
     stage.appendChild(make('div', 'docp-slot-p', '资料默认用内嵌方式打开：视频在节点内播放，图片 / 文档 / 视频链接在资料窗口查看；按住 Shift 单击视频就会在这个资料窗口里播放。再打开别的资料会替换当前内容。'));
     const chips = make('div', 'docp-slot-chips');
-    for (const [ic, tx] of [['🖼', '图片'], ['🎬', '视频'], ['📝', '文档'], ['🌐', '外链'], ['🧠', '知识图谱']]) chips.appendChild(make('span', 'docp-slot-chip', ic + ' ' + tx));
+    for (const [ic, tx] of [['image', '图片'], ['video', '视频'], ['md', '文档'], ['globe', '外链'], ['target', '知识图谱']]) {
+      const chip = make('span', 'docp-slot-chip');
+      chip.appendChild(wi(ic, 'no-mr'));
+      chip.appendChild(document.createTextNode(' ' + tx));
+      chips.appendChild(chip);
+    }
     stage.appendChild(chips);
     root.appendChild(stage);
     return;
@@ -3267,7 +3368,7 @@ function openMapInMainFromDoc(params) {
 
 function registerDocPanelKind() {
   dock.registerKind('doc', {
-    icon: '📄',
+    icon: 'wi-doc',
     title: (params) => (params?.docKind ? '资料窗口 · ' + docTitleText(params?.title) : '资料窗口'),
     create(panel, body) {
       panel._closed = false;
@@ -3469,7 +3570,8 @@ function openImgMenu(ctx, x, y) {
     head.dataset.mlImgLink = '1';
     els.imgMenu.appendChild(head);
     for (const [kind, ico, label] of [['jump', '🔗', '跳转链接'], ['open', '🪟', '打开链接（独立窗口）']]) {
-      const btn = make('button', 'im-item im-link-sub', `${ico} ${label}（${links.length}） ›`);
+      const btn = make('button', 'im-item im-link-sub');
+      setIconLabel(btn, `${ico} ${label}（${links.length}） ›`, EMOJI_TO_WI[ico] || 'link');
       btn.type = 'button';
       btn.dataset.mlImgLink = '1';
       btn.addEventListener('mouseenter', () => showCtxFlyout(btn, kind, ctx.nodeId));
@@ -3543,11 +3645,12 @@ function placeImageResizer(tpc, img, handle) {
 // 编辑模式：图片 / 视频节点进入后可拖右下角手柄缩放；左键不再放大/播放
 function updateEditMenuLabels() {
   const on = Boolean(state.editMode);
-  const imgText = on ? '✅ 退出编辑模式（图片恢复单击放大）' : '✏️ 进入编辑模式（拖动调整图片大小）';
-  const videoText = on ? '✅ 退出编辑模式（视频恢复单击播放）' : '✏️ 进入编辑模式（拖动调整视频大小）';
-  if (els.imEdit) els.imEdit.textContent = imgText;
-  if (els.mrEdit) els.mrEdit.textContent = videoText;
-  if (els.amEdit) els.amEdit.textContent = videoText;
+  const imgText = on ? '退出编辑模式（图片恢复单击放大）' : '进入编辑模式（拖动调整图片大小）';
+  const videoText = on ? '退出编辑模式（视频恢复单击播放）' : '进入编辑模式（拖动调整视频大小）';
+  const ico = on ? 'play' : 'pencil';
+  if (els.imEdit) setWiText(els.imEdit, ico, imgText);
+  if (els.mrEdit) setWiText(els.mrEdit, ico, videoText);
+  if (els.amEdit) setWiText(els.amEdit, ico, videoText);
   document.body.classList.toggle('edit-mode', on);
   els.map?.classList.toggle('edit-mode', on);
 }
@@ -4023,7 +4126,12 @@ function buildClipControls({ video, item, host, bigPlay = true }) {
   const bounds = () => videoClipBounds(item.clip, video.duration || Infinity) || clip;
 
   const bar = make('div', 'clip-ctl');
-  const playBtn = make('button', 'cc-btn cc-play', '▶');
+  const setCcIcon = (btn, name) => {
+    btn.textContent = '';
+    btn.appendChild(wi(name, 'no-mr'));
+  };
+  const playBtn = make('button', 'cc-btn cc-play');
+  setCcIcon(playBtn, 'play');
   playBtn.type = 'button';
   playBtn.dataset.tip = '播放 / 暂停这一片段（也可以直接点画面）';
   const timeEl = make('span', 'cc-time');
@@ -4041,10 +4149,12 @@ function buildClipControls({ video, item, host, bigPlay = true }) {
   const ccBtn = make('button', 'cc-btn cc-cc', 'CC');
   ccBtn.type = 'button';
   ccBtn.dataset.tip = '字幕开 / 关（片段视频沿用同一份字幕）';
-  const muteBtn = make('button', 'cc-btn cc-mute', '🔊');
+  const muteBtn = make('button', 'cc-btn cc-mute');
+  setCcIcon(muteBtn, 'volume');
   muteBtn.type = 'button';
   muteBtn.dataset.tip = '静音 / 取消静音';
-  const fsBtn = make('button', 'cc-btn cc-full', '⛶');
+  const fsBtn = make('button', 'cc-btn cc-full');
+  setCcIcon(fsBtn, 'expand');
   fsBtn.type = 'button';
   fsBtn.dataset.tip = '全屏播放（片段控制条一起全屏）';
   bar.append(playBtn, timeEl, seek, ccBtn, muteBtn, fsBtn);
@@ -4052,7 +4162,8 @@ function buildClipControls({ video, item, host, bigPlay = true }) {
 
   let big = null;
   if (bigPlay) {
-    big = make('button', 'clip-bigplay', '▶');
+    big = make('button', 'clip-bigplay');
+    setCcIcon(big, 'play');
     big.type = 'button';
     big.dataset.tip = '播放这一片段';
     big.setAttribute('aria-label', '播放片段');
@@ -4065,7 +4176,8 @@ function buildClipControls({ video, item, host, bigPlay = true }) {
     const dur = Math.max(0.01, b.end - b.start);
     const rel = Math.min(Math.max(0, (Number(video.currentTime) || 0) - b.start), dur);
     const paused = video.paused || video.ended;
-    playBtn.textContent = paused ? '▶' : '⏸';
+    setCcIcon(playBtn, paused ? 'play' : 'pause');
+    playBtn.dataset.state = paused ? 'paused' : 'playing';
     playBtn.dataset.tip = paused ? '播放这一片段（也可以直接点画面）' : '暂停（也可以直接点画面）';
     if (big) big.hidden = !paused;
     host.classList.toggle('clip-playing', !paused);
@@ -4074,7 +4186,11 @@ function buildClipControls({ video, item, host, bigPlay = true }) {
     if (!dragging) seek.value = String(rel);
     seek.max = String(Math.round(dur * 100) / 100);
     seek.style.setProperty('--p', (dur > 0 ? (rel / dur) * 100 : 0).toFixed(2) + '%');
-    muteBtn.textContent = video.muted || video.volume === 0 ? '🔇' : '🔊';
+    const isMuted = video.muted || video.volume === 0;
+    if (muteBtn.dataset.state !== (isMuted ? 'muted' : 'on')) {
+      muteBtn.dataset.state = isMuted ? 'muted' : 'on';
+      setCcIcon(muteBtn, isMuted ? 'mute' : 'volume');
+    }
     const hasSub = Boolean(item.subtitle?.url);
     ccBtn.hidden = !hasSub;
     const tr = hasSub ? video.querySelector('track[src]')?.track : null;
@@ -4496,18 +4612,24 @@ function buildVideoStudyPanel({ item, video, owner, allowAdd = true }) {
     const subBtn = tools.querySelector('[data-vtool="subtitle"]');
     if (subBtn) {
       const hasSub = Boolean(item.subtitle?.url);
-      subBtn.textContent = hasSub ? '💬 换字幕' : '💬 字幕';
+      setIconLabel(subBtn, hasSub ? '💬 换字幕' : '💬 字幕', 'doc');
       subBtn.dataset.tip = hasSub
         ? `已加载字幕「${item.subtitle.name || '字幕'}」：点击更换本地 .srt / .vtt 字幕文件（片段子节点会一起继承）`
         : '选择本地字幕文件（.srt / .vtt）：自动转成 WebVTT 并保存到库里；节点内与资料窗口都会显示，之后切出的片段子节点也会继承字幕';
     }
   };
 
+  const VTOOL_ICON = {
+    'frame-prev': 'back', 'frame-next': 'forward', 'set-start': 'pin', 'set-end': 'bookmark',
+    'loop': 'refresh', 'jump-start': 'back', 'jump-end': 'forward', 'screenshot': 'image',
+    'subtitle': 'doc', 'clear': 'close',
+  };
   const addTool = (id, text, tip, onClick) => {
-    const b = make('button', 'ml-vtool', text);
+    const b = make('button', 'ml-vtool');
     b.type = 'button';
     b.dataset.vtool = id;
     b.dataset.tip = tip;
+    setIconLabel(b, text, VTOOL_ICON[id] || 'sparkle');
     b.addEventListener('click', (e) => {
       e.preventDefault();
       e.stopPropagation();
@@ -4531,8 +4653,8 @@ function buildVideoStudyPanel({ item, video, owner, allowAdd = true }) {
     }
     try { video.currentTime = clampVideoTime(t, dur); } catch { /* ignore */ }
   };
-  addTool('frame-prev', '◀帧', '上一帧：暂停视频并后退一帧（按视频帧率，未探测到时按 30fps）；片段子节点里不会越过片段起点', () => stepFrame(-1));
-  addTool('frame-next', '帧▶', '下一帧：暂停视频并前进一帧（按视频帧率，未探测到时按 30fps）；片段子节点里不会越过片段终点', () => stepFrame(1));
+  addTool('frame-prev', '◀ 帧', '上一帧：暂停视频并后退一帧（按视频帧率，未探测到时按 30fps）；片段子节点里不会越过片段起点', () => stepFrame(-1));
+  addTool('frame-next', '▶ 帧', '下一帧：暂停视频并前进一帧（按视频帧率，未探测到时按 30fps）；片段子节点里不会越过片段终点', () => stepFrame(1));
   addTool('set-start', '设起点', '把当前播放位置记为新片段起点并截取这一帧作封面；播到终点点「设终点」后，会在当前节点下生成一个「片段子节点」（原视频只有一份，不复制，只引用这一段）。在片段子节点里再设起点 / 设终点，就能把片段继续切成更小的子节点。', async () => {
     if (!needOwner()) return;
     const dur = Number.isFinite(video.duration) && video.duration > 0 ? video.duration : Infinity;
@@ -4661,7 +4783,9 @@ function buildVideoStudyPanel({ item, video, owner, allowAdd = true }) {
       const chip = make('button', 'vclip-chip');
       chip.type = 'button';
       chip.dataset.tip = `片段子节点：和父节点共用同一份原视频（不复制），只播放 ${formatClipTime(clip.start)}–${formatClipTime(clip.end)} 这一段（时长 ${formatVideoTime(clip.end - clip.start)}）。单击从头播放；点上方「设起点」+「设终点」可在本节点下继续切出更小的子片段节点`;
-      chip.appendChild(make('span', 'vclip-ico', '🎬'));
+      const vci = make('span', 'vclip-ico');
+      vci.appendChild(wi('video', 'no-mr'));
+      chip.appendChild(vci);
       chip.appendChild(make('span', 'vclip-label', '片段'));
       chip.appendChild(make('span', 'vclip-time', `${formatClipTime(clip.start)}–${formatClipTime(clip.end)}`));
       chip.addEventListener('click', (e) => {
@@ -4687,12 +4811,15 @@ function buildVideoStudyPanel({ item, video, owner, allowAdd = true }) {
         img.loading = 'lazy';
         img.draggable = false;
         img.addEventListener('error', () => {
-          const ph = make('span', 'vreg-thumb vreg-thumb-none', '▶');
+          const ph = make('span', 'vreg-thumb vreg-thumb-none');
+          ph.appendChild(wi('play', 'no-mr'));
           img.replaceWith(ph);
         }, { once: true });
         chip.appendChild(img);
       } else {
-        chip.appendChild(make('span', 'vreg-thumb vreg-thumb-none', '▶'));
+        const ph0 = make('span', 'vreg-thumb vreg-thumb-none');
+        ph0.appendChild(wi('play', 'no-mr'));
+        chip.appendChild(ph0);
       }
       if (depth > 0) chip.appendChild(make('span', 'vreg-branch', '└'));
       chip.appendChild(make('span', 'vreg-label', r.label));
@@ -4720,7 +4847,9 @@ function buildVideoStudyPanel({ item, video, owner, allowAdd = true }) {
         Promise.resolve(convertRegionsToChildNodes({ item, video, owner })).catch((err) => toast('转换失败：' + (err?.message || err), 3000));
       });
       bar.appendChild(conv);
-      const add = make('button', 'vreg-add', '＋ 区域标签');
+      const add = make('button', 'vreg-add');
+      add.appendChild(wi('plus', 'no-mr'));
+      add.appendChild(document.createTextNode(' 区域标签'));
       add.type = 'button';
       add.dataset.tip = '编辑旧版区域标签（名称 / 起止时间 / 删除）。新切片请直接用上方「设起点」+「设终点」生成片段子节点';
       add.addEventListener('click', (e) => {
@@ -4734,9 +4863,13 @@ function buildVideoStudyPanel({ item, video, owner, allowAdd = true }) {
     if (sub?.url) {
       const chip = make('span', 'vsub-chip');
       chip.dataset.tip = `已加载字幕：${sub.name || '字幕'}（可在视频控制条里开关字幕 / CC）`;
-      chip.appendChild(make('span', 'vsub-name', `💬 ${sub.name || '字幕'}`));
+      const vsubName = make('span', 'vsub-name');
+      vsubName.appendChild(wi('doc', 'no-mr'));
+      vsubName.appendChild(document.createTextNode(sub.name || '字幕'));
+      chip.appendChild(vsubName);
       if (owner && owner.node) {
-        const x = make('button', 'vsub-x', '×');
+        const x = make('button', 'vsub-x');
+        x.appendChild(wi('close', 'no-mr'));
         x.type = 'button';
         x.dataset.tip = '移除这个视频的字幕';
         x.addEventListener('click', (e) => {
@@ -5144,7 +5277,9 @@ function renderNodeMedia(el, node) {
       const card = make('div', 'ml-link-card');
       card.__mlItem = item;
       card.title = materialInteractionHint(item) + ' · 右键：用浏览器打开 / 更多：' + (item.title || item.url);
-      card.appendChild(make('span', 'ml-ico', '▶'));
+      const mlIco = make('span', 'ml-ico');
+      mlIco.appendChild(wi('play', 'no-mr'));
+      card.appendChild(mlIco);
       card.appendChild(make('span', 'ml-name', item.title || mediaLabel(item)));
       card.addEventListener('click', (e) => {
         e.preventDefault();
@@ -5157,7 +5292,7 @@ function renderNodeMedia(el, node) {
       const chip = make('div', 'ml-doc-chip');
       chip.__mlItem = item;
       chip.title = materialInteractionHint(item) + ' · 右键：默认程序打开 / 更多：' + (item.name || '');
-      chip.appendChild(make('span', 'ml-ico', mediaIcon(item)));
+      chip.appendChild(mediaWiEl(item));
       chip.appendChild(make('span', 'ml-name', item.name || mediaLabel(item)));
       chip.addEventListener('click', (e) => {
         e.preventDefault();
@@ -5211,7 +5346,8 @@ function syncLinkBadges() {
     }
     if (badge.dataset.mlCount !== String(links.length)) {
       badge.dataset.mlCount = String(links.length);
-      badge.textContent = '🔗';
+      badge.textContent = '';
+      badge.appendChild(wi('link', 'no-mr'));
       if (links.length > 1) badge.appendChild(make('span', 'lb-count', String(links.length)));
     }
     const labels = links.map((l) => l.label || (l.type === 'url' ? l.url : '')).filter(Boolean);
@@ -6101,7 +6237,9 @@ async function searchPicker() {
     for (const m of maps) {
       const item = make('div', 'picker-item picker-map-item');
       const titleRow = make('div', 'pi-topic');
-      titleRow.appendChild(make('span', 'pi-file-ico', '📄'));
+      const piIco = make('span', 'pi-file-ico');
+      piIco.appendChild(wi('doc', 'no-mr'));
+      titleRow.appendChild(piIco);
       titleRow.appendChild(document.createTextNode(m.title || '（未命名）'));
       item.appendChild(titleRow);
       const isCurrent = m.id === state.currentMapId;
@@ -6233,7 +6371,9 @@ function showRecentSearches() {
     const item = make('div', 'search-item search-recent');
     item.setAttribute('role', 'option');
     const title = make('div', 'si-topic');
-    title.appendChild(make('span', 'search-recent-ico', '🕘'));
+    const recIco = make('span', 'search-recent-ico');
+    recIco.appendChild(wi('refresh', 'no-mr'));
+    title.appendChild(recIco);
     title.appendChild(make('span', 'si-topic-text', q));
     item.appendChild(title);
     item.title = '点击重新搜索「' + q + '」';
@@ -6742,7 +6882,9 @@ function renderVaultBrowse(data) {
     const dirs = data.dirs || [];
     if (!dirs.length) m.browseList.appendChild(make('div', 'vault-browse-empty', '（这个文件夹里没有子文件夹）'));
     for (const d of dirs) {
-      const row = make('button', 'vault-dir-row', '📁 ' + d.name);
+      const row = make('button', 'vault-dir-row');
+      row.appendChild(wi('folder', 'no-mr'));
+      row.appendChild(document.createTextNode(' ' + d.name));
       row.type = 'button';
       row.title = d.path + '（单击进入）';
       row.addEventListener('click', () => { m.input.value = d.path; browseVaultFolder(d.path); });
@@ -7096,14 +7238,15 @@ function syncEdgeToggles() {
   // 最左 / 最右边缘箭头：收起 ↔ 展开（不再占顶栏按钮）
   const set = (btn, collapsed, expandIcon, collapseIcon, expandTitle, collapseTitle, label) => {
     if (!btn) return;
-    btn.textContent = collapsed ? expandIcon : collapseIcon;
+    btn.textContent = '';
+    btn.appendChild(wi(collapsed ? expandIcon : collapseIcon, 'no-mr'));
     btn.title = collapsed ? expandTitle : collapseTitle;
     btn.classList.toggle('is-collapsed', collapsed);
     btn.setAttribute('aria-expanded', String(!collapsed));
     btn.setAttribute('aria-label', label);
   };
-  set(els.edgeSideToggle, state.sideCollapsed, '›', '‹', '展开 Weave 库（左栏）', '收起 Weave 库（左栏）', '收起或展开 Weave 库');
-  set(els.edgeInspToggle, state.inspCollapsed, '‹', '›', '展开节点面板（右栏）', '收起节点面板（右栏）', '收起或展开节点面板');
+  set(els.edgeSideToggle, state.sideCollapsed, 'forward', 'back', '展开 Weave 库（左栏）', '收起 Weave 库（左栏）', '收起或展开 Weave 库');
+  set(els.edgeInspToggle, state.inspCollapsed, 'back', 'forward', '展开节点面板（右栏）', '收起节点面板（右栏）', '收起或展开节点面板');
 }
 
 function applySidebarCollapsed(collapsed, { persist = true } = {}) {
@@ -7214,7 +7357,7 @@ let fileMenuEl = null;
 function fileMenuItems() {
   return [
     { id: 'new', icon: '🆕', label: '新建知识图谱', desc: '新建一张空白 Weave（应用内对话框，默认取库）', run: () => createNewMap() },
-    { id: 'template', icon: '🧩', label: '从模板新建…', desc: '用现成模板快速开始（读书笔记 / 周报 / 复盘 / 会议纪要 / 旅行规划 等）', run: () => openTemplateDialog() },
+    { id: 'template', icon: '🧩', label: '从模板新建…', desc: '打开模板列表（内置模板 / 我的自定义模板）快速开始', run: () => openTemplateMenu() },
     { id: 'open', icon: '📂', label: '打开 .lcyx / 备份…', desc: '打开单文件 .lcyx（兼容旧 .neuron / .mlpack 备份）', key: 'Ctrl+O', run: () => openWeaveFile() },
     { id: 'vaultloc', icon: '🗂', label: '知识库位置…', desc: '查看 / 打开 / 更改硬盘上的知识库文件夹（每张图谱一个文件夹，资源跟着图谱走）', run: () => openVaultLocationModal() },
     { id: 'import', icon: '📥', label: '导入 XMind…', desc: '导入 .xmind 文件（每张画布变成一张知识图谱）', run: () => pickXmindFile() },
@@ -7770,7 +7913,7 @@ function openFileMenu() {
     row.id = 'fm-' + item.id;
     row.dataset.item = item.id;
     row.title = item.desc + (item.key ? `（${item.key}）` : '');
-    row.appendChild(make('span', 'fm-ico', item.icon));
+    row.appendChild(menuIconEl(item.icon, 'fm-ico'));
     const txt = make('span', 'fm-txt');
     txt.appendChild(make('span', 'fm-label', item.label));
     txt.appendChild(make('span', 'fm-desc', item.desc));
@@ -7793,6 +7936,7 @@ function openFileMenu() {
 function setupFileMenuUI() {
   els.btnFile?.addEventListener('click', (e) => {
     e.stopPropagation();
+    closeTemplateMenu();
     if (fileMenuEl) closeFileMenu();
     else openFileMenu();
   });
@@ -7804,6 +7948,206 @@ function setupFileMenuUI() {
   }, true);
   document.addEventListener('keydown', (e) => {
     if (e.key === 'Escape' && fileMenuEl) { closeFileMenu(); e.stopPropagation(); }
+  }, true);
+}
+
+
+// ============================================================
+// 顶栏「模板 ▾」下拉菜单：内置模板 / 我的自定义模板（保存当前 Weave 为模板）
+// 自定义模板存服务端 vault/.templates/*.weavetpl.json（GET/POST /api/templates）
+// ============================================================
+let templateMenuEl = null;
+let customTemplatesCache = null;
+
+const TEMPLATE_WI = {
+  'book-note': 'bookmark', 'course-note': 'doc', 'exam-review': 'md', 'skill-roadmap': 'sparkle',
+  'weekly-report': 'doc', 'retro': 'refresh', 'meeting': 'doc', 'sop': 'doc',
+  'decision': 'swap', 'travel': 'globe', 'home-project': 'home', 'year-goals': 'target',
+};
+function templateWi(tpl) { return TEMPLATE_WI[tpl?.id] || 'bookmark'; }
+
+function closeTemplateMenu() {
+  if (templateMenuEl) { templateMenuEl.remove(); templateMenuEl = null; }
+}
+
+/** 刷新自定义模板缓存（失败保留旧值，不打断菜单） */
+async function refreshCustomTemplates() {
+  try {
+    const res = await api('/api/templates');
+    customTemplatesCache = Array.isArray(res?.templates) ? res.templates : [];
+  } catch {
+    if (customTemplatesCache === null) customTemplatesCache = [];
+  }
+  return customTemplatesCache;
+}
+
+/** 从自定义模板新建：克隆全部节点换新 ID、重映射同一文件内的链接，再建图并打开 */
+async function createMapFromCustomTemplate(meta) {
+  try {
+    await flushSave();
+    const rec = await api('/api/templates/' + encodeURIComponent(meta.id));
+    const tpl = rec?.template;
+    if (!tpl?.data?.nodeData) throw new Error('模板内容损坏或不存在');
+    const folder = resolveDefaultFolder();
+    const created = await api('/api/maps', jsonOptions('POST', { title: tpl.name || meta.name || '新知识图谱', folder }));
+    const { data, idMap } = cloneTemplateData(tpl.data);
+    const links = remapTemplateLinks(tpl.links || {}, idMap, tpl.sourceMapId || '', created.id);
+    await api(`/api/maps/${created.id}`, jsonOptions('PUT', { title: tpl.name || meta.name || '新知识图谱', data, links }));
+    closeTemplateMenu();
+    await loadMaps();
+    await openMap(created.id, { pushHistory: true });
+    toast(`已从我的模板创建：${tpl.name || meta.name}`);
+  } catch (err) {
+    toast('创建失败：' + (err?.message || err));
+  }
+}
+
+/** 把当前打开的知识图谱保存为自定义模板（去掉附件与学习进度，保留结构 / 文字 / 标签 / 备注 / 图示标签 / 链接） */
+async function saveCurrentAsTemplate() {
+  if (!state.currentMapId || !mind) { toast('先打开一张知识图谱，再保存为模板'); return; }
+  const name = await libAskText({
+    title: '保存当前为自定义模板',
+    label: '模板名称',
+    value: state.title || '我的模板',
+    placeholder: '例如：我的读书笔记 / 项目复盘',
+    hint: '会把当前这张 Weave 的节点结构、文字、备注、标签、图示标签（重要程度 / 图标）和知识链接存成模板，之后在「模板 ▾」里一键新建；图片 / 视频 / 文档附件和学习进度不会带入模板。',
+    okText: '保存模板',
+  });
+  if (name === null) return;
+  try {
+    const data = stripTemplateData(serializeCurrentData());
+    // 只保留源图内部的节点链接（外部链接保留原目标）；与源图无关的链接一并保留原样
+    const links = JSON.parse(JSON.stringify(state.links || {}));
+    const res = await api('/api/templates', jsonOptions('POST', {
+      name: (name || '').trim() || state.title || '我的模板',
+      desc: `自定义模板 · ${countTemplateNodes(data.nodeData)} 个节点`,
+      data,
+      links,
+      sourceMapId: state.currentMapId,
+      sourceTitle: state.title || '',
+    }));
+    customTemplatesCache = null;
+    await refreshCustomTemplates();
+    toast(`已保存为自定义模板「${res?.template?.name || name}」：顶栏「模板 ▾」里随时新建`);
+  } catch (err) {
+    toast('保存模板失败：' + (err?.message || err));
+  }
+}
+
+function countTemplateNodes(root) {
+  let n = 0;
+  const walk = (x) => { if (!x || typeof x !== 'object') return; n++; if (Array.isArray(x.children)) for (const c of x.children) walk(c); };
+  walk(root);
+  return n;
+}
+
+async function deleteCustomTemplate(tpl) {
+  try {
+    await api('/api/templates/' + encodeURIComponent(tpl.id), { method: 'DELETE' });
+    customTemplatesCache = null;
+    await refreshCustomTemplates();
+    if (templateMenuEl) { closeTemplateMenu(); openTemplateMenu(); }
+    toast(`已删除自定义模板「${tpl.name}」`, 2200);
+  } catch (err) {
+    toast('删除失败：' + (err?.message || err));
+  }
+}
+
+function openTemplateMenu() {
+  closeHelpMenu();
+  closeWindowMenu();
+  closeDockMenu();
+  closeFileMenu();
+  closeTemplateMenu();
+  const menu = make('div', 'dock-menu file-menu template-menu');
+  menu.appendChild(make('div', 'dm-label', '模板'));
+
+  const addRow = (icon, label, desc, onClick, opts = {}) => {
+    const row = make('button', 'fm-row');
+    row.type = 'button';
+    if (opts.id) row.id = opts.id;
+    row.title = desc || label;
+    const ico = make('span', 'fm-ico');
+    ico.appendChild(wi(icon, 'no-mr'));
+    row.appendChild(ico);
+    const txt = make('span', 'fm-txt');
+    txt.appendChild(make('span', 'fm-label', label));
+    if (desc) txt.appendChild(make('span', 'fm-desc', desc));
+    row.appendChild(txt);
+    if (opts.badge) row.appendChild(make('span', 'fm-key', opts.badge));
+    if (opts.extra) row.appendChild(opts.extra);
+    row.addEventListener('click', (e) => {
+      if (e.target instanceof Element && e.target.closest('.tpl-del')) return;
+      e.stopPropagation();
+      if (opts.keepOpen) { try { onClick(); } catch (err) { toast('操作失败：' + (err.message || err)); } return; }
+      closeTemplateMenu();
+      try { onClick(); } catch (err) { toast('操作失败：' + (err.message || err)); }
+    });
+    menu.appendChild(row);
+    return row;
+  };
+
+  // 1) 内置模板
+  menu.appendChild(make('div', 'tm-sec', `内置模板（${PERSONAL_TEMPLATES.length} 个）`));
+  for (const tpl of PERSONAL_TEMPLATES) {
+    addRow(templateWi(tpl), tpl.name, tpl.desc, () => createMapFromTemplate(tpl), { id: 'tm-builtin-' + tpl.id });
+  }
+
+  // 2) 我的自定义模板
+  menu.appendChild(make('div', 'dm-sep'));
+  const custom = Array.isArray(customTemplatesCache) ? customTemplatesCache : [];
+  menu.appendChild(make('div', 'tm-sec', '我的模板（自定义）'));
+  if (!custom.length) {
+    menu.appendChild(make('div', 'tm-empty', '还没有自定义模板：打开一张满意的 Weave，用下面的「保存当前为自定义模板…」存下来。'));
+  } else {
+    for (const tpl of custom) {
+      const del = make('span', 'tpl-del');
+      del.title = '删除这个自定义模板';
+      del.appendChild(wi('trash', 'no-mr'));
+      del.addEventListener('click', (e) => {
+        e.stopPropagation();
+        e.preventDefault();
+        deleteCustomTemplate(tpl);
+      });
+      addRow('bookmark', tpl.name, tpl.desc || `自定义模板 · ${tpl.nodeCount || 0} 个节点`, () => createMapFromCustomTemplate(tpl), {
+        id: 'tm-custom-' + tpl.id, badge: `${tpl.nodeCount || 0} 节点`, extra: del,
+      });
+    }
+  }
+
+  // 3) 保存当前为自定义模板
+  menu.appendChild(make('div', 'dm-sep'));
+  addRow('plus', '保存当前为自定义模板…', '把当前打开的知识图谱存成模板（节点结构 / 文字 / 标签 / 备注 / 图示标签 / 链接）', () => saveCurrentAsTemplate(), { id: 'tm-save-current' });
+
+  document.body.appendChild(menu);
+  const r = els.btnTemplate.getBoundingClientRect();
+  menu.style.left = Math.max(8, Math.min(r.left, window.innerWidth - menu.offsetWidth - 8)) + 'px';
+  menu.style.top = Math.min(r.bottom + 6, window.innerHeight - menu.offsetHeight - 8) + 'px';
+  templateMenuEl = menu;
+
+  // 打开时后台刷新自定义模板；只有内容变化且菜单还开着才重绘（签名一致不重绘，避免无限刷新）
+  const customSigAtOpen = JSON.stringify(customTemplatesCache || []);
+  refreshCustomTemplates().then((list) => {
+    if (templateMenuEl !== menu) return;
+    if (JSON.stringify(list || []) === customSigAtOpen) return;
+    closeTemplateMenu();
+    openTemplateMenu();
+  });
+}
+
+function setupTemplateMenuUI() {
+  els.btnTemplate?.addEventListener('click', (e) => {
+    e.stopPropagation();
+    if (templateMenuEl) closeTemplateMenu();
+    else openTemplateMenu();
+  });
+  document.addEventListener('pointerdown', (e) => {
+    if (!templateMenuEl) return;
+    if (templateMenuEl.contains(e.target) || els.btnTemplate?.contains(e.target)) return;
+    closeTemplateMenu();
+  }, true);
+  document.addEventListener('keydown', (e) => {
+    if (e.key === 'Escape' && templateMenuEl) { closeTemplateMenu(); e.stopPropagation(); }
   }, true);
 }
 
@@ -7853,7 +8197,7 @@ function openHelpMenu() {
     main.type = 'button';
     main.id = 'hm-' + item.id;
     main.title = item.desc + '（单击 = 新窗口' + (item.key ? ' · 快捷键 ' + item.key : '') + '；Shift+单击 = 拼进主窗口）';
-    main.appendChild(make('span', 'wm-ico', item.icon));
+    main.appendChild(menuIconEl(item.icon, 'wm-ico'));
     const txt = make('span', 'wm-txt');
     txt.appendChild(make('span', 'wm-label', item.label + (item.key ? '（' + item.key + '）' : '')));
     txt.appendChild(make('span', 'wm-desc', item.desc));
@@ -8041,7 +8385,7 @@ function openWindowMenu() {
     const main = make('button', 'dm-item wm-main');
     main.type = 'button';
     main.title = item.desc + '（单击 = 新窗口 / 视口；Shift+单击 = 拼进主窗口）';
-    main.appendChild(make('span', 'wm-ico', item.icon));
+    main.appendChild(menuIconEl(item.icon, 'wm-ico'));
     const txt = make('span', 'wm-txt');
     txt.appendChild(make('span', 'wm-label', item.label));
     txt.appendChild(make('span', 'wm-desc', item.desc));
@@ -8456,7 +8800,7 @@ function syncDockedGraphs(mapId) {
 
 function registerDockKinds() {
   dock.registerKind('map', {
-    icon: '🧠', title: '知识图谱', permanent: true,
+    icon: 'wi-target', title: '知识图谱', permanent: true,
     create(panel, body) {
       els.mapPanel.classList.remove('map-panel-src');
       body.appendChild(els.mapPanel);
@@ -8473,7 +8817,7 @@ function registerDockKinds() {
   });
 
   dock.registerKind('graph', {
-    icon: '🕸', title: '星空图谱',
+    icon: 'wi-globe', title: '星空图谱',
     create(panel, body) {
       const frame = document.createElement('iframe');
       frame.className = 'dock-frame';
@@ -8517,7 +8861,7 @@ function registerDockKinds() {
   });
 
   dock.registerKind('ref', {
-    icon: '📚', title: '参考视图',
+    icon: 'wi-bookmark', title: '参考视图',
     create(panel, body) {
       const frame = document.createElement('iframe');
       frame.className = 'dock-frame';
@@ -8542,7 +8886,7 @@ function registerDockKinds() {
   });
 
   dock.registerKind('guide', {
-    icon: '🚀', title: '新手指引',
+    icon: 'wi-play', title: '新手指引',
     create(panel, body) {
       const frame = document.createElement('iframe');
       frame.className = 'dock-frame';
@@ -8555,7 +8899,7 @@ function registerDockKinds() {
   });
 
   dock.registerKind('help', {
-    icon: '📖', title: '使用说明',
+    icon: 'wi-md', title: '使用说明',
     create(panel, body) {
       const frame = document.createElement('iframe');
       frame.className = 'dock-frame';
@@ -9118,7 +9462,8 @@ function openBookmarkMenu(bm, x, y) {
   const pages = bookmarkPagesCount();
   const menu = make('div', 'img-menu bm-menu');
   const add = (act, text, fn, cls = '') => {
-    const b = make('button', 'im-item' + (cls ? ' ' + cls : ''), text);
+    const b = make('button', 'im-item' + (cls ? ' ' + cls : ''));
+    setIconLabel(b, text, 'bookmark');
     b.type = 'button';
     b.dataset.act = act;
     b.addEventListener('click', (e) => { e.preventDefault(); e.stopPropagation(); closeBookmarkMenu(); fn(); });
@@ -9202,7 +9547,12 @@ function refreshBookmarkBadges() {
       });
       el.appendChild(badge);
     }
-    badge.textContent = n > 1 ? `🔖${n}` : '🔖';
+    if (badge.dataset.mlBmCount !== String(n)) {
+      badge.dataset.mlBmCount = String(n);
+      badge.textContent = '';
+      badge.appendChild(wi('bookmark', 'no-mr'));
+      if (n > 1) badge.appendChild(make('span', 'bm-count', String(n)));
+    }
     badge.title = n > 1 ? `这个节点有 ${n} 个书签 · 点击查看 / 跳转` : '这个节点有书签 · 点击跳转到书签位置';
   }
 }
@@ -9221,13 +9571,15 @@ function openBookmarksNodeMenu(marks, x, y) {
   const menu = make('div', 'img-menu bm-menu');
   menu.appendChild(make('div', 'im-head', `这个节点有 ${marks.length} 个书签`));
   for (const bm of marks) {
-    const b = make('button', 'im-item', `🔖 跳到「${truncateText(bm.name, 16)}」`);
+    const b = make('button', 'im-item');
+    setIconLabel(b, `🔖 跳到「${truncateText(bm.name, 16)}」`, 'bookmark');
     b.type = 'button';
     b.dataset.act = 'jump-node-' + bm.id;
     b.addEventListener('click', (e) => { e.preventDefault(); e.stopPropagation(); closeBookmarkMenu(); jumpToBookmark(bm); });
     const row = make('div', 'bm-menu-row');
     row.appendChild(b);
-    const ren = make('button', 'im-item bm-mini', '✏️');
+    const ren = make('button', 'im-item bm-mini');
+    setIconLabel(ren, '✏️', 'pencil');
     ren.type = 'button';
     ren.title = '改名…';
     ren.addEventListener('click', (e) => { e.preventDefault(); e.stopPropagation(); closeBookmarkMenu(); renameBookmark(bm.id); });
@@ -10895,6 +11247,9 @@ function setupSync() {
         state.pendingExternalMapId = state.currentMapId;
         applyPendingExternal();
       }
+    } else if (msg.type === 'templates-changed') {
+      customTemplatesCache = null;
+      if (templateMenuEl) { closeTemplateMenu(); openTemplateMenu(); }
     } else if (msg.type === 'vault-changed') {
       // 知识库文件夹被切换 / 迁移：整个窗口换到新的知识库
       if (window.__weaveVaultReloading) return;
@@ -10930,6 +11285,7 @@ async function boot() {
   setupHistoryShortcuts();
   setupRefWindowEvents();
   setupFileMenuUI();
+  setupTemplateMenuUI();
   setupVaultLocationUI();
   setupHelpMenuUI();
   setupMapItemMenuUI();

@@ -425,6 +425,421 @@ SPECS += [
     ('tag-star', icon_tag_star),
 ]
 
+# ================================================================== 4. 软件界面通用 UI 图标（与图示标签同款 soft-clay 圆形徽章）
+UI_CREAM = CREAM
+
+
+def ui_info(fname):
+    return dict(cx=0, cz=0.0, ortho=2.16, W=320, H=320, file=fname)
+
+
+def u_box(ox, cx, cz, w, h, ang=0, m=None, y=-0.220, bevel=None, name='u'):
+    return rounded_box(ox, (w, 0.10, h), (cx, y, cz), m or mat(UI_CREAM),
+                       bevel=(min(w, h) * 0.32 if bevel is None else bevel), segs=5,
+                       rot=(0, math.radians(ang), 0), name=name)
+
+
+def u_disc(ox, cx, cz, r, m=None, y=-0.225, name='ud'):
+    return cylinder(ox, r, 0.10, (cx, y, cz), m or mat(UI_CREAM),
+                    bevel=min(r * 0.32, 0.04), segs=4, name=name)
+
+
+def u_poly(ox, pts, m=None, y=-0.220, extrude=0.05, bevel=0.035, smooth=False, name='up'):
+    return poly_shape(ox, pts, (0, y, 0), m or mat(UI_CREAM), extrude=extrude,
+                      bevel=bevel, smooth_curve=smooth, name=name)
+
+
+def u_ring(ox, cx, cz, r, tube, m=None, y=-0.225, n=28, zr=1.0, name='ur'):
+    mm = m or mat(UI_CREAM)
+    for i in range(n):
+        a = 2 * PI * i / n
+        sphere(ox, tube, (cx + math.cos(a) * r, y, cz + math.sin(a) * r * zr), mm,
+               scale=(1.0, 0.72, 1.0), segs=16, rings=10, name=name)
+
+
+def u_arc(ox, r, a0, a1, tube, m=None, y=-0.225, n=26, name='ua'):
+    mm = m or mat(UI_CREAM)
+    for i in range(n):
+        a = math.radians(a0 + (a1 - a0) * i / (n - 1))
+        sphere(ox, tube, (math.cos(a) * r, y, math.sin(a) * r), mm,
+               scale=(1.0, 0.72, 1.0), segs=16, rings=10, name=name)
+
+
+def ui_back(ox):
+    col = '#5C7B8F'
+    mk_disk(ox, col)
+    u_box(ox, 0.10, 0, 0.62, 0.22)
+    u_poly(ox, [(-0.62, 0), (-0.02, 0.39), (-0.02, -0.39)])
+    return ui_info('ui-back.png')
+
+
+def ui_forward(ox):
+    col = '#5C7B8F'
+    mk_disk(ox, col)
+    u_box(ox, -0.10, 0, 0.62, 0.22)
+    u_poly(ox, [(0.62, 0), (0.02, 0.39), (0.02, -0.39)])
+    return ui_info('ui-forward.png')
+
+
+def ui_search(ox):
+    col = '#3F9BD9'
+    mk_disk(ox, col)
+    u_ring(ox, -0.10, 0.10, 0.33, 0.115)
+    u_box(ox, 0.30, -0.30, 0.50, 0.20, ang=45)
+    return ui_info('ui-search.png')
+
+
+def ui_folder_build(ox, fname, plus=False):
+    col = '#E8A33A'
+    mk_disk(ox, col)
+    u_box(ox, -0.26, 0.30, 0.42, 0.22, name='tab')
+    u_box(ox, 0.0, -0.08, 1.02, 0.68, bevel=0.17, name='body')
+    if plus:
+        u_disc(ox, 0.42, -0.42, 0.28, m=mat(col), y=-0.290)
+        u_box(ox, 0.42, -0.42, 0.34, 0.11, y=-0.325, bevel=0.04)
+        u_box(ox, 0.42, -0.42, 0.11, 0.34, y=-0.325, bevel=0.04)
+    return ui_info(fname)
+
+
+def ui_folder(ox):
+    return ui_folder_build(ox, 'ui-folder.png')
+
+
+def ui_folder_plus(ox):
+    return ui_folder_build(ox, 'ui-folder-plus.png', plus=True)
+
+
+def ui_home(ox):
+    col = '#E8A33A'
+    mk_disk(ox, col)
+    u_poly(ox, [(-0.66, 0.10), (-0.02, 0.62), (0.62, 0.10)])
+    u_box(ox, 0, -0.20, 0.78, 0.60, bevel=0.09)
+    u_box(ox, 0, -0.30, 0.22, 0.34, m=mat(col), y=-0.290, bevel=0.07)
+    return ui_info('ui-home.png')
+
+
+def ui_tag(ox):
+    col = '#2BA6A0'
+    mk_disk(ox, col)
+    u_poly(ox, [(-0.58, 0.40), (0.12, 0.40), (0.60, 0.0), (0.12, -0.40), (-0.58, -0.40)],
+           bevel=0.06)
+    u_disc(ox, 0.22, 0.0, 0.105, m=mat(col), y=-0.300)
+    return ui_info('ui-tag.png')
+
+
+def ui_refresh(ox):
+    col = '#2BA6A0'
+    mk_disk(ox, col)
+    r = 0.42
+    u_arc(ox, r, -205, 35, 0.092, n=27)
+    # 箭头在右上缺口处（顺时针方向）
+    a = math.radians(40)
+    px, pz = math.cos(a) * r, math.sin(a) * r
+    tx, tz = math.sin(a), -math.cos(a)
+    nx, nz = math.cos(a), math.sin(a)
+    tip = (px + tx * 0.30, pz + tz * 0.30)
+    b1 = (px - tx * 0.06 + nx * 0.22, pz - tz * 0.06 + nz * 0.22)
+    b2 = (px - tx * 0.06 - nx * 0.22, pz - tz * 0.06 - nz * 0.22)
+    u_poly(ox, [tip, b1, b2], name='head')
+    return ui_info('ui-refresh.png')
+
+
+def ui_gear(ox):
+    col = '#74848F'
+    mk_disk(ox, col)
+    u_disc(ox, 0, 0, 0.40)
+    for k in range(8):
+        ang = k * PI / 4
+        u_box(ox, math.cos(ang) * 0.50, math.sin(ang) * 0.50, 0.24, 0.20,
+              ang=-math.degrees(ang), bevel=0.06, name='tooth')
+    u_disc(ox, 0, 0, 0.165, m=mat(col), y=-0.300)
+    return ui_info('ui-gear.png')
+
+
+def ui_pin(ox):
+    col = '#D9695C'
+    mk_disk(ox, col)
+    u_poly(ox, [(-0.24, -0.02), (0.24, -0.02), (0.0, -0.62)])
+    u_box(ox, 0, 0.04, 0.44, 0.14, bevel=0.05)
+    u_disc(ox, 0, 0.27, 0.27)
+    u_disc(ox, 0, 0.31, 0.085, m=mat(col), y=-0.300)
+    return ui_info('ui-pin.png')
+
+
+def ui_pencil(ox):
+    col = '#4B7FE0'
+    mk_disk(ox, col)
+    ang = -45
+    u_box(ox, 0.05, 0.05, 0.62, 0.24, ang=ang)
+    u_poly(ox, [(-0.56, -0.56), (-0.16, -0.26), (-0.26, -0.16)])
+    u_box(ox, 0.31, 0.31, 0.13, 0.25, ang=ang, m=mat(col), y=-0.295, bevel=0.03)
+    return ui_info('ui-pencil.png')
+
+
+def ui_swap(ox):
+    col = '#7C6CD8'
+    mk_disk(ox, col)
+    u_box(ox, -0.06, 0.22, 0.68, 0.20, bevel=0.07)
+    u_poly(ox, [(0.28, 0.48), (0.28, -0.04), (0.62, 0.22)])
+    u_box(ox, 0.06, -0.22, 0.68, 0.20, bevel=0.07)
+    u_poly(ox, [(-0.28, -0.48), (-0.28, 0.04), (-0.62, -0.22)])
+    return ui_info('ui-swap.png')
+
+
+def ui_download(ox):
+    col = '#2F9F8F'
+    mk_disk(ox, col)
+    u_box(ox, 0, 0.10, 0.22, 0.58, bevel=0.07)
+    u_poly(ox, [(-0.34, -0.08), (0.34, -0.08), (0, -0.48)])
+    u_box(ox, 0, -0.54, 0.92, 0.16, bevel=0.07)
+    u_box(ox, -0.42, -0.32, 0.16, 0.36, bevel=0.07)
+    u_box(ox, 0.42, -0.32, 0.16, 0.36, bevel=0.07)
+    return ui_info('ui-download.png')
+
+
+def ui_trash(ox):
+    col = '#D9534F'
+    mk_disk(ox, col)
+    u_box(ox, 0, 0.62, 0.32, 0.14, bevel=0.05)
+    u_box(ox, 0, 0.48, 0.86, 0.16, bevel=0.07)
+    u_poly(ox, [(-0.38, 0.36), (0.38, 0.36), (0.31, -0.52), (-0.31, -0.52)], bevel=0.05)
+    u_box(ox, -0.13, -0.08, 0.09, 0.48, m=mat(col), y=-0.300, bevel=0.03)
+    u_box(ox, 0.13, -0.08, 0.09, 0.48, m=mat(col), y=-0.300, bevel=0.03)
+    return ui_info('ui-trash.png')
+
+
+def ui_close(ox):
+    col = '#8C9A94'
+    mk_disk(ox, col)
+    u_box(ox, 0, 0, 0.78, 0.22, ang=45)
+    u_box(ox, 0, 0, 0.78, 0.22, ang=-45)
+    return ui_info('ui-close.png')
+
+
+def ui_copy(ox):
+    col = '#7D6AD8'
+    mk_disk(ox, col)
+    u_box(ox, 0.14, 0.10, 0.58, 0.72, m=mat('#F1DFC4'), bevel=0.09, y=-0.225)
+    u_box(ox, -0.10, -0.08, 0.58, 0.72, bevel=0.09)
+    u_box(ox, -0.10, 0.10, 0.34, 0.07, m=mat(col), y=-0.295, bevel=0.025)
+    u_box(ox, -0.10, -0.07, 0.34, 0.07, m=mat(col), y=-0.295, bevel=0.025)
+    u_box(ox, -0.10, -0.24, 0.24, 0.07, m=mat(col), y=-0.295, bevel=0.025)
+    return ui_info('ui-copy.png')
+
+
+def ui_link(ox):
+    col = '#4B7FE0'
+    mk_disk(ox, col)
+    u_ring(ox, -0.16, 0.15, 0.26, 0.085, n=24)
+    u_ring(ox, 0.16, -0.15, 0.26, 0.085, n=24)
+    return ui_info('ui-link.png')
+
+
+def ui_external(ox):
+    col = '#3FA37A'
+    mk_disk(ox, col)
+    u_box(ox, -0.46, -0.14, 0.15, 0.58, bevel=0.06)
+    u_box(ox, 0, -0.44, 0.80, 0.15, bevel=0.06)
+    u_box(ox, 0.35, -0.30, 0.15, 0.30, bevel=0.06)
+    u_box(ox, 0.15, 0.15, 0.56, 0.18, ang=-45, bevel=0.06)
+    u_poly(ox, [(0.62, 0.62), (0.20, 0.54), (0.54, 0.20)])
+    return ui_info('ui-external.png')
+
+
+def ui_eye(ox):
+    col = '#3DA8D8'
+    mk_disk(ox, col)
+    pts = []
+    for i in range(21):
+        t = i / 20
+        x = -0.64 + 1.28 * t
+        z = 0.38 * (math.sin(PI * t) ** 0.85)
+        pts.append((x, z))
+    for i in range(20, -1, -1):
+        t = i / 20
+        x = -0.64 + 1.28 * t
+        z = -0.38 * (math.sin(PI * t) ** 0.85)
+        pts.append((x, z))
+    u_poly(ox, pts, bevel=0.04)
+    u_disc(ox, 0, 0, 0.25, m=mat(col), y=-0.285)
+    u_disc(ox, 0, 0, 0.10, y=-0.335)
+    return ui_info('ui-eye.png')
+
+
+def ui_play(ox):
+    col = '#43B37A'
+    mk_disk(ox, col)
+    u_poly(ox, [(-0.34, 0.52), (-0.34, -0.52), (0.56, 0)])
+    return ui_info('ui-play.png')
+
+
+def ui_pause(ox):
+    col = '#43B37A'
+    mk_disk(ox, col)
+    u_box(ox, -0.22, 0, 0.26, 0.84, bevel=0.08)
+    u_box(ox, 0.22, 0, 0.26, 0.84, bevel=0.08)
+    return ui_info('ui-pause.png')
+
+
+def ui_image(ox):
+    col = '#E27C6A'
+    mk_disk(ox, col)
+    u_box(ox, 0, 0, 1.04, 0.84, bevel=0.16, y=-0.215)
+    u_box(ox, 0, -0.02, 0.82, 0.60, m=mat(col), y=-0.275, bevel=0.11)
+    u_poly(ox, [(-0.36, -0.32), (-0.10, 0.08), (0.10, -0.32)], y=-0.305, bevel=0.025)
+    u_poly(ox, [(0.00, -0.32), (0.24, -0.05), (0.46, -0.32)], y=-0.305, bevel=0.025)
+    u_disc(ox, 0.26, 0.18, 0.075, y=-0.305)
+    return ui_info('ui-image.png')
+
+
+def ui_video(ox):
+    col = '#7D6AD8'
+    mk_disk(ox, col)
+    u_box(ox, 0, 0, 1.04, 0.76, bevel=0.15)
+    u_poly(ox, [(-0.17, 0.28), (-0.17, -0.28), (0.30, 0)], m=mat(col), y=-0.300, bevel=0.03)
+    return ui_info('ui-video.png')
+
+
+def ui_audio(ox):
+    col = '#D977B0'
+    mk_disk(ox, col)
+    u_poly(ox, [(x - 0.30, z - 0.34) for (x, z) in ellipse_pts(0.21, 0.155, 20, -0.3)], bevel=0.04)
+    u_poly(ox, [(x + 0.22, z - 0.26) for (x, z) in ellipse_pts(0.21, 0.155, 20, -0.3)], bevel=0.04)
+    u_box(ox, -0.13, 0.10, 0.12, 0.80, bevel=0.05)
+    u_box(ox, 0.39, 0.16, 0.12, 0.76, bevel=0.05)
+    u_box(ox, 0.13, 0.51, 0.64, 0.15, ang=-6, bevel=0.06)
+    return ui_info('ui-audio.png')
+
+
+def ui_page_build(ox, color, fname):
+    mk_disk(ox, color)
+    u_poly(ox, [(-0.38, 0.50), (0.12, 0.50), (0.38, 0.22), (0.38, -0.50), (-0.38, -0.50)], bevel=0.055)
+    u_poly(ox, [(0.12, 0.50), (0.12, 0.22), (0.38, 0.22)], m=mat(color), y=-0.275, bevel=0.02)
+    for z, w in ((0.06, 0.44), (-0.10, 0.44), (-0.26, 0.30)):
+        u_box(ox, -0.02, z, w, 0.075, m=mat(color), y=-0.300, bevel=0.03)
+    return ui_info(fname)
+
+
+def ui_doc(ox):
+    return ui_page_build(ox, '#6F879B', 'ui-doc.png')
+
+
+def ui_md(ox):
+    return ui_page_build(ox, '#2F9E8F', 'ui-md.png')
+
+
+def ui_txt(ox):
+    return ui_page_build(ox, '#3D8FD0', 'ui-txt.png')
+
+
+def ui_pdf(ox):
+    return ui_page_build(ox, '#D4504C', 'ui-pdf.png')
+
+
+def ui_word(ox):
+    return ui_page_build(ox, '#4B7FE0', 'ui-word.png')
+
+
+def ui_package(ox):
+    col = '#E8A33A'
+    mk_disk(ox, col)
+    u_box(ox, 0, 0.34, 0.98, 0.20, bevel=0.08)
+    u_box(ox, 0, -0.14, 0.82, 0.62, bevel=0.11)
+    u_box(ox, 0, -0.04, 0.16, 0.96, m=mat(col), y=-0.300, bevel=0.03)
+    u_box(ox, 0, -0.02, 0.82, 0.16, m=mat(col), y=-0.300, bevel=0.03)
+    return ui_info('ui-package.png')
+
+
+def ui_globe(ox):
+    col = '#3D9FD8'
+    mk_disk(ox, col)
+    u_disc(ox, 0, 0, 0.48)
+    u_poly(ox, [(x - 0.14, z + 0.15) for (x, z) in ellipse_pts(0.20, 0.15, 18, 0.3)],
+           m=mat(col), y=-0.300, bevel=0.03)
+    u_poly(ox, [(x + 0.17, z - 0.12) for (x, z) in ellipse_pts(0.19, 0.16, 18, -0.4)],
+           m=mat(col), y=-0.300, bevel=0.03)
+    u_disc(ox, 0.12, 0.28, 0.08, m=mat(col), y=-0.300)
+    return ui_info('ui-globe.png')
+
+
+def ui_target(ox):
+    col = '#E2645C'
+    mk_disk(ox, col)
+    u_ring(ox, 0, 0, 0.42, 0.095, n=30)
+    for (dx, dz, w, h) in ((0, 0.60, 0.14, 0.20), (0, -0.60, 0.14, 0.20), (-0.60, 0, 0.20, 0.14), (0.60, 0, 0.20, 0.14)):
+        u_box(ox, dx, dz, w, h, bevel=0.05)
+    u_disc(ox, 0, 0, 0.13)
+    return ui_info('ui-target.png')
+
+
+def ui_sparkle(ox):
+    col = '#C959A8'
+    mk_disk(ox, col)
+    u_poly(ox, star_pts(0.60, 0.20, 4), bevel=0.04)
+    return ui_info('ui-sparkle.png')
+
+
+def ui_volume(ox):
+    col = '#2F9F8F'
+    mk_disk(ox, col)
+    u_poly(ox, [(-0.62, 0.16), (-0.34, 0.16), (0.00, 0.46), (0.00, -0.46), (-0.34, -0.16), (-0.62, -0.16)], bevel=0.05)
+    u_arc(ox, 0.25, -48, 48, 0.062, n=18)
+    u_arc(ox, 0.44, -48, 48, 0.062, n=22)
+    return ui_info('ui-volume.png')
+
+
+def ui_mute(ox):
+    col = '#C76A62'
+    mk_disk(ox, col)
+    u_poly(ox, [(-0.62, 0.16), (-0.34, 0.16), (0.00, 0.46), (0.00, -0.46), (-0.34, -0.16), (-0.62, -0.16)], bevel=0.05)
+    u_box(ox, 0.34, 0.0, 0.42, 0.15, ang=45, bevel=0.05)
+    u_box(ox, 0.34, 0.0, 0.42, 0.15, ang=-45, bevel=0.05)
+    return ui_info('ui-mute.png')
+
+
+def ui_expand(ox):
+    col = '#4B7FE0'
+    mk_disk(ox, col)
+    for sx in (-1, 1):
+        for sz in (-1, 1):
+            u_box(ox, sx * 0.33, sz * 0.50, 0.34, 0.15, bevel=0.05)
+            u_box(ox, sx * 0.50, sz * 0.33, 0.15, 0.34, bevel=0.05)
+    return ui_info('ui-expand.png')
+
+
+def ui_plus(ox):
+    col = '#4FAE8E'
+    mk_disk(ox, col)
+    u_box(ox, 0, 0, 0.66, 0.22, bevel=0.08)
+    u_box(ox, 0, 0, 0.22, 0.66, bevel=0.08)
+    return ui_info('ui-plus.png')
+
+
+def ui_bookmark(ox):
+    col = '#E2645C'
+    mk_disk(ox, col)
+    u_poly(ox, [(-0.32, 0.56), (0.32, 0.56), (0.32, -0.60), (0, -0.32), (-0.32, -0.60)], bevel=0.05)
+    return ui_info('ui-bookmark.png')
+
+
+UI_ICONS = [
+    ('ui-back', ui_back), ('ui-forward', ui_forward), ('ui-search', ui_search),
+    ('ui-folder', ui_folder), ('ui-folder-plus', ui_folder_plus), ('ui-home', ui_home),
+    ('ui-tag', ui_tag), ('ui-refresh', ui_refresh), ('ui-gear', ui_gear),
+    ('ui-pin', ui_pin), ('ui-pencil', ui_pencil), ('ui-swap', ui_swap),
+    ('ui-download', ui_download), ('ui-trash', ui_trash), ('ui-close', ui_close),
+    ('ui-copy', ui_copy), ('ui-link', ui_link), ('ui-external', ui_external),
+    ('ui-eye', ui_eye), ('ui-play', ui_play), ('ui-pause', ui_pause),
+    ('ui-image', ui_image), ('ui-video', ui_video), ('ui-audio', ui_audio),
+    ('ui-doc', ui_doc), ('ui-md', ui_md), ('ui-txt', ui_txt), ('ui-pdf', ui_pdf),
+    ('ui-word', ui_word), ('ui-package', ui_package), ('ui-globe', ui_globe),
+    ('ui-target', ui_target), ('ui-sparkle', ui_sparkle), ('ui-bookmark', ui_bookmark), ('ui-plus', ui_plus),
+    ('ui-volume', ui_volume), ('ui-mute', ui_mute), ('ui-expand', ui_expand),
+]
+
+
+SPECS += UI_ICONS
+
 OFF_STEP = 5.2
 for i, (key, builder) in enumerate(SPECS):
     ox = i * OFF_STEP

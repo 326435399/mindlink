@@ -13,8 +13,8 @@
     <header id="topbar">
       <div class="brand" id="brand" title="操作约定：单击 = 内置打开 / 跳转；Shift+单击 = 用系统默认程序 / 新窗口打开；右键 = 更多菜单；中键拖动 = 平移画布；F = 聚焦选中节点">Weave</div>
       <div class="nav">
-        <button id="btnBack" class="icon-btn" title="后退 / 撤销上一步跳转（Ctrl+Z）" disabled>←</button>
-        <button id="btnForward" class="icon-btn" title="前进 / 重做跳转（Ctrl+Y）" disabled>→</button>
+        <button id="btnBack" class="icon-btn" title="后退 / 撤销上一步跳转（Ctrl+Z）" disabled><span class="wi wi-back"></span></button>
+        <button id="btnForward" class="icon-btn" title="前进 / 重做跳转（Ctrl+Y）" disabled><span class="wi wi-forward"></span></button>
       </div>
       <div id="mapTitle" class="map-title">未打开知识图谱</div>
       <div class="search-wrap">
@@ -25,27 +25,28 @@
         <span id="saveStatus" class="save-status"></span>
         <button id="btnSave" class="btn primary" title="立即保存当前 Weave（Ctrl+S）；平时也会自动保存，这个按钮用于手动确认保存">保存</button>
         <button id="btnFile" class="btn" title="文件：新建 / 打开 / 导入 XMind / 保存 / 另存为 .lcyx">文件 ▾</button>
+        <button id="btnTemplate" class="btn" title="模板：常用模板快速新建 / 把当前 Weave 保存为自定义模板">模板 ▾</button>
         <button id="btnOpenWin" class="btn" title="窗口 / 视口：参考窗、星空图谱、资料窗口（单击在新窗口打开；Shift+单击或菜单里「⧉ 拼入」= 直接拼进主窗口作为停靠面板）；以后新增的窗口 / 视口也会出现在这个菜单里">窗口 ▾</button>
         <button id="btnHelpWin" class="btn" title="帮助：新手指引（所有功能 + 范例知识图谱）/ 使用说明（单击新窗口打开；Shift+单击或行内「⧉ 拼入」= 拼进主窗口作为面板）">帮助 ▾</button>
         <button id="btnDock" class="btn" title="布局与拼窗（Unity 风格）：拼入星空图谱 / 参考视图 / 资料窗口 / 说明；一键布局模板；保存布局、读取布局、重置布局；拖动标签页可分屏，拖出可浮动或独立窗口">布局 ▾</button>
         <input id="fileImport" type="file" accept=".xmind" hidden>
         <input id="backupImport" type="file" accept=".lcyx,.neuron,.mlpack,.zip,application/zip" hidden>
-        <button id="btnRefLinkHost" class="btn hidden" title="把当前查看的节点链接到打开它的窗口里选中的节点">🔗 链到宿主窗</button>
-        <button id="btnRefDock" class="btn hidden" title="把这个独立参考窗作为面板拼进主窗口（像 Unity 一样停靠 / 分屏）">⧉ 拼入主窗</button>
+        <button id="btnRefLinkHost" class="btn hidden" title="把当前查看的节点链接到打开它的窗口里选中的节点"><span class="wi wi-link"></span>链到宿主窗</button>
+        <button id="btnRefDock" class="btn hidden" title="把这个独立参考窗作为面板拼进主窗口（像 Unity 一样停靠 / 分屏）"><span class="wi wi-copy"></span>拼入主窗</button>
       </div>
     </header>
     <!-- 最左 / 最右边缘箭头：收起 / 展开 Weave 库（左）与节点面板（右） -->
-    <button id="edgeSideToggle" class="edge-toggle edge-left" type="button" title="收起 Weave 库（左栏）" aria-label="收起或展开 Weave 库">‹</button>
-    <button id="edgeInspToggle" class="edge-toggle edge-right" type="button" title="收起节点面板（右栏）" aria-label="收起或展开节点面板">›</button>
+    <button id="edgeSideToggle" class="edge-toggle edge-left" type="button" title="收起 Weave 库（左栏）" aria-label="收起或展开 Weave 库"><span class="wi wi-back no-mr"></span></button>
+    <button id="edgeInspToggle" class="edge-toggle edge-right" type="button" title="收起节点面板（右栏）" aria-label="收起或展开节点面板"><span class="wi wi-forward no-mr"></span></button>
 
     <div id="body">
       <aside id="sidebar">
         <div class="side-head">
           <span>Weave 库</span>
           <span class="side-head-tools">
-            <button id="btnOrganize" class="icon-btn small" title="知识整理：标签聚合 / 孤立知识图谱 / 孤立节点">🏷</button>
-            <button id="btnNewFolder" class="icon-btn small" title="新建分类文件夹（整理 Weave 库）">📁＋</button>
-            <button id="btnRefresh" class="icon-btn small" title="刷新列表">⟳</button>
+            <button id="btnOrganize" class="icon-btn small" title="知识整理：标签聚合 / 孤立知识图谱 / 孤立节点"><span class="wi wi-tag"></span></button>
+            <button id="btnNewFolder" class="icon-btn small" title="新建分类文件夹（整理 Weave 库）"><span class="wi wi-folder-plus"></span></button>
+            <button id="btnRefresh" class="icon-btn small" title="刷新列表"><span class="wi wi-refresh"></span></button>
           </span>
         </div>
         <div class="lib-filter">
@@ -56,8 +57,8 @@
         <div id="vaultFoot" class="vault-foot" title="知识库在硬盘上的真实位置：每张图谱一个文件夹（分类/图名-编号/），里面是 .mind.json 和它用的资源 assets/">
           <span class="vf-label">知识库</span>
           <span id="vaultPath" class="vf-path" role="button" tabindex="0" title="点击查看 / 更改知识库文件夹在硬盘上的位置">读取中…</span>
-          <button id="btnVaultLocation" class="icon-btn small" type="button" title="知识库位置：查看 / 打开 / 更改硬盘上的知识库文件夹">⚙</button>
-          <button id="btnOpenVault" class="icon-btn small" type="button" title="在文件管理器中打开知识库文件夹">📂</button>
+          <button id="btnVaultLocation" class="icon-btn small" type="button" title="知识库位置：查看 / 打开 / 更改硬盘上的知识库文件夹"><span class="wi wi-gear"></span></button>
+          <button id="btnOpenVault" class="icon-btn small" type="button" title="在文件管理器中打开知识库文件夹"><span class="wi wi-folder"></span></button>
         </div>
         <div id="sidebarResizer" class="sidebar-resizer" title="拖动调整 Weave 库宽度（160–460px），双击恢复默认"></div>
       </aside>
@@ -150,7 +151,7 @@
       <div class="modal-box">
         <div class="modal-head">
           <span>链接到哪个节点？</span>
-          <button id="btnClosePicker" class="icon-btn" title="关闭">×</button>
+          <button id="btnClosePicker" class="icon-btn" title="关闭"><span class="wi wi-close no-mr"></span></button>
         </div>
         <input id="pickerInput" type="search" placeholder="输入关键词，搜索所有知识图谱里的节点…" autocomplete="off">
         <div id="pickerResults" class="picker-results"></div>
@@ -160,7 +161,7 @@
     <!-- 节点局部文字格式右键菜单 -->
     <div id="richMenu" class="rich-menu hidden">
       <button id="rmBold" class="rm-item" type="button" data-act="bold">加粗</button>
-      <button id="rmCopyText" class="rm-item" type="button" data-act="copy">📋 复制选中文字</button>
+      <button id="rmCopyText" class="rm-item" type="button" data-act="copy"><span class="wi wi-copy"></span>复制选中文字</button>
       <div class="rm-sep"></div>
       <div class="rm-label">文字颜色</div>
       <div class="rm-colors">
@@ -173,7 +174,7 @@
         <button class="rm-color rm-color-reset" type="button" data-color="" title="恢复默认颜色">默认</button>
       </div>
       <div class="rm-sep"></div>
-      <button id="rmLink" class="rm-item" type="button" data-act="link">🔗 添加跳转链接…</button>
+      <button id="rmLink" class="rm-item" type="button" data-act="link"><span class="wi wi-link"></span>添加跳转链接…</button>
       <button id="rmUnlink" class="rm-item" type="button" data-act="unlink">移除链接</button>
       <button id="rmClear" class="rm-item" type="button" data-act="clear">清除格式</button>
       <div class="rm-tip">已选中文字 · 点空白处关闭</div>
@@ -181,16 +182,16 @@
 
     <!-- 节点图片右键菜单（左键选中并拖拽缩放，右键查看大图 / 复制） -->
     <div id="imgMenu" class="img-menu hidden">
-      <button id="imView" class="im-item" type="button">🔍 查看大图（内置）</button>
-      <button id="imExternal" class="im-item" type="button">↗ 用系统默认程序打开</button>
+      <button id="imView" class="im-item" type="button"><span class="wi wi-eye"></span>查看大图（内置）</button>
+      <button id="imExternal" class="im-item" type="button"><span class="wi wi-external"></span>用系统默认程序打开</button>
       <div class="im-sep"></div>
-      <button id="imLocate" class="im-item" type="button">📂 打开文件所在位置</button>
-      <button id="imCopyPath" class="im-item" type="button">📋 复制文件路径</button>
+      <button id="imLocate" class="im-item" type="button"><span class="wi wi-folder"></span>打开文件所在位置</button>
+      <button id="imCopyPath" class="im-item" type="button"><span class="wi wi-copy"></span>复制文件路径</button>
       <div class="im-sep"></div>
-      <button id="imCopy" class="im-item" type="button">📋 复制图片</button>
+      <button id="imCopy" class="im-item" type="button"><span class="wi wi-copy"></span>复制图片</button>
       <div class="im-sep"></div>
-      <button id="imEdit" class="im-item" type="button">✏️ 进入编辑模式（拖动调整图片大小）</button>
-      <button id="imRemove" class="im-item im-danger" type="button">🗑 删除图片（节点保留）</button>
+      <button id="imEdit" class="im-item" type="button"><span class="wi wi-pencil"></span>进入编辑模式（拖动调整图片大小）</button>
+      <button id="imRemove" class="im-item im-danger" type="button"><span class="wi wi-trash"></span>删除图片（节点保留）</button>
       <div class="im-tip">单击图片 = 在知识图谱原位放大查看；Shift+单击 = 资料窗口；右键「用系统默认程序打开」= 本地看图程序；打不开时用「打开文件所在位置」或「复制文件路径」手动打开</div>
     </div>
 
@@ -199,31 +200,31 @@
 
     <!-- 右侧附件行右键菜单（内置查看 / 外部打开 / 移除） -->
     <div id="mediaRowMenu" class="img-menu hidden" role="menu">
-      <button id="mrOpen" class="im-item" type="button">👁 在资料窗口查看 / 播放</button>
-      <button id="mrExternal" class="im-item" type="button">↗ 用系统默认程序打开</button>
-      <button id="mrLocate" class="im-item" type="button">📂 打开文件所在位置</button>
-      <button id="mrCopyPath" class="im-item" type="button">📋 复制文件路径</button>
+      <button id="mrOpen" class="im-item" type="button"><span class="wi wi-eye"></span>在资料窗口查看 / 播放</button>
+      <button id="mrExternal" class="im-item" type="button"><span class="wi wi-external"></span>用系统默认程序打开</button>
+      <button id="mrLocate" class="im-item" type="button"><span class="wi wi-folder"></span>打开文件所在位置</button>
+      <button id="mrCopyPath" class="im-item" type="button"><span class="wi wi-copy"></span>复制文件路径</button>
       <div class="im-sep"></div>
-      <button id="mrEdit" class="im-item hidden" type="button">✏️ 进入编辑模式（拖动调整视频大小）</button>
-      <button id="mrRemove" class="im-item" type="button">× 移除附件</button>
+      <button id="mrEdit" class="im-item hidden" type="button"><span class="wi wi-pencil"></span>进入编辑模式（拖动调整视频大小）</button>
+      <button id="mrRemove" class="im-item" type="button"><span class="wi wi-close"></span>移除附件</button>
     </div>
 
     <!-- 画布附件（视频 / 文档 / 视频链接）右键菜单 -->
     <div id="assetMenu" class="img-menu hidden" role="menu">
-      <button id="amOpen" class="im-item" type="button">👁 在资料窗口查看 / 播放（Shift+单击视频）</button>
-      <button id="amExternal" class="im-item" type="button">↗ 用系统默认程序打开</button>
-      <button id="amLocate" class="im-item" type="button">📂 打开文件所在位置</button>
-      <button id="amCopyPath" class="im-item" type="button">📋 复制文件路径</button>
+      <button id="amOpen" class="im-item" type="button"><span class="wi wi-eye"></span>在资料窗口查看 / 播放（Shift+单击视频）</button>
+      <button id="amExternal" class="im-item" type="button"><span class="wi wi-external"></span>用系统默认程序打开</button>
+      <button id="amLocate" class="im-item" type="button"><span class="wi wi-folder"></span>打开文件所在位置</button>
+      <button id="amCopyPath" class="im-item" type="button"><span class="wi wi-copy"></span>复制文件路径</button>
       <div class="im-sep" id="amEditSep"></div>
-      <button id="amEdit" class="im-item hidden" type="button">✏️ 进入编辑模式（拖动调整视频大小）</button>
+      <button id="amEdit" class="im-item hidden" type="button"><span class="wi wi-pencil"></span>进入编辑模式（拖动调整视频大小）</button>
       <div class="im-tip">打不开默认程序？用「打开文件所在位置」或「复制文件路径」手动找到文件再打开</div>
     </div>
 
     <!-- 左侧库文件条目右键菜单 -->
     <div id="mapItemMenu" class="img-menu hidden" role="menu">
-      <button id="miOpen" class="im-item" type="button">📂 打开这张知识图谱</button>
-      <button id="miReveal" class="im-item" type="button">🗂 打开所在文件夹（含资源）</button>
-      <button id="miExportOffline" class="im-item" type="button">📦 导出离线知识点（HTML）…</button>
+      <button id="miOpen" class="im-item" type="button"><span class="wi wi-folder"></span>打开这张知识图谱</button>
+      <button id="miReveal" class="im-item" type="button"><span class="wi wi-folder"></span>打开所在文件夹（含资源）</button>
+      <button id="miExportOffline" class="im-item" type="button"><span class="wi wi-package"></span>导出离线知识点（HTML）…</button>
       <div class="im-tip">把整张知识图谱导出成一个自包含 HTML 文件：发到手机用浏览器即可离线查看（备注 / 图片 / 文档 / 小视频内嵌，不依赖 Weave）</div>
     </div>
 
@@ -232,7 +233,7 @@
       <div class="modal-box">
         <div class="modal-head">
           <span>添加外部视频链接</span>
-          <button id="urlModalClose" class="icon-btn" title="关闭">×</button>
+          <button id="urlModalClose" class="icon-btn" title="关闭"><span class="wi wi-close no-mr"></span></button>
         </div>
         <input id="urlInput" type="url" placeholder="粘贴视频链接：B站 / YouTube / mp4、webm 直链…" autocomplete="off">
         <div class="hint-inline">支持 B 站视频页、YouTube 链接和 mp4 / webm 直链；会在节点里生成一张链接卡片（单击 = 在资料窗口用内置播放器播放；右键菜单 = 用浏览器打开视频网页）。B 站短链 b23.tv 请先打开取完整链接。</div>
@@ -248,7 +249,7 @@
       <div class="modal-box lib-modal-box">
         <div class="modal-head">
           <span id="libModalTitle">文件夹</span>
-          <button id="libModalClose" class="icon-btn" type="button" title="关闭">×</button>
+          <button id="libModalClose" class="icon-btn" type="button" title="关闭"><span class="wi wi-close no-mr"></span></button>
         </div>
         <div id="libModalBody" class="lib-modal-body"></div>
         <div class="url-actions">
@@ -263,7 +264,7 @@
       <div class="modal-box prompt-box">
         <div class="modal-head">
           <span id="promptTitle">输入</span>
-          <button id="promptClose" class="icon-btn" title="关闭">×</button>
+          <button id="promptClose" class="icon-btn" title="关闭"><span class="wi wi-close no-mr"></span></button>
         </div>
         <input id="promptInput" type="text" autocomplete="off" spellcheck="false">
         <div id="promptTip" class="prompt-tip"></div>
@@ -279,15 +280,15 @@
       <div class="modal-box vault-modal-box">
         <div class="modal-head">
           <span>知识库位置（硬盘上的真实文件夹）</span>
-          <button id="vaultModalClose" class="icon-btn" type="button" title="关闭">×</button>
+          <button id="vaultModalClose" class="icon-btn" type="button" title="关闭"><span class="wi wi-close no-mr"></span></button>
         </div>
         <div class="vault-modal-body">
           <div class="vault-cur">
             <div class="vault-cur-label">当前知识库文件夹</div>
             <div id="vaultCurPath" class="vault-path-box">读取中…</div>
             <div class="vault-actions">
-              <button id="vaultOpenBtn" class="btn small" type="button" title="在文件管理器中打开当前知识库文件夹">📂 打开此文件夹</button>
-              <button id="vaultCopyBtn" class="btn small" type="button" title="复制知识库文件夹路径">📋 复制路径</button>
+              <button id="vaultOpenBtn" class="btn small" type="button" title="在文件管理器中打开当前知识库文件夹"><span class="wi wi-folder"></span>打开此文件夹</button>
+              <button id="vaultCopyBtn" class="btn small" type="button" title="复制知识库文件夹路径"><span class="wi wi-copy"></span>复制路径</button>
               <button id="vaultChangeBtn" class="btn small primary" type="button" title="在硬盘上另选一个文件夹作为知识库位置">更改位置…</button>
             </div>
             <div class="vault-layout-hint">整理方式：<b>每张知识图谱一个文件夹</b>——<code>分类/图名-编号/</code> 里放 <code>图名-编号.mind.json</code>，它用到的图片 / 视频 / 文档都在旁边的 <code>assets/</code> 子文件夹里。多张图谱共用的资源会在各自文件夹里放一份硬链接，不重复占空间。</div>
@@ -300,7 +301,7 @@
             </div>
             <div id="vaultBrowse" class="vault-browse hidden">
               <div class="vault-browse-bar">
-                <button id="vaultBrowseUp" class="btn small" type="button" title="上一级文件夹">⬆ 上一级</button>
+                <button id="vaultBrowseUp" class="btn small" type="button" title="上一级文件夹"><span class="wi wi-back wi-up"></span>上一级</button>
                 <span id="vaultBrowsePath" class="vault-browse-path"></span>
               </div>
               <div id="vaultBrowseRoots" class="vault-browse-roots"></div>

@@ -187,3 +187,71 @@ export const PERSONAL_TEMPLATES = [
 export function findTemplate(id) {
   return PERSONAL_TEMPLATES.find((t) => t.id === id) || null;
 }
+
+// ---------------- 自定义模板：克隆节点（全部换新 ID）与链接重映射 ----------------
+/** 深拷贝 { nodeData, direction... }，并给每个节点分配全新 ID；返回 { data, idMap: Map<oldId,newId> } */
+export function cloneTemplateData(data) {
+  const raw = JSON.parse(JSON.stringify(data || {}));
+  const idMap = new Map();
+  const walk = (n) => {
+    if (!n || typeof n !== 'object') return;
+    if (n.id !== undefined && n.id !== null && n.id !== '') {
+      const oldId = String(n.id);
+      const nextId = rid('tpl');
+      n.id = nextId;
+      idMap.set(oldId, nextId);
+    }
+    if (Array.isArray(n.children)) for (const c of n.children) walk(c);
+  };
+  if (raw.nodeData) walk(raw.nodeData);
+  else if (raw.id !== undefined) walk(raw);
+  return { data: raw, idMap };
+}
+
+/** 重映射模板里的链接：源节点 ID 与「指向同一文件内的节点」都换成新 ID；外部链接保持原样 */
+export function remapTemplateLinks(links, idMap, oldMapId, newMapId) {
+  const out = {};
+  for (const [from, arr] of Object.entries(links || {})) {
+    if (!Array.isArray(arr)) continue;
+    const newFrom = idMap?.get?.(String(from)) || from;
+    const list = [];
+    for (const l of arr) {
+      if (!l || typeof l !== 'object') continue;
+      if (l.url) { list.push({ ...l }); continue; }
+      const to = String(l.to || '');
+      const sep = to.indexOf(':');
+      if (sep <= 0) continue;
+      const tMap = to.slice(0, sep);
+      const tNode = to.slice(sep + 1);
+      if (oldMapId && tMap === String(oldMapId) && idMap?.has?.(tNode)) {
+        list.push({ ...l, to: `${newMapId}:${idMap.get(tNode)}` });
+      } else {
+        list.push({ ...l });
+      }
+    }
+    if (list.length) out[newFrom] = list;
+  }
+  return out;
+}
+
+/** 保存为模板前清理：去掉图片 / 视频 / 文档附件（资源随图存放，模板不带资源，避免模板体积过大且新图引用不到）与学习进度（新图重新计时） */
+export function stripTemplateData(data) {
+  const raw = JSON.parse(JSON.stringify(data || {}));
+  const walk = (n) => {
+    if (!n || typeof n !== 'object') return;
+    delete n.image;
+    delete n.media;
+    delete n.study;
+    if (Array.isArray(n.children)) for (const c of n.children) walk(c);
+  };
+  if (raw.nodeData) walk(raw.nodeData);
+  return raw;
+}
+
+/** 自定义模板文件格式说明（供界面/文档使用） */
+export const TEMPLATE_FORMAT = {
+  type: 'weave-template',
+  version: 1,
+  ext: '.weavetpl.json',
+  dir: '.templates',
+};

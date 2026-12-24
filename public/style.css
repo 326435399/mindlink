@@ -1025,7 +1025,7 @@ body.fp-dragging { user-select: none; cursor: move; }
   color: #1f2d25;
   border: 1px solid #cfdfd4 !important;
   border-radius: 10px !important;
-  padding: 6px 13px;
+  padding: 7px 13px;
   box-shadow: 0 1px 3px rgba(20, 45, 30, .08);
   transition: border-color .12s ease, box-shadow .12s ease, background-color .12s ease;
 }
@@ -1041,6 +1041,12 @@ body.fp-dragging { user-select: none; cursor: move; }
   border-color: #3f8f63;
   box-shadow: 0 0 0 2px rgba(63, 143, 99, .22), 0 2px 8px rgba(20, 45, 30, .12);
 }
+/* 父子居中对齐：库给 .me-parent 的上下 6px 内边距只作用于包裹盒、会把子节点整体压低 6px，
+   而父节点本身没有这 6px → 连线两端不在同一水平中线上。这里去掉上下 padding（左右仍保留 26px 间距） */
+.map-container .me-parent,
+.map-container .me-wrapper > .me-parent,
+.map-container .me-children .me-parent { padding-top: 0; padding-bottom: 0; }
+
 /* 折叠按钮：贴在节点右侧垂直中点（连线从同一点出发），带白色圆底压住连线 */
 .map-container .me-parent > .me-epd,
 .map-container .me-main > .me-wrapper > .me-parent > .me-epd,
@@ -1172,6 +1178,14 @@ body.ml-node-dragging .me-tpc { cursor: grabbing; }
   display: inline-flex; align-items: center; gap: 2px;
   pointer-events: none; /* 只有徽章按钮本身可点，空白不挡节点 */
 }
+/* 有图示标签的节点：父容器顶部留出 34px 给徽章行 —— 徽章高度参与布局（32–34px），上下节点不会再叠在一起。
+   同时把节点卡片上移 17px：使父容器的垂直中点仍等于节点卡片的中点，
+   这样父子居中、折叠按钮位置、连线端点都继续准确（盒中心 = 节点中心）。 */
+.map-container .me-parent.has-badges { padding-top: 34px !important; }
+.map-container .me-parent.has-badges > .me-tpc { transform: translateY(-17px); }
+/* 嵌套层级：上下各留 11px 对称外边距（间距 10→22px）。对称后父节点才真正对齐子节点群中点；
+   多出的空间也正好让徽章（高出父容器 17px）不碰到上一个节点 */
+.map-container .me-children .me-parent { margin-top: 11px !important; margin-bottom: 11px !important; }
 .ml-ib {
   pointer-events: auto; flex: none; padding: 0; border: 0; background: transparent;
   cursor: pointer; line-height: 0; border-radius: 8px;
@@ -1254,3 +1268,165 @@ body.ml-node-dragging .me-tpc { cursor: grabbing; }
 .badge-menu .bm-study-text b.forgot { color: #b45309; }
 .badge-menu .bm-tip { font-size: 10px; color: #8ba193; padding: 4px 8px 2px; line-height: 1.5; border-top: 1px solid var(--border); margin-top: 3px; }
 .badge-progress i.cur { background: #a9d8b9; }
+
+/* ================= 界面通用 soft-clay 图标（Blender 渲染，与图示标签同一套风格） ================= */
+.wi { display: inline-flex; align-items: center; justify-content: center; flex: none; width: 18px; height: 18px; background-position: center; background-repeat: no-repeat; background-size: contain; vertical-align: -4px; margin-right: 6px; }
+.wi.no-mr { margin-right: 0; }
+.wi-audio { background-image: url('/static/icons/ui-audio.png'); }
+.wi-back { background-image: url('/static/icons/ui-back.png'); }
+.wi-bookmark { background-image: url('/static/icons/ui-bookmark.png'); }
+.wi-close { background-image: url('/static/icons/ui-close.png'); }
+.wi-copy { background-image: url('/static/icons/ui-copy.png'); }
+.wi-doc { background-image: url('/static/icons/ui-doc.png'); }
+.wi-download { background-image: url('/static/icons/ui-download.png'); }
+.wi-external { background-image: url('/static/icons/ui-external.png'); }
+.wi-eye { background-image: url('/static/icons/ui-eye.png'); }
+.wi-folder { background-image: url('/static/icons/ui-folder.png'); }
+.wi-folder-plus { background-image: url('/static/icons/ui-folder-plus.png'); }
+.wi-forward { background-image: url('/static/icons/ui-forward.png'); }
+.wi-gear { background-image: url('/static/icons/ui-gear.png'); }
+.wi-globe { background-image: url('/static/icons/ui-globe.png'); }
+.wi-home { background-image: url('/static/icons/ui-home.png'); }
+.wi-image { background-image: url('/static/icons/ui-image.png'); }
+.wi-link { background-image: url('/static/icons/ui-link.png'); }
+.wi-md { background-image: url('/static/icons/ui-md.png'); }
+.wi-package { background-image: url('/static/icons/ui-package.png'); }
+.wi-pause { background-image: url('/static/icons/ui-pause.png'); }
+.wi-pdf { background-image: url('/static/icons/ui-pdf.png'); }
+.wi-pencil { background-image: url('/static/icons/ui-pencil.png'); }
+.wi-pin { background-image: url('/static/icons/ui-pin.png'); }
+.wi-play { background-image: url('/static/icons/ui-play.png'); }
+.wi-refresh { background-image: url('/static/icons/ui-refresh.png'); }
+.wi-search { background-image: url('/static/icons/ui-search.png'); }
+.wi-sparkle { background-image: url('/static/icons/ui-sparkle.png'); }
+.wi-swap { background-image: url('/static/icons/ui-swap.png'); }
+.wi-tag { background-image: url('/static/icons/ui-tag.png'); }
+.wi-target { background-image: url('/static/icons/ui-target.png'); }
+.wi-trash { background-image: url('/static/icons/ui-trash.png'); }
+.wi-txt { background-image: url('/static/icons/ui-txt.png'); }
+.wi-video { background-image: url('/static/icons/ui-video.png'); }
+.wi-word { background-image: url('/static/icons/ui-word.png'); }
+.wi-up { transform: rotate(90deg); }
+
+/* 只有图标的按钮：不要右边距 */
+.icon-btn > .wi, .fi-btn > .wi, .map-item > button > .wi, .folder-item .fi-ico.wi, .fi-default.wi,
+.edge-toggle > .wi, .vi-close > .wi, .ml-ib-add > .wi { margin-right: 0; }
+.icon-btn > .wi { width: 20px; height: 20px; vertical-align: middle; }
+.icon-btn.small > .wi { width: 19px; height: 19px; }
+.fi-ico.wi { width: 18px; height: 18px; vertical-align: middle; }
+.fi-btn > .wi { width: 16px; height: 16px; vertical-align: middle; }
+.map-item > button > .wi { width: 17px; height: 17px; vertical-align: middle; }
+.side-head .wi, .vault-foot .wi { vertical-align: middle; }
+.edge-toggle > .wi { width: 20px; height: 20px; vertical-align: middle; }
+/* 菜单项里图标与文字垂直居中 */
+.img-menu .im-item > .wi, .rich-menu .rm-item > .wi { vertical-align: -4px; }
+/* 搜索框左侧的放大镜 */
+.search-wrap { position: relative; }
+#searchInput { padding-left: 30px; }
+.search-wrap::before { content: ''; position: absolute; left: 9px; top: 50%; width: 16px; height: 16px; transform: translateY(-50%); background: url('/static/icons/ui-search.png') center/contain no-repeat; opacity: .85; pointer-events: none; z-index: 1; }
+
+.wi-plus { background-image: url('/static/icons/ui-plus.png'); }
+
+/* ================= 顶栏「模板 ▾」下拉菜单 ================= */
+.dock-menu.template-menu { max-height: min(74vh, 640px); overflow-y: auto; width: 340px; }
+.template-menu .tm-sec { font-size: 11px; color: #7f9587; padding: 4px 8px 2px; letter-spacing: .2px; }
+.template-menu .tm-empty { font-size: 11.5px; color: var(--muted); line-height: 1.5; padding: 4px 8px 6px; }
+.template-menu .fm-row { align-items: center; }
+.template-menu .fm-row .fm-txt { min-width: 0; }
+.template-menu .fm-row .fm-label { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.template-menu .fm-row .fm-desc { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.template-menu .tpl-del {
+  flex: none; display: inline-flex; align-items: center; justify-content: center;
+  width: 24px; height: 24px; border-radius: 6px; margin-left: 4px; color: #9baba1;
+  opacity: .75; transition: background .1s ease, color .1s ease, opacity .1s ease;
+}
+.template-menu .tpl-del:hover { background: #fdf0ef; color: #c9483d; opacity: 1; }
+.template-menu .tpl-del .wi { width: 16px; height: 16px; }
+
+/* 右键菜单：库样式 `.menu-list li span:last-child { float: right }` 会把标签里唯一的图标 span 也浮到右边，
+   这里让自定义菜单项的图标回到文字左侧（与 key 列互不干扰） */
+.map-container .context-menu .menu-list li .ml-ctx-label { display: inline-flex; align-items: center; gap: 4px; }
+.map-container .context-menu .menu-list li .ml-ctx-label .wi { float: none !important; margin-right: 0; }
+
+/* ================= 新增三个 clay 图标（音量 / 静音 / 全屏） ================= */
+.wi-volume { background-image: url('/static/icons/ui-volume.png'); }
+.wi-mute { background-image: url('/static/icons/ui-mute.png'); }
+.wi-expand { background-image: url('/static/icons/ui-expand.png'); }
+
+/* ================= 节点角标改用 clay 图标（替代 emoji） ================= */
+.map-container .me-tpc > .ml-link-badge {
+  top: -14px; right: -14px; height: 24px; min-width: 24px; padding: 0; gap: 0;
+  background: transparent; border: 0; box-shadow: none; color: #fff;
+  filter: drop-shadow(0 2px 3px rgba(20, 45, 30, .24));
+}
+.map-container .me-tpc > .ml-link-badge:hover,
+.map-container .me-tpc.selected > .ml-link-badge { background: transparent; box-shadow: none; transform: scale(1.1); }
+.map-container .me-tpc > .ml-link-badge > .wi { width: 24px; height: 24px; margin: 0; }
+.map-container .me-tpc > .ml-link-badge .lb-count {
+  position: absolute; right: -5px; bottom: -5px; min-width: 15px; height: 15px; padding: 0 3px; box-sizing: border-box;
+  border-radius: 8px; background: #1f6b49; color: #fff; font-size: 9.5px; line-height: 15px; text-align: center;
+  box-shadow: 0 1px 2px rgba(15, 25, 45, .25);
+}
+
+.map-container .me-tpc > .ml-bookmark-badge {
+  top: 10px; right: -16px; height: 22px; min-width: 22px; padding: 0; gap: 0;
+  background: transparent; border: 0; box-shadow: none;
+  filter: drop-shadow(0 2px 3px rgba(20, 45, 30, .24));
+}
+.map-container .me-tpc.selected > .ml-bookmark-badge { box-shadow: none; }
+.map-container .me-tpc > .ml-bookmark-badge > .wi { width: 22px; height: 22px; margin: 0; }
+.map-container .me-tpc > .ml-bookmark-badge .bm-count {
+  position: absolute; right: -4px; bottom: -4px; min-width: 14px; height: 14px; padding: 0 3px; box-sizing: border-box;
+  border-radius: 7px; background: #8e3d6d; color: #fff; font-size: 9px; line-height: 14px; text-align: center;
+}
+
+.map-container .me-tpc > .ml-mark-badge {
+  top: -14px; left: -14px; height: 24px; padding: 0; gap: 4px; border: 0; background: transparent; box-shadow: none; color: inherit; max-width: 196px;
+}
+.map-container .me-tpc.selected > .ml-mark-badge { box-shadow: none; }
+.map-container .me-tpc > .ml-mark-badge > .wi { width: 22px; height: 22px; margin: 0; flex: none; filter: drop-shadow(0 2px 3px rgba(20, 45, 30, .22)); }
+.map-container .me-tpc > .ml-mark-badge .ml-mark-text {
+  display: inline-block; max-width: 150px; overflow: hidden; text-overflow: ellipsis;
+  padding: 3px 7px; border-radius: 9px; background: #d97706; color: #fff; font-size: 11px; font-weight: 600; line-height: 1.1;
+  box-shadow: 0 2px 5px rgba(15, 25, 45, .22);
+}
+
+/* ================= 资料窗口 / 附件 / 视频学习控件图标适配 ================= */
+.docp-slot-ico > .wi { width: 46px; height: 46px; margin: 0; }
+.docp-slot-chip > .wi { width: 17px; height: 17px; margin: 0 4px 0 0; vertical-align: -3px; }
+.docp-btn > .wi { width: 15px; height: 15px; margin-right: 4px; vertical-align: -3px; }
+.ml-vtool > .wi { width: 15px; height: 15px; margin-right: 3px; vertical-align: 0; }
+.docp .ml-vtool > .wi { width: 16px; height: 16px; }
+.vreg-add > .wi { width: 14px; height: 14px; margin: 0; }
+.vclip-ico { display: inline-flex; align-items: center; }
+.vclip-ico > .wi { width: 16px; height: 16px; margin: 0; }
+.vreg-thumb-none > .wi { width: 15px; height: 15px; margin: 0; }
+.vsub-name { display: inline-flex; align-items: center; gap: 3px; }
+.vsub-name > .wi { width: 14px; height: 14px; margin: 0; flex: none; }
+.vsub-x { display: inline-flex; align-items: center; justify-content: center; width: 18px; height: 18px; }
+.vsub-x > .wi { width: 12px; height: 12px; margin: 0; }
+.vsub-x:hover { background: transparent; }
+
+.clip-ctl .cc-btn > .wi { width: 17px; height: 17px; margin: 0; vertical-align: 0; }
+.clip-ctl .cc-btn { border-radius: 50%; }
+.clip-bigplay { padding: 0; }
+.clip-bigplay > .wi { width: 25px; height: 25px; margin: 0; }
+.docp-video-stage.clip-mode .cc-btn > .wi { width: 20px; height: 20px; }
+.docp-video-stage.clip-mode .clip-bigplay > .wi { width: 32px; height: 32px; }
+.ml-video-wrap.clip-mode:fullscreen .clip-bigplay > .wi,
+.docp-video-stage.clip-mode:fullscreen .clip-bigplay > .wi { width: 40px; height: 40px; }
+
+.media-row .mr-ico > .media-wi > .wi { width: 18px; height: 18px; margin: 0; }
+.ml-doc-chip .media-wi > .wi, .ml-link-card .media-wi > .wi { width: 18px; height: 18px; margin: 0; }
+.ml-doc-chip .media-wi, .ml-link-card .media-wi { display: inline-flex; align-items: center; justify-content: center; }
+.vault-dir-row > .wi { width: 16px; height: 16px; margin-right: 3px; vertical-align: -3px; }
+.bm-menu .im-item.bm-mini > .wi { width: 15px; height: 15px; margin: 0; }
+.search-recent-ico > .wi, .pi-file-ico > .wi { width: 14px; height: 14px; margin: 0; vertical-align: -2px; }
+.map-container .me-tpc > .ml-mark-badge, .map-container .me-tpc > .ml-link-badge, .map-container .me-tpc > .ml-bookmark-badge { overflow: visible; }
+
+/* 星空图谱页的 clay 图标尺寸 */
+#gBack > .wi, .g-actions .btn > .wi { width: 16px; height: 16px; margin-right: 4px; vertical-align: -3px; }
+.g-crumb .gc-ico > .wi { width: 14px; height: 14px; margin: 0; vertical-align: -2px; }
+.np-chip > .wi { width: 15px; height: 15px; margin: 0; vertical-align: -3px; }
+.gn-item > .wi { width: 17px; height: 17px; margin-right: 6px; vertical-align: -4px; }
+.g-modebar > b > .wi, .g-linkbar > b > .wi { width: 15px; height: 15px; margin: 0 2px 0 0; vertical-align: -3px; }

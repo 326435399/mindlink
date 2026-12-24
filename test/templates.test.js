@@ -39,3 +39,121 @@ test('个人模板库：每个模板都能生成结构完整的 MindElixir 知�
   }
   assert.equal(findTemplate('nope'), null);
 });
+
+// ---------------- 自定义模板（保存当前图谱为模板）：克隆 / 链接重映射 / 清理附件 / 服务端存取 ----------------
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import { Vault } from '../server/vault.js';
+import { cloneTemplateData, remapTemplateLinks, stripTemplateData } from '../public/templates.js';
+
+test('自定义模板：cloneTemplateData 深拷贝并给每个节点换新 id（源数据不变），remapTemplateLinks 只重映射源图内链接', () => {
+  const src = {
+    nodeData: {
+      id: 'r', topic: '源根', children: [
+        { id: 'a', topic: 'A', children: [{ id: 'a1', topic: 'A1' }] },
+        { id: 'b', topic: 'B' },
+      ],
+    },
+    direction: 1,
+  };
+  const snapshot = JSON.stringify(src);
+  const { data, idMap } = cloneTemplateData(src);
+  assert.equal(JSON.stringify(src), snapshot, 'cloneTemplateData 不应修改源数据');
+  assert.equal(idMap.size, 4);
+  const newIds = [...idMap.values()];
+  assert.equal(new Set(newIds).size, 4, '新 id 应互不相同');
+  for (const old of ['r', 'a', 'a1', 'b']) assert.ok(!newIds.includes(old), '新 id 不应与旧 id 相同');
+  assert.equal(data.nodeData.id, idMap.get('r'));
+  assert.equal(data.nodeData.children[0].children[0].id, idMap.get('a1'));
+  assert.equal(data.nodeData.children[0].children[0].topic, 'A1');
+
+  const links = {
+    a: [
+      { to: 'oldMap:a1', type: 'jump', label: '内部' },
+      { to: 'otherMap:x1', type: 'jump', label: '外部' },
+      { url: 'https://example.com', type: 'url', label: '网页' },
+    ],
+    r: [{ to: 'oldMap:b', type: 'jump' }],
+  };
+  const out = remapTemplateLinks(links, idMap, 'oldMap', 'newMap');
+  assert.equal(out[idMap.get('a')][0].to, 'newMap:' + idMap.get('a1'));
+  assert.equal(out[idMap.get('a')][1].to, 'otherMap:x1');
+  assert.equal(out[idMap.get('a')][2].url, 'https://example.com');
+  assert.equal(out[idMap.get('r')][0].to, 'newMap:' + idMap.get('b'));
+  assert.equal(out.a, undefined, '源 id 为 key 的链接应换成新 id 为 key');
+});
+
+test('自定义模板：stripTemplateData 去掉图片/附件/学习进度，保留结构/文字/备注/标签/图示标签', () => {
+  const data = {
+    nodeData: {
+      id: 'r', topic: '根', note: '备注', tags: ['T'], priority: 4, iconTags: ['hot'], study: { at: 123, stage: 0 },
+      image: { url: '/assets/x.png' }, media: [{ url: '/assets/v.mp4', kind: 'video' }],
+      children: [{ id: 'c', topic: '子', image: { url: '/assets/y.png' }, study: { at: 1, stage: 1 } }],
+    },
+    direction: 1,
+  };
+  const out = stripTemplateData(data);
+  assert.equal(out.nodeData.topic, '根');
+  assert.equal(out.nodeData.note, '备注');
+  assert.deepEqual(out.nodeData.priority, 4);
+  assert.deepEqual(out.nodeData.iconTags, ['hot']);
+  assert.equal(out.nodeData.image, undefined);
+  assert.equal(out.nodeData.media, undefined);
+  assert.equal(out.nodeData.study, undefined);
+  assert.equal(out.nodeData.children[0].image, undefined);
+  assert.equal(out.nodeData.children[0].study, undefined);
+  assert.equal(out.nodeData.children[0].topic, '子');
+  assert.ok(data.nodeData.image, 'stripTemplateData 不应修改源数据');
+});
+
+test('自定义模板服务端：保存 / 列表 / 读取 / 删除往返，模板目录不混入图谱列表，脏数据被清洗', () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'weave-tpl-'));
+  const vault = new Vault(dir);
+  assert.deepEqual(vault.listTemplates(), []);
+  const data = {
+    nodeData: {
+      id: 'r', topic: '我的模板根', priority: 4, iconTags: ['hot', 'bogus'], study: { at: Date.now(), stage: 0 },
+      children: [{ id: 'c', topic: '子节点', image: { url: '/assets/x.png' } }],
+    },
+    direction: 1,
+  };
+  const links = { r: [{ to: 'm1:c', type: 'jump' }], c: [{ url: 'https://example.com', type: 'url' }] };
+  const tpl = vault.saveTemplate({ name: '  我的  模板 ', desc: '自定义模板', data, links, sourceMapId: 'm1', sourceTitle: '源图' });
+  assert.ok(tpl.id.startsWith('tpl-'));
+  assert.equal(tpl.name, '我的 模板', '模板名应折叠空白并 trim');
+  assert.equal(tpl.nodeCount, 2);
+  assert.equal(tpl.type, 'weave-template');
+  assert.equal(tpl.data.nodeData.priority, 4);
+  assert.deepEqual(tpl.data.nodeData.iconTags, ['hot'], '非法图标标签应被清洗');
+  assert.equal(tpl.links.r[0].to, 'm1:c');
+
+  // 文件存在 .templates/，且不会出现在图谱列表
+  const tplFile = path.join(dir, '.templates', tpl.id + '.weavetpl.json');
+  assert.equal(fs.existsSync(tplFile), true);
+  assert.equal(vault.list().length, 0, '模板不应进入图谱列表');
+
+  const list = vault.listTemplates();
+  assert.equal(list.length, 1);
+  assert.equal(list[0].id, tpl.id);
+  assert.equal(list[0].name, '我的 模板');
+  assert.ok(list[0].nodeCount === 2 && list[0].custom === true);
+  assert.equal(list[0].data, undefined, '列表只返回元信息，不带整棵树');
+
+  const full = vault.getTemplate(tpl.id);
+  assert.equal(full.data.nodeData.topic, '我的模板根');
+  assert.equal(full.links.c[0].url, 'https://example.com');
+  assert.equal(vault.getTemplate('../evil'), null);
+  assert.equal(vault.getTemplate('nope'), null);
+
+  // 空名 / 无效数据被拒绝
+  assert.throws(() => vault.saveTemplate({ name: '   ', data }), /模板名称不能为空/);
+  assert.throws(() => vault.saveTemplate({ name: '坏的', data: { nodeData: null } }), /模板内容/);
+
+  // 删除
+  assert.equal(vault.deleteTemplate(tpl.id), true);
+  assert.equal(fs.existsSync(tplFile), false);
+  assert.deepEqual(vault.listTemplates(), []);
+  assert.equal(vault.deleteTemplate('nope'), false);
+  fs.rmSync(dir, { recursive: true, force: true });
+});

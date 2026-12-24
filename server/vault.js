@@ -4687,4 +4687,99 @@ export class Vault {
     if (restored.some((r) => r.folder)) this.writeFolders();
     return out;
   }
+
+  // ---------------- 自定义模板（vault/.templates/*.weavetpl.json，不进入知识图谱列表） ----------------
+  templatesDirPath() {
+    return path.join(this.dir, '.templates');
+  }
+
+  _countNodes(root) {
+    let n = 0;
+    const walk = (x) => {
+      if (!x || typeof x !== 'object') return;
+      n++;
+      if (Array.isArray(x.children)) for (const c of x.children) walk(c);
+    };
+    walk(root);
+    return n;
+  }
+
+  _templateMetaOf(tpl) {
+    return {
+      id: tpl.id,
+      name: tpl.name,
+      desc: tpl.desc || '',
+      icon: tpl.icon || 'bookmark',
+      sourceTitle: tpl.sourceTitle || '',
+      nodeCount: Number(tpl.nodeCount) || this._countNodes(tpl.data?.nodeData),
+      createdAt: tpl.createdAt || null,
+      updatedAt: tpl.updatedAt || null,
+      custom: true,
+    };
+  }
+
+  listTemplates() {
+    const dir = this.templatesDirPath();
+    let names = [];
+    try { names = fs.readdirSync(dir).filter((n) => n.endsWith('.weavetpl.json')); } catch { return []; }
+    const out = [];
+    for (const name of names) {
+      try {
+        const raw = JSON.parse(fs.readFileSync(path.join(dir, name), 'utf8'));
+        if (!raw || raw.type !== 'weave-template' || !raw.id || !raw.data?.nodeData) continue;
+        out.push(this._templateMetaOf(raw));
+      } catch { /* 跳过损坏的模板文件 */ }
+    }
+    out.sort((a, b) => String(b.updatedAt || '').localeCompare(String(a.updatedAt || '')));
+    return out;
+  }
+
+  getTemplate(id) {
+    const key = String(id || '').trim();
+    if (!/^[\w-]+$/.test(key)) return null;
+    try {
+      const raw = JSON.parse(fs.readFileSync(path.join(this.templatesDirPath(), key + '.weavetpl.json'), 'utf8'));
+      if (!raw || raw.type !== 'weave-template' || !raw.id || !raw.data?.nodeData) return null;
+      return raw;
+    } catch { return null; }
+  }
+
+  saveTemplate(input = {}) {
+    const name = String(input.name || '').replace(/\s+/g, ' ').trim().slice(0, 80);
+    if (!name) { const e = new Error('模板名称不能为空'); e.status = 400; throw e; }
+    const desc = String(input.desc || '').replace(/\s+/g, ' ').trim().slice(0, 200);
+    let data;
+    try { data = sanitizeData(input.data); } catch (err) { const e = new Error('模板内容不是有效的知识图谱：' + (err?.message || err)); e.status = 400; throw e; }
+    if (!data?.nodeData) { const e = new Error('模板内容缺少节点数据'); e.status = 400; throw e; }
+    const links = input.links && typeof input.links === 'object' && !Array.isArray(input.links) ? input.links : {};
+    const now = new Date().toISOString();
+    const id = 'tpl-' + Date.now().toString(36) + '-' + Math.random().toString(36).slice(2, 7);
+    const tpl = {
+      type: 'weave-template',
+      version: 1,
+      id,
+      name,
+      desc,
+      icon: 'bookmark',
+      sourceMapId: typeof input.sourceMapId === 'string' ? input.sourceMapId : '',
+      sourceTitle: String(input.sourceTitle || '').slice(0, 120),
+      nodeCount: this._countNodes(data.nodeData),
+      createdAt: now,
+      updatedAt: now,
+      data,
+      links,
+    };
+    const text = JSON.stringify(tpl);
+    if (text.length > 30 * 1024 * 1024) { const e = new Error('模板太大（超过 30MB），请精简后再保存'); e.status = 413; throw e; }
+    fs.mkdirSync(this.templatesDirPath(), { recursive: true });
+    atomicWriteFileSync(path.join(this.templatesDirPath(), id + '.weavetpl.json'), text);
+    return tpl;
+  }
+
+  deleteTemplate(id) {
+    const key = String(id || '').trim();
+    if (!/^[\w-]+$/.test(key)) return false;
+    const file = path.join(this.templatesDirPath(), key + '.weavetpl.json');
+    try { fs.unlinkSync(file); return true; } catch { return false; }
+  }
 }

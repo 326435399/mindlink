@@ -958,8 +958,8 @@ async function main() {
   await step('C12', '边缘箭头收起 / 展开侧栏与节点面板、Ctrl+K 搜索聚焦', async () => {
     await page.bringToFront();
     const arrows = async () => page.evaluate(() => ({
-      side: { text: document.getElementById('edgeSideToggle')?.textContent, title: document.getElementById('edgeSideToggle')?.title, collapsed: document.getElementById('edgeSideToggle')?.classList.contains('is-collapsed'), sideCollapsed: document.body.classList.contains('side-collapsed'), sideW: Math.round(document.getElementById('sidebar').getBoundingClientRect().width) },
-      insp: { text: document.getElementById('edgeInspToggle')?.textContent, title: document.getElementById('edgeInspToggle')?.title, collapsed: document.getElementById('edgeInspToggle')?.classList.contains('is-collapsed'), inspCollapsed: document.body.classList.contains('insp-collapsed'), inspW: Math.round(document.getElementById('inspector').getBoundingClientRect().width) },
+      side: { text: document.getElementById('edgeSideToggle')?.querySelector('.wi')?.className || '', title: document.getElementById('edgeSideToggle')?.title, collapsed: document.getElementById('edgeSideToggle')?.classList.contains('is-collapsed'), sideCollapsed: document.body.classList.contains('side-collapsed'), sideW: Math.round(document.getElementById('sidebar').getBoundingClientRect().width) },
+      insp: { text: document.getElementById('edgeInspToggle')?.querySelector('.wi')?.className || '', title: document.getElementById('edgeInspToggle')?.title, collapsed: document.getElementById('edgeInspToggle')?.classList.contains('is-collapsed'), inspCollapsed: document.body.classList.contains('insp-collapsed'), inspW: Math.round(document.getElementById('inspector').getBoundingClientRect().width) },
       noOldTopbar: !document.querySelector('#btnEmbedSide:not([hidden])') && !document.querySelector('#btnInspOpen:not([hidden])') && !document.getElementById('btnSideToggle') && !document.getElementById('btnInspToggle'),
     }));
     let a = await arrows();
@@ -967,17 +967,17 @@ async function main() {
     const sideW0 = a.side.sideW;
     await page.click('#edgeSideToggle'); await sleep(220);
     a = await arrows();
-    assert(a.side.sideCollapsed && a.side.sideW === 0 && a.side.text === '›' && a.side.collapsed && /展开/.test(a.side.title), '最左箭头未收起侧栏：' + JSON.stringify(a.side));
+    assert(a.side.sideCollapsed && a.side.sideW === 0 && /wi-forward/.test(a.side.text) && a.side.collapsed && /展开/.test(a.side.title), '最左箭头未收起侧栏：' + JSON.stringify(a.side));
     await page.click('#edgeSideToggle'); await sleep(220);
     a = await arrows();
-    assert(!a.side.sideCollapsed && Math.abs(a.side.sideW - sideW0) <= 2 && a.side.text === '‹' && !a.side.collapsed && /收起/.test(a.side.title), '最左箭头未展开侧栏：' + JSON.stringify(a.side));
+    assert(!a.side.sideCollapsed && Math.abs(a.side.sideW - sideW0) <= 2 && /wi-back/.test(a.side.text) && !a.side.collapsed && /收起/.test(a.side.title), '最左箭头未展开侧栏：' + JSON.stringify(a.side));
     const inspW0 = a.insp.inspW;
     await page.click('#edgeInspToggle'); await sleep(220);
     a = await arrows();
-    assert(a.insp.inspCollapsed && a.insp.inspW === 0 && a.insp.text === '‹' && a.insp.collapsed && /展开/.test(a.insp.title), '最右箭头未收起节点面板：' + JSON.stringify(a.insp));
+    assert(a.insp.inspCollapsed && a.insp.inspW === 0 && /wi-back/.test(a.insp.text) && a.insp.collapsed && /展开/.test(a.insp.title), '最右箭头未收起节点面板：' + JSON.stringify(a.insp));
     await page.click('#edgeInspToggle'); await sleep(220);
     a = await arrows();
-    assert(!a.insp.inspCollapsed && Math.abs(a.insp.inspW - inspW0) <= 2 && a.insp.text === '›' && !a.insp.collapsed && /收起/.test(a.insp.title), '最右箭头未展开节点面板：' + JSON.stringify(a.insp));
+    assert(!a.insp.inspCollapsed && Math.abs(a.insp.inspW - inspW0) <= 2 && /wi-forward/.test(a.insp.text) && !a.insp.collapsed && /收起/.test(a.insp.title), '最右箭头未展开节点面板：' + JSON.stringify(a.insp));
     // 箭头固定贴在最左 / 最右边缘，竖向居中
     const geo = await page.evaluate(() => {
       const vw = innerWidth, vh = innerHeight;
@@ -1435,9 +1435,9 @@ async function main() {
     await sleep(900);
     const marked = await page.evaluate(() => {
       const el = [...document.querySelectorAll('#map .me-tpc')].find((e) => e.nodeObj?.topic === '分支一');
-      return { mark: el?.nodeObj?.mark, badge: el?.querySelector(':scope > .ml-mark-badge')?.textContent };
+      return { mark: el?.nodeObj?.mark, badge: el?.querySelector(':scope > .ml-mark-badge')?.textContent, icon: Boolean(el?.querySelector(':scope > .ml-mark-badge .wi-tag')) };
     });
-    assert(marked.mark === '分支一' && marked.badge === '🏷 分支一', JSON.stringify(marked));
+    assert(marked.mark === '分支一' && marked.badge === '分支一' && marked.icon, JSON.stringify(marked));
     const savedRec = await apiMap(mutApi, created.id);
     let savedMark = '';
     (function walk(n) { if (n.topic === '分支一') savedMark = n.mark || ''; for (const c of n.children || []) walk(c); })(savedRec.data.nodeData);
@@ -1508,13 +1508,13 @@ async function main() {
           const nr = el.getBoundingClientRect(); const br = bd.getBoundingClientRect();
           const tx = el.querySelector(':scope > .text')?.getBoundingClientRect() || nr;
           const link = el.querySelector(':scope > .ml-link-badge')?.getBoundingClientRect() || null;
-          return { text: bd.textContent, outsideText: br.left >= tx.right + 1, nearTopRight: br.top >= nr.top + 10, belowLink: link ? br.top >= link.bottom - 2 : true };
+          return { text: bd.textContent, icon: Boolean(bd.querySelector('.wi-bookmark')), outsideText: br.left >= tx.right + 1, nearTopRight: br.top >= nr.top + 10, belowLink: link ? br.top >= link.bottom - 2 : true };
         })(),
         bar: !document.getElementById('bookmarkBar').classList.contains('hidden'),
         pager: document.querySelector('.bm-page')?.textContent,
         empty: document.querySelectorAll('.bm-empty').length,
       }));
-      assert(st.n === 1 && st.name === '书签节点一' && st.chip === '书签节点一' && st.badge?.text === '🔖', '书签未添加或节点角标缺失：' + JSON.stringify(st));
+      assert(st.n === 1 && st.name === '书签节点一' && st.chip === '书签节点一' && st.badge?.icon && st.badge?.text === '', '书签未添加或节点角标缺失：' + JSON.stringify(st));
       assert(st.badge.outsideText && st.badge.nearTopRight && st.badge.belowLink, '书签角标应在节点右侧外沿、链接角标下方，不遮挡节点内容：' + JSON.stringify(st.badge));
       assert(st.bar && /1 \/ 1/.test(st.pager) && st.empty === 0, '底部书签栏 / 页码异常：' + JSON.stringify(st));
       // 改变缩放 + 切到另一个节点，再点书签 → 回到节点一且恢复当时缩放
@@ -2117,12 +2117,12 @@ async function main() {
           groups, graphFrame: !!document.querySelector('.dock-panel iframe.dock-frame[title="Weave 星空图谱"]'), floats: s.floats.length,
           inspCollapsed: document.body.classList.contains('insp-collapsed'),
           inspBodyHidden: getComputedStyle(document.getElementById('inspector')).width === '0px',
-          inspArrow: document.getElementById('edgeInspToggle')?.textContent || '',
+          inspArrow: document.getElementById('edgeInspToggle')?.querySelector('.wi')?.className || '',
           inspArrowCollapsed: document.getElementById('edgeInspToggle')?.classList.contains('is-collapsed'),
           mapCanvasW: Math.round(document.getElementById('map').getBoundingClientRect().width),
         };
       });
-      assert(tpl1.inspCollapsed && tpl1.inspBodyHidden && tpl1.inspArrow === '‹' && tpl1.inspArrowCollapsed, '应用多面板模板后应自动收起左侧画布旁的「节点」面板（最右边缘箭头变 ‹，点它或顶栏外可展开），让左知识图谱占满整列：' + JSON.stringify({ c: tpl1.inspCollapsed, h: tpl1.inspBodyHidden, a: tpl1.inspArrow }));
+      assert(tpl1.inspCollapsed && tpl1.inspBodyHidden && /wi-back/.test(tpl1.inspArrow) && tpl1.inspArrowCollapsed, '应用多面板模板后应自动收起左侧画布旁的「节点」面板（最右边缘箭头变 ‹，点它或顶栏外可展开），让左知识图谱占满整列：' + JSON.stringify({ c: tpl1.inspCollapsed, h: tpl1.inspBodyHidden, a: tpl1.inspArrow }));
       assert(tpl1.root.dir === 'row' && Math.abs(tpl1.root.sizes[0] - 0.58) < 0.02 && Math.abs(tpl1.root.sizes[1] - 0.42) < 0.02, '模板「左知识图谱 · 右列」比例不对：' + JSON.stringify(tpl1.root));
       assert(tpl1.right?.dir === 'col' && tpl1.right.sizes?.length === 2 && Math.abs(tpl1.right.sizes[0] - 0.52) < 0.03, '模板右列应上下分屏（上资料窗口 / 下星空图谱）：' + JSON.stringify(tpl1.right));
       assert(tpl1.s.panels.length === 3 && tpl1.s.panels.some((x) => x.kind === 'doc') && tpl1.s.panels.some((x) => x.kind === 'graph') && tpl1.floats === 0, '模板面板异常：' + JSON.stringify(tpl1.s));
@@ -2404,13 +2404,13 @@ async function main() {
         return {
           id: window.__mindlink.state.currentMapId, nodes: nodes.length,
           image: !!document.querySelector('#map .me-tpc img'), videoChip: !!document.querySelector('#map .ml-video-wrap'), docChip: !!document.querySelector('#map .ml-doc-chip'),
-          linkBadge: g2a?.querySelector(':scope > .ml-link-badge')?.textContent || '', mark: g2a?.nodeObj?.mark || '',
-          bookmarkBadge: g3a?.querySelector(':scope > .ml-bookmark-badge')?.textContent || '', bookmarks: window.__mindlink.state.bookmarks.map((b) => b.name),
+          linkBadge: Boolean(g2a?.querySelector(':scope > .ml-link-badge .wi-link')), mark: g2a?.nodeObj?.mark || '',
+          bookmarkBadge: Boolean(g3a?.querySelector(':scope > .ml-bookmark-badge .wi-bookmark')), bookmarks: window.__mindlink.state.bookmarks.map((b) => b.name),
           noteNode: !!find('备注：写一条备注'), markFocus: !!find('5️⃣ 文件与保存'),
         };
       });
       assert(demo.nodes >= 20 && demo.image && demo.videoChip && demo.docChip, '范例知识图谱应包含图片 / 视频 / 文档演示节点：' + JSON.stringify(demo));
-      assert(/🔗/.test(demo.linkBadge) && demo.mark === '重点' && demo.bookmarkBadge === '🔖' && demo.bookmarks.includes('书签示例') && demo.noteNode, '范例知识图谱的双链 / 标记 / 书签 / 备注未生效：' + JSON.stringify(demo));
+      assert(demo.linkBadge && demo.mark === '重点' && demo.bookmarkBadge && demo.bookmarks.includes('书签示例') && demo.noteNode, '范例知识图谱的双链 / 标记 / 书签 / 备注未生效：' + JSON.stringify(demo));
       // 服务端记录：links / bookmarks / 图片与文档附件 URL 已落盘
       const rec = await apiMap(mutApi, demo.id);
       const recStr = JSON.stringify(rec.data?.nodeData || {});
@@ -3673,7 +3673,7 @@ async function main() {
         // 自定义播放按钮：播放时大播放键隐藏，再点暂停
         childBar?.querySelector('.cc-play')?.click();
         await wait(280);
-        const playBtn = { paused: cv.paused, bigHidden: Boolean(childBig?.hidden), icon: childBar?.querySelector('.cc-play')?.textContent || '' };
+        const playBtn = { paused: cv.paused, bigHidden: Boolean(childBig?.hidden), icon: childBar?.querySelector('.cc-play .wi-pause') ? 'pause' : (childBar?.querySelector('.cc-play .wi-play') ? 'play' : '') };
         childBar?.querySelector('.cc-play')?.click();
         await wait(120);
         cv.currentTime = 1.2;
@@ -3727,7 +3727,7 @@ async function main() {
       assert(/字幕/.test(info.ctl.subBtn), '学习工具台缺少字幕按钮：' + JSON.stringify(info.ctl.subBtn));
       assert(info.cc0.hidden === false && info.cc0.on === true && info.ccOff.mode === 'hidden' && info.ccOff.on === false && info.ccOn.mode === 'showing' && info.ccOn.on === true, '片段控制条 CC 字幕开关异常：' + JSON.stringify([info.cc0, info.ccOff, info.ccOn]));
       assert(Math.abs(info.seekRel.t - 0.71) < 0.04 && info.seekRel.cur === '0:00.7', '片段进度条拖动映射异常：' + JSON.stringify(info.seekRel));
-      assert(info.playBtn.paused === false && info.playBtn.bigHidden === true && info.playBtn.icon === '⏸', '自定义播放按钮异常：' + JSON.stringify(info.playBtn));
+      assert(info.playBtn.paused === false && info.playBtn.bigHidden === true && info.playBtn.icon === 'pause', '自定义播放按钮异常：' + JSON.stringify(info.playBtn));
       assert(info.frameNext > 0 && info.frameNext < 0.08 && info.framePrev <= info.frameNext, '逐帧步进异常：' + JSON.stringify(info));
       assert(info.childId && info.childClip && info.childClip.start === 0.02 && info.childClip.end === 1.4, '未生成片段子节点或区间不对：' + JSON.stringify(info));
       assert(/^\/assets\//.test(info.childPoster), '片段子节点缺少第一帧封面：' + JSON.stringify(info.childPoster));
@@ -4155,9 +4155,9 @@ async function main() {
       await sleep(500);
       const state1 = await p.evaluate(() => {
         const row = document.querySelector('.folder-item[data-folder="E2E默认/子目录"]');
-        return { ls: localStorage.getItem('weave.defaultFolder'), isDefault: Boolean(row?.classList.contains('is-default')), pin: row?.querySelector('.fi-default')?.textContent || '', toast: document.getElementById('toast')?.textContent || '' };
+        return { ls: localStorage.getItem('weave.defaultFolder'), isDefault: Boolean(row?.classList.contains('is-default')), pin: row?.querySelector('.fi-default .wi-pin') ? 'wi-pin' : (row?.querySelector('.fi-default')?.textContent || ''), toast: document.getElementById('toast')?.textContent || '' };
       });
-      assert(state1.ls === 'E2E默认/子目录' && state1.isDefault && state1.pin === '📌', '默认文件夹未生效：' + JSON.stringify(state1));
+      assert(state1.ls === 'E2E默认/子目录' && state1.isDefault && state1.pin === 'wi-pin', '默认文件夹未生效：' + JSON.stringify(state1));
       // 新建知识图谱 → 自动落进默认文件夹，对话框有提示
       await p.click('#btnFile'); await sleep(250);
       await p.click('#fm-new'); await sleep(350);
@@ -4187,7 +4187,7 @@ async function main() {
       const hint2 = await p.evaluate(() => document.querySelector('#libModalBody .lib-hint')?.textContent || '');
       assert(hint2.includes('根目录'), '取消默认后新建对话框仍提示旧文件夹：' + hint2);
       await p.click('#libModalCancel');
-      return `📌 设置后本地记忆=${state1.ls} 行高亮+📌 · 新建「${newTitle}」落入该文件夹 · 对话框提示「${hint.split('\n')[0].slice(0, 34)}…」· 取消后恢复根目录`;
+      return `📌 设置后本地记忆=${state1.ls} 行高亮+图标图钉 · 新建「${newTitle}」落入该文件夹 · 对话框提示「${hint.split('\n')[0].slice(0, 34)}…」· 取消后恢复根目录`;
     } finally {
       if (createdId) await mutApi('/api/maps/' + createdId, { method: 'DELETE' }).catch(() => {});
       await p.close().catch(() => {});
@@ -4491,6 +4491,172 @@ async function main() {
   });
 
   // ============================================================
+
+  await step('C47', '顶栏「模板 ▾」菜单：内置模板一键新建 · 把当前 Weave 保存为自定义模板（去附件/学习进度，保留结构/文字/标签/备注/重要程度/图标/链接）· 从自定义模板新建（节点换新 ID、内部链接重映射、外部链接保留）· 删除自定义模板 · 界面图标整体换成 soft-clay 圆形图标（无旧 emoji）', async () => {
+    const stamp = Date.now().toString(36);
+    const srcTitle = '模板源图-' + stamp;
+    const seeded = await mutApi('/api/maps', jsonOpt('POST', { title: srcTitle, folder: '' }));
+    const links = {
+      t1: [{ to: `${seeded.id}:t21`, type: 'jump', label: '内部跳转' }],
+      t2: [{ url: 'https://example.com/tpl-check', type: 'url', label: '外部网页' }],
+    };
+    const seedData = {
+      nodeData: {
+        id: 'tr', topic: srcTitle, children: [
+          { id: 't1', topic: '重点节点', priority: 4, iconTags: ['hot'], note: '模板备注内容' },
+          { id: 't2', topic: '学习节点', study: { at: Date.now() - 30 * 60 * 1000, stage: 0 }, children: [{ id: 't21', topic: '子节点' }] },
+        ],
+      },
+      direction: 1,
+    };
+    await mutApi('/api/maps/' + seeded.id, jsonOpt('PUT', { title: srcTitle, data: seedData, links }));
+    const p = await newPage(`${mutBase}/?mapId=${seeded.id}`);
+    try {
+      await p.evaluate(() => { try { localStorage.clear(); sessionStorage.clear(); } catch { /* ignore */ } });
+      await p.reload({ waitUntil: 'domcontentloaded' });
+      await p.waitForFunction(() => window.MindLinkHost && document.querySelectorAll('#map .me-tpc').length >= 4, { timeout: 15000 });
+      await sleep(700);
+
+      // 1) 界面图标：主界面关键按钮 / 搜索框都换成 public/icons/ui-*.png（无旧 emoji 文本）
+      const icons = await p.evaluate(() => {
+        const bg = (sel, pseudo) => { const el = document.querySelector(sel); if (!el) return null; const cs = getComputedStyle(el, pseudo || null); return { img: cs.backgroundImage, w: cs.width, h: cs.height }; };
+        return {
+          back: bg('#btnBack .wi-back'), organize: bg('#btnOrganize .wi-tag'), refresh: bg('#btnRefresh .wi-refresh'),
+          gear: bg('#btnVaultLocation .wi-gear'), folder: bg('#btnOpenVault .wi-folder'), side: bg('#edgeSideToggle .wi-back'),
+          search: bg('.search-wrap', '::before'),
+          organizeText: document.getElementById('btnOrganize')?.textContent.trim(),
+          refreshText: document.getElementById('btnRefresh')?.textContent.trim(),
+          folderText: document.getElementById('btnNewFolder')?.textContent.trim(),
+          templateBtn: document.getElementById('btnTemplate')?.textContent.trim(),
+        };
+      });
+      for (const k of ['back', 'organize', 'refresh', 'gear', 'folder', 'side', 'search']) {
+        assert(icons[k] && /\/static\/icons\/ui-[a-z-]+\.png/.test(icons[k].img), `图标 ${k} 未换成 ui 图标：` + JSON.stringify(icons[k]));
+      }
+      assert(icons.organizeText === '' && icons.refreshText === '' && icons.folderText === '', '旧按钮 emoji 文本未清掉：' + JSON.stringify([icons.organizeText, icons.refreshText, icons.folderText]));
+      assert(icons.templateBtn.includes('模板'), '顶栏缺少「模板」菜单按钮：' + icons.templateBtn);
+      const iconHttp = await fetch(mutBase + '/static/icons/ui-tag.png');
+      assert(iconHttp.status === 200 && /image\/png/.test(iconHttp.headers.get('content-type') || ''), 'ui-tag.png 无法访问：' + iconHttp.status);
+
+      // 2) 文件 ▾ → 从模板新建… 打开模板菜单（File 菜单关闭、模板菜单出现）
+      await p.click('#btnFile'); await sleep(250);
+      await p.click('#fm-template'); await sleep(350);
+      assert(await p.evaluate(() => Boolean(document.querySelector('.template-menu')) && !document.querySelector('.dock-menu.file-menu:not(.template-menu)')), '文件菜单的「从模板新建…」没有打开模板菜单');
+      const menu = await p.evaluate(() => {
+        const m = document.querySelector('.template-menu');
+        if (!m) return null;
+        const rows = [...m.querySelectorAll('.fm-row')];
+        return {
+          builtin: rows.filter((r) => r.id.startsWith('tm-builtin-')).map((r) => r.id),
+          hasEmpty: Boolean(m.querySelector('.tm-empty')), hasSave: Boolean(m.querySelector('#tm-save-current')),
+          del: m.querySelectorAll('.tpl-del').length,
+          firstIcon: getComputedStyle(rows[0].querySelector('.wi')).backgroundImage,
+          firstTitle: rows[0].title || '',
+        };
+      });
+      assert(menu && menu.builtin.length === 12, '内置模板条目数不对：' + JSON.stringify(menu));
+      assert(menu.hasEmpty && menu.hasSave && menu.del === 0, '自定义模板空态 / 保存入口不对：' + JSON.stringify(menu));
+      assert(/ui-[a-z-]+\.png/.test(menu.firstIcon || ''), '模板菜单行缺少 soft-clay 图标：' + menu.firstIcon);
+      assert(menu.firstTitle.length > 4, '模板行缺少说明标题：' + menu.firstTitle);
+
+      // 3) 点内置「读书笔记」→ 新建并打开一张「读书笔记」
+      await p.click('#tm-builtin-book-note');
+      await p.waitForFunction(() => document.getElementById('mapTitle')?.textContent === '读书笔记', { timeout: 15000 });
+      await sleep(500);
+      const built = await p.evaluate(() => ({
+        nodes: document.querySelectorAll('#map .me-tpc').length,
+        menu: Boolean(document.querySelector('.template-menu')),
+      }));
+      assert(built.nodes >= 10 && !built.menu, '内置模板新建失败：' + JSON.stringify(built));
+      const list1 = await mutApi('/api/maps');
+      const madeBook = (list1.maps || []).find((m) => m.title === '读书笔记');
+      assert(madeBook && madeBook.nodeCount >= 10, '内置模板新图未落盘：' + JSON.stringify(madeBook));
+
+      // 4) 回到源图 → 模板 ▾ → 保存当前为自定义模板… → 输入名称 → 落盘（4 节点、去附件/学习进度、保留标签/重要程度/备注）
+      await p.goto(`${mutBase}/?mapId=${seeded.id}`, { waitUntil: 'domcontentloaded' });
+      await p.waitForFunction(() => window.MindLinkHost && document.querySelectorAll('#map .me-tpc').length >= 4, { timeout: 15000 });
+      await sleep(700);
+      await p.click('#btnTemplate'); await sleep(300);
+      await p.click('#tm-save-current'); await sleep(400);
+      const prefill = await p.evaluate(() => ({ open: !document.getElementById('libModal').classList.contains('hidden'), value: document.querySelector('#libModalBody input')?.value || '' }));
+      assert(prefill.open && prefill.value === srcTitle, '保存为模板的命名对话框未弹出 / 未预填当前标题：' + JSON.stringify(prefill));
+      const tplName = '验收自定义模板-' + stamp;
+      await p.evaluate((name) => { const inp = document.querySelector('#libModalBody input'); inp.value = name; inp.dispatchEvent(new Event('input', { bubbles: true })); }, tplName);
+      await p.click('#libModalOk');
+      let tpls = { templates: [] };
+      for (let i = 0; i < 30; i++) {
+        tpls = await mutApi('/api/templates');
+        if ((tpls.templates || []).length) break;
+        await sleep(150);
+      }
+      assert(tpls.templates.length === 1, '自定义模板未保存：' + JSON.stringify(tpls));
+      const tplMeta = tpls.templates[0];
+      assert(tplMeta.name === tplName && tplMeta.nodeCount === 4, '自定义模板名称/节点数不对：' + JSON.stringify(tplMeta));
+      const tplFull = await mutApi('/api/templates/' + encodeURIComponent(tplMeta.id));
+      const tNodes = tplFull.template.data.nodeData.children;
+      const tn1 = tNodes.find((n) => n.topic === '重点节点');
+      const tn2 = tNodes.find((n) => n.topic === '学习节点');
+      assert(tn1 && tn1.priority === 4 && JSON.stringify(tn1.iconTags) === JSON.stringify(['hot']) && tn1.note === '模板备注内容', '模板未保留重要程度/图标/备注：' + JSON.stringify(tn1));
+      assert(tn2 && tn2.study === undefined, '模板不应带入学习进度：' + JSON.stringify(tn2 && tn2.study));
+      assert(tplFull.template.links && tplFull.template.links.t1 && tplFull.template.links.t2, '模板未保留节点链接：' + JSON.stringify(tplFull.template.links));
+      assert(!(await p.evaluate(() => !document.getElementById('libModal').classList.contains('hidden'))), '保存模板后对话框未关闭');
+
+      // 5) 模板 ▾ 里出现「我的模板」：点它新建 → 新图打开、节点全换新 ID、内部链接重映射、外部链接保留
+      await p.click('#btnTemplate'); await sleep(450);
+      const menu2 = await p.evaluate((id) => {
+        const m = document.querySelector('.template-menu');
+        const row = m?.querySelector('#tm-custom-' + id);
+        return { exists: Boolean(row), del: m?.querySelectorAll('.tpl-del').length || 0, empty: Boolean(m?.querySelector('.tm-empty')), badge: row?.querySelector('.fm-key')?.textContent || '' };
+      }, tplMeta.id);
+      assert(menu2.exists && menu2.del === 1 && !menu2.empty && /4/.test(menu2.badge), '模板菜单里自定义模板行不对：' + JSON.stringify(menu2));
+      await p.click('#tm-custom-' + tplMeta.id);
+      await p.waitForFunction((name) => document.getElementById('mapTitle')?.textContent === name, { timeout: 15000 }, tplName);
+      await sleep(600);
+      const list2 = await mutApi('/api/maps');
+      const newMeta = (list2.maps || []).filter((m) => m.title === tplName)[0];
+      assert(newMeta && newMeta.id !== seeded.id, '自定义模板新图未创建：' + JSON.stringify(newMeta));
+      const newRec = await apiMap(mutApi, newMeta.id);
+      const nNodes = newRec.data.nodeData.children || [];
+      const nn1 = nNodes.find((n) => n.topic === '重点节点');
+      const nn2 = nNodes.find((n) => n.topic === '学习节点');
+      const nSub = nn2?.children?.find((n) => n.topic === '子节点');
+      assert(nn1 && nn2 && nSub && newRec.nodeCount === 4, '新图节点不完整：' + JSON.stringify(newNodesForLog(newNodesSafe(newRec))));
+      assert(nn1.id !== 't1' && nn2.id !== 't2' && nSub.id !== 't21', '新图节点应全部换新 ID：' + [nn1.id, nn2.id, nSub.id].join(','));
+      assert(nn1.priority === 4 && JSON.stringify(nn1.iconTags) === JSON.stringify(['hot']) && nn1.note === '模板备注内容', '新图未继承重要程度/图标/备注：' + JSON.stringify(nn1));
+      assert(nn2.study === undefined, '新图不应带入学习进度：' + JSON.stringify(nn2.study));
+      const linksStr = JSON.stringify(newRec.links || {});
+      assert((newRec.links || {})[nn1.id], '新图内部链接源节点没换成新 ID：' + linksStr);
+      assert(linksStr.includes(`${newMeta.id}:${nSub.id}`), '新图内部链接未重映射到新图节点：' + linksStr);
+      assert(linksStr.includes('https://example.com/tpl-check'), '新图外部链接丢失：' + linksStr);
+      assert(!linksStr.includes(`${seeded.id}:`), '新图内部链接不应指向源图：' + linksStr);
+      const newView = await p.evaluate(() => document.querySelectorAll('#map .me-tpc').length);
+      assert(newView === 4, '新图页面节点数不对：' + newView);
+
+      // 6) 删除自定义模板：模板菜单行里的垃圾桶按钮 → 列表清空、菜单回到空态、源图/新图不受影响
+      await p.click('#btnTemplate'); await sleep(400);
+      await p.evaluate((id) => { document.querySelector('#tm-custom-' + id + ' .tpl-del')?.click(); }, tplMeta.id);
+      await sleep(600);
+      const tplsAfter = await mutApi('/api/templates');
+      assert((tplsAfter.templates || []).length === 0, '删除自定义模板失败：' + JSON.stringify(tplsAfter));
+      const menu3 = await p.evaluate((id) => ({ row: Boolean(document.querySelector('#tm-custom-' + id)), empty: Boolean(document.querySelector('.tm-empty')), del: document.querySelectorAll('.template-menu .tpl-del').length }), tplMeta.id);
+      assert(!menu3.row && menu3.empty && menu3.del === 0, '删除后模板菜单未回到空态：' + JSON.stringify(menu3));
+      const stillThere = await apiMap(mutApi, newMeta.id);
+      assert(stillThere && stillThere.nodeCount === 4, '删除模板误伤已创建的新图');
+      await p.keyboard.press('Escape'); await sleep(150);
+      assert(await p.evaluate(() => !document.querySelector('.template-menu')), 'Esc 未关闭模板菜单');
+      return `界面图标全换 soft-clay ✓ · 模板 ▾ 内置 12 个（从文件菜单也能开）· 内置「读书笔记」新建 ${built.nodes} 节点 · 保存自定义模板「${tplName}」（4 节点，保留 priority/iconTags/note/links，去掉 study）· 自定义新建换新 ID + 内部链接 ${newMeta.id.slice(0, 6)}…:${nSub.id.slice(0, 6)}… 重映射 + 外部链接保留 · 删除模板回空态`;
+    } finally {
+      await p.close().catch(() => {});
+      await mutApi('/api/templates').then((r) => { for (const t of r.templates || []) mutApi('/api/templates/' + encodeURIComponent(t.id), { method: 'DELETE' }).catch(() => {}); }).catch(() => {});
+      const list = await mutApi('/api/maps').catch(() => ({ maps: [] }));
+      for (const m of list.maps || []) {
+        if (m.title === '读书笔记' || m.title.startsWith('验收自定义模板-') || m.title === srcTitle) await mutApi('/api/maps/' + m.id, { method: 'DELETE' }).catch(() => {});
+      }
+    }
+    function newNodesSafe(rec) { return rec.data.nodeData.children || []; }
+    function newNodesForLog(nodes) { return (nodes || []).map((n) => ({ id: n.id, topic: n.topic, children: n.children?.length || 0 })); }
+  });
+
   beginGroup('D. 真实库只读：Maya汇总 媒体卡片与文档预览（浏览器）');
   await step('D1', '真实 Maya汇总：文档单元格 / 视频卡片 / 图片节点渲染', async () => {
     const mediaMapMeta = pick('', 'Maya汇总');

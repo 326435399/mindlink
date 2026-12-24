@@ -209,7 +209,7 @@ body.embed .search-wrap { width: min(260px, 34vw); }
 }
 
 /* 嵌入面板（参考视图 / 说明 / 星空图谱 作为停靠面板时）隐藏不需要的顶栏按钮 */
-body.embed #btnOpenWin, body.embed #btnHelpWin, body.embed #btnDock,
+body.embed #btnOpenWin, body.embed #btnHelpWin, body.embed #btnDock, body.embed #btnTemplate,
 body.embed #btnNewFolder, body.embed .vault-foot,
 body.embed #topbar .nav { display: none !important; }
 body.embed #topbar { border-bottom-color: var(--border); }
@@ -263,3 +263,8 @@ body.embed #topbar { border-bottom-color: var(--border); }
   flex: none; font-size: 10px; color: var(--muted); background: #f1f7f3; border: 1px solid var(--border);
   border-radius: 5px; padding: 2px 6px; white-space: nowrap; font-family: Consolas, "Microsoft YaHei", monospace;
 }
+
+/* 停靠标签 / 浮动窗 / 拖动幽灵 / 按钮：soft-clay 图标适配 */
+.dock-tab .dt-ico.wi, .dock-float-head .df-ico.wi, .dock-drag-ghost .dg-ico.wi { width: 16px; height: 16px; margin-right: 5px; vertical-align: -3px; opacity: 1; }
+.dock-drag-ghost .dg-ico.wi { width: 18px; height: 18px; }
+.dock-tab .dt-btn > .wi, .dock-float-head .df-btn > .wi { width: 14px; height: 14px; margin: 0; vertical-align: 0; }

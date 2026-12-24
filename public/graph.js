@@ -142,6 +142,37 @@ function make(tag, className, text) {
   if (text !== undefined) el.textContent = text;
   return el;
 }
+// 与主界面一致的 soft-clay 图标（/static/icons/ui-*.png，class 在 style.css 的 .wi 系列）
+const G_EMOJI_ICON = {
+  '🔍': 'eye', '👁': 'eye', '▶': 'play', '🌐': 'globe', '↗': 'external', '📂': 'folder', '📋': 'copy',
+  '🏷': 'tag', '🎯': 'target', '🔗': 'link', '📕': 'pdf', '📝': 'md', '📄': 'doc', '🖼': 'image', '🎬': 'video',
+  '🎵': 'audio', '✦': 'sparkle', '🌌': 'globe', '📁': 'folder', '🗂': 'folder', '🕘': 'refresh', '⚠': 'bookmark', '↖': 'back',
+};
+const G_ICON_KEYS = Object.keys(G_EMOJI_ICON).sort((a, b) => b.length - a.length);
+function gwi(name, extra = '') {
+  const s = make('span', 'wi wi-' + name + (extra ? ' ' + extra : ''));
+  s.setAttribute('aria-hidden', 'true');
+  return s;
+}
+/** 文本开头的旧 emoji → clay 图标 + 文字 */
+function gIconLabel(el, text, fallbackIcon) {
+  const raw = String(text ?? '');
+  let icon = '', rest = raw;
+  for (const key of G_ICON_KEYS) {
+    if (!raw.startsWith(key)) continue;
+    const next = raw.charAt(key.length);
+    if (!next || /[\sA-Za-z\u4e00-\u9fff]/.test(next)) {
+      icon = G_EMOJI_ICON[key];
+      rest = raw.slice(key.length).replace(/^\s+/, '');
+      break;
+    }
+  }
+  el.textContent = '';
+  const name = icon || fallbackIcon;
+  if (name) el.appendChild(gwi(name, 'no-mr'));
+  if (rest) el.appendChild(document.createTextNode(rest));
+  return el;
+}
 function clamp(v, lo, hi) { return Math.min(hi, Math.max(lo, v)); }
 function truncate(text, max) {
   const s = String(text ?? '');
@@ -310,7 +341,8 @@ function openGraphAssetMenu(item, x, y) {
   const isUrl = item.kind === 'url' || /^https?:\/\//i.test(String(item.url || ''));
   const local = isLocalAsset(item);
   const add = (label, onClick, title = '') => {
-    const btn = make('button', 'gn-item', label);
+    const btn = make('button', 'gn-item');
+    gIconLabel(btn, label, 'sparkle');
     btn.type = 'button';
     if (title) btn.title = title;
     btn.addEventListener('click', (e) => {
@@ -595,7 +627,9 @@ function buildNodeCard(full, { interactive = false } = {}) {
         wrap.appendChild(fb);
         box.appendChild(wrap);
       } else if (item.kind === 'url' || /^https?:\/\//i.test(item.url)) {
-        const a = make('a', 'np-chip np-link', '▶ ' + (item.title || item.url));
+        const a = make('a', 'np-chip np-link');
+        a.appendChild(gwi('play', 'no-mr'));
+        a.appendChild(document.createTextNode(' ' + (item.title || item.url)));
         a.href = item.url;
         a.rel = 'noopener';
         if (interactive) {
@@ -640,8 +674,10 @@ function buildNodeCard(full, { interactive = false } = {}) {
       } else {
         const fn = String(item.url).split('/').pop() || '';
         const name = item.name || (fn ? decodeURIComponent(fn) : '') || '文档';
-        const ico = item.kind === 'pdf' ? '📕' : item.kind === 'markdown' || item.kind === 'txt' ? '📝' : '📄';
-        const a = make('a', 'np-chip', `${ico} ${name}`);
+        const icoName = item.kind === 'pdf' ? 'pdf' : (item.kind === 'markdown' || item.kind === 'txt' ? 'md' : 'doc');
+        const a = make('a', 'np-chip');
+        a.appendChild(gwi(icoName, 'no-mr'));
+        a.appendChild(document.createTextNode(' ' + name));
         a.href = '/api/asset-preview?file=' + encodeURIComponent(fn);
         a.rel = 'noopener';
         if (interactive) {
@@ -781,7 +817,7 @@ async function showHoverCard(nodeId) {
   const body = make('div', 'gh-body');
   els.hover.appendChild(body);
   const quick = make('div', 'np-node');
-  quick.appendChild(make('div', 'np-text', node.mark ? `🏷 ${node.mark}` : (node.topic || '（空主题）')));
+  quick.appendChild(make('div', 'np-text', node.mark ? `标记 · ${node.mark}` : (node.topic || '（空主题）')));
   body.appendChild(quick);
   els.hover.appendChild(make('div', 'gh-links', `双链：出 ${node.out} · 入 ${node.in}${node.path ? ' · ' + node.path : ''}`));
   positionHoverCard(state.hoverSx, state.hoverSy);
@@ -819,8 +855,11 @@ function renderLinkBar() {
   if (!from) { bar.classList.add('hidden'); bar.innerHTML = ''; return; }
   bar.classList.remove('hidden');
   bar.textContent = '';
-  bar.appendChild(make('b', '', '🔗 建立双向双链'));
-  bar.appendChild(make('span', '', `源：${from.mark ? '🏷 ' + from.mark : from.topic}${from.external ? '（' + (from.mapTitle || '外部文件') + '）' : ''} · 请点击另一个双链节点作为目标（Esc 取消）`));
+  const lbTitle = make('b');
+  lbTitle.appendChild(gwi('link', 'no-mr'));
+  lbTitle.appendChild(document.createTextNode(' 建立双向双链'));
+  bar.appendChild(lbTitle);
+  bar.appendChild(make('span', '', `源：${from.mark ? '标记「' + from.mark + '」' : from.topic}${from.external ? '（' + (from.mapTitle || '外部文件') + '）' : ''} · 请点击另一个双链节点作为目标（Esc 取消）`));
   const cancel = make('button', 'btn mode-exit', '取消 (Esc)');
   cancel.type = 'button';
   cancel.addEventListener('click', (e) => { e.stopPropagation(); cancelLinkMode(true); });
@@ -926,7 +965,9 @@ function updateFocusButtons() {
   const on = Boolean(state.focusMode);
   if (!els.focusBtn) return;
   els.focusBtn.classList.toggle('active', on);
-  els.focusBtn.textContent = on ? '🎯 退出聚焦' : '🎯 聚焦';
+  els.focusBtn.textContent = '';
+  els.focusBtn.appendChild(gwi('target', 'no-mr'));
+  els.focusBtn.appendChild(document.createTextNode(on ? ' 退出聚焦' : ' 聚焦'));
 }
 
 function renderModeBar() {
@@ -940,7 +981,10 @@ function renderModeBar() {
   }
   bar.textContent = '';
   bar.classList.remove('hidden');
-  bar.appendChild(make('b', '', `🎯 聚焦 ${readFocusDepth()} 层`));
+  const fb = make('b');
+  fb.appendChild(gwi('target', 'no-mr'));
+  fb.appendChild(document.createTextNode(` 聚焦 ${readFocusDepth()} 层`));
+  bar.appendChild(fb);
   bar.appendChild(make('span', '', `根：${truncate(root.mark || root.topic, 20)} · 显示 ${state.focusSet?.size || 0} 个节点 · ${state.rerootOnClick ? '点其它节点会换根' : '点其它节点只看详情'}`));
   const reroot = make('label', 'g-check mode-reroot');
   reroot.title = '默认关闭：点其它节点只查看详情、焦点不跳；勾选后点其它节点会以它为新根重新展开链条（右键菜单「聚焦此节点」始终可以显式换根）';
@@ -2448,7 +2492,7 @@ function draw(now = performance.now()) {
       if (showLabel) {
         const size = clamp((n.external ? 10.4 : 11.2) * Math.sqrt(k), 8.2, 12.4);
         const color = isSel ? '#1f6a45' : (n.external ? '#54707a' : (n.mark ? '#a55f10' : '#26382d'));
-        const lines = wrap2(`${n.external ? '↗ ' : ''}${n.mark ? '🏷 ' + n.mark : n.topic}`, n.external ? 11 : 12);
+        const lines = wrap2(`${n.external ? '外部 · ' : ''}${n.mark ? n.mark : n.topic}`, n.external ? 11 : 12);
         let ly = p.y + r + (n.external ? 6 : 4.5);
         drawHaloText(ctx, lines[0], p.x, ly, { size, weight: isSel || n.mark ? '600' : '', color });
         if (lines[1]) { ly += size * 1.15; drawHaloText(ctx, lines[1], p.x, ly, { size, weight: isSel || n.mark ? '600' : '', color }); }
@@ -2596,8 +2640,8 @@ function showTip(node, sx, sy) {
       lines.push({ text: '点击进入这个文件夹星系（更小星系）' }); hint('进入后右侧列出组内文件');
     }
   } else if (node.kind === 'lnode') {
-    lines.push({ text: `${node.mark ? '🏷 ' + node.mark : node.topic}`, strong: true });
-    if (node.external) lines.push({ text: `↗ 外部文件：${node.mapTitle || '其他文件'}${node.path ? ' › ' + node.path : ''}` });
+    lines.push({ text: `${node.mark ? '标记 · ' + node.mark : node.topic}`, strong: true });
+    if (node.external) lines.push({ text: `外部文件：${node.mapTitle || '其他文件'}${node.path ? ' › ' + node.path : ''}` });
     else lines.push({ text: node.path ? `路径：${node.path}` : '本文件 · 顶层 / 根节点' });
     lines.push({ text: `双链：出 ${node.out} · 入 ${node.in}（${node.degree} 条）${node.mark && node.mark !== node.topic ? ` · 原标题：${node.topic}` : ''}` });
     hint('单击右侧看它链接到 / 被谁链接 · 双击在主视图定位这个神经元');
@@ -2689,37 +2733,37 @@ function currentDomainsCtx() {
 
 /** 面包屑：始终完整显示层级路径（全部星系 › 领域 › 文件夹 › 文件 › 双链图谱） */
 function buildCrumbs() {
-  const trail = [{ kind: 'all', label: '全部星系', icon: '✦' }];
+  const trail = [{ kind: 'all', label: '全部星系', icon: 'sparkle' }];
   if (!state.data) return trail;
   if (state.scope === 'domains') {
     const dk = [...state.expandedDomains][0] || null;
     if (dk) {
       const d = state.domainsByKey.get(dk) || state.data.domains?.find((x) => x.key === dk);
-      trail.push({ kind: 'domain', key: dk, label: d?.label || dk, icon: '🌌' });
+      trail.push({ kind: 'domain', key: dk, label: d?.label || dk, icon: 'globe' });
       if (state.focusGroupKey) {
         const g = (state.domainGroups.get(dk) || []).find((x) => x.key === state.focusGroupKey);
-        if (g) trail.push({ kind: 'group', key: g.key, domainKey: dk, label: g.label, icon: '📁' });
+        if (g) trail.push({ kind: 'group', key: g.key, domainKey: dk, label: g.label, icon: 'folder' });
       }
     }
     return trail;
   }
   const ctx = state.fileCrumbCtx || crumbCtxFromMeta(state.data.map);
   if (ctx) {
-    trail.push({ kind: 'domain', key: ctx.domainKey, label: ctx.domainLabel, icon: '🌌' });
-    if (ctx.groupKey) trail.push({ kind: 'group', key: ctx.groupKey, domainKey: ctx.domainKey, label: ctx.groupLabel, icon: '📁' });
+    trail.push({ kind: 'domain', key: ctx.domainKey, label: ctx.domainLabel, icon: 'globe' });
+    if (ctx.groupKey) trail.push({ kind: 'group', key: ctx.groupKey, domainKey: ctx.domainKey, label: ctx.groupLabel, icon: 'folder' });
   }
   if (state.scope === 'file') {
-    trail.push({ kind: 'file', mapId: state.mapId, label: state.data.map?.title || state.mapsById.get(state.mapId)?.title || '文件', icon: '✦' });
+    trail.push({ kind: 'file', mapId: state.mapId, label: state.data.map?.title || state.mapsById.get(state.mapId)?.title || '文件', icon: 'doc' });
     if (state.fileFocusGroup) {
       const fg = relatedGroupMeta(state.fileFocusGroup);
-      trail.push({ kind: 'relatedGroup', mapId: state.mapId, groupKey: state.fileFocusGroup, label: fg?.label || '关联文件夹', icon: '📁' });
+      trail.push({ kind: 'relatedGroup', mapId: state.mapId, groupKey: state.fileFocusGroup, label: fg?.label || '关联文件夹', icon: 'folder' });
     }
     return trail;
   }
   // 文件 · 双链图谱（只表达双链关系；没有父子层级节点链）
   const map = state.data.map;
-  trail.push({ kind: 'file', mapId: map?.id || state.mapId, label: map?.title || '当前文件', icon: '✦' });
-  trail.push({ kind: 'insideRoot', mapId: map?.id, label: '双链图谱', icon: '🔗' });
+  trail.push({ kind: 'file', mapId: map?.id || state.mapId, label: map?.title || '当前文件', icon: 'doc' });
+  trail.push({ kind: 'insideRoot', mapId: map?.id, label: '双链图谱', icon: 'link' });
   return trail;
 }
 
@@ -2740,7 +2784,11 @@ function renderCrumbs() {
       dir.title = item.kind === 'insideNode' ? '回到该节点并定位（上层）' : '回到更大星系 / 上层';
       btn.appendChild(dir);
     }
-    if (item.icon) btn.appendChild(make('span', 'gc-ico', item.icon));
+    if (item.icon) {
+      const ic = make('span', 'gc-ico');
+      ic.appendChild(gwi(item.icon, 'no-mr'));
+      btn.appendChild(ic);
+    }
     btn.appendChild(make('span', 'gc-label', truncate(item.label, 24)));
     if (isLast) {
       btn.disabled = true;
