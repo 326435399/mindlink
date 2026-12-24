@@ -181,24 +181,11 @@ function isClipboardCache(obj) {
   return Boolean(obj && typeof obj === 'object' && obj.doc && obj.resources && typeof obj.resources === 'object');
 }
 
-// 从 .log 的 WriteBatch 里取出 xmind_clipboard 记录并按出现顺序反序列化（同一次复制的多个版本都保留）
-function cachesFromLeveldbLog(buf) {
-  const out = [];
-  for (const record of readLeveldbLogRecords(buf)) {
-    if (!record.includes(XMIND_KEY_BYTES)) continue;
-    for (const value of writeBatchValues(record)) {
-      const obj = tryDeserialize(value);
-      if (isClipboardCache(obj)) out.push(obj);
-    }
-  }
-  return out;
-}
-
-// .ldb（SSTable）可能被压缩，作为兜底尽力扫描未压缩块里的 V8 序列化对象（上限防慢）
-function cachesFromLeveldbRaw(buf) {
-  const out = [];
+// 在原始字节里找 V8 序列化对象（不依赖 Key 的编码形式 / WriteBatch 结构；
+// Chromium IndexedDB 的字符串键是 UTF-16 编码，真实 XMind 里其实靠这个兜底才读得到）
+function scanV8Caches(buf, out, maxTries = 4000) {
   let pos = 0, tries = 0;
-  while (pos < buf.length && tries < 4000) {
+  while (pos < buf.length && tries < maxTries) {
     const i = buf.indexOf(V8_HEADER, pos);
     if (i < 0) break;
     pos = i + 1;
@@ -211,13 +198,62 @@ function cachesFromLeveldbRaw(buf) {
   return out;
 }
 
+// 从 .log 里取出剪贴板缓存（同一次复制的多个版本都保留，按出现顺序）：
+// ① 先按 WriteBatch 解（不校验 key 文本，IndexedDB 的键常是 UTF-16）；
+// ② 解不出来再对整条记录暴力扫 V8 序列化头。
+function cachesFromLeveldbLog(buf) {
+  const out = [];
+  for (const record of readLeveldbLogRecords(buf)) {
+    if (record.length < 12) continue;
+    let got = 0;
+    for (const value of writeBatchValues(record)) {
+      let obj = tryDeserialize(value);
+      if (!obj && value.includes(V8_HEADER)) {
+        try { obj = v8.deserialize(value); } catch { /* ignore */ }
+      }
+      if (isClipboardCache(obj)) { out.push(obj); got++; }
+    }
+    if (!got) scanV8Caches(record, out, 200);
+  }
+  return out;
+}
+
+// .ldb（SSTable）可能被压缩，作为兜底尽力扫描未压缩块里的 V8 序列化对象（上限防慢）
+function cachesFromLeveldbRaw(buf) {
+  return scanV8Caches(buf, []);
+}
+
+function cacheSig(obj) {
+  const fid = obj?.doc?.metadata?._VKPortableDocumentFragmentId || '';
+  const rt = obj?.doc?.content?.[0]?.rootTopic;
+  const first = (rt?.children?.attached?.[0]?.title || rt?.title || '').slice(0, 24);
+  const n = Array.isArray(obj?.doc?.content?.[0]?.rootTopic?.children?.attached)
+    ? obj.doc.content[0].rootTopic.children.attached.length : 0;
+  return `${fid}|${first}|${n}`;
+}
+
 function cachesFromSource(src, buf) {
   if (src.kind === 'blob') {
     const obj = tryDeserialize(buf);
     return isClipboardCache(obj) ? [obj] : [];
   }
-  if (src.kind === 'leveldb-log') return cachesFromLeveldbLog(buf);
-  return cachesFromLeveldbRaw(buf);
+  let list;
+  if (src.kind === 'leveldb-log') {
+    list = cachesFromLeveldbLog(buf);
+    // structured 解析若没拿到（或拿少了），再对整文件兜底扫一遍 V8 头
+    if (!list.length) list = cachesFromLeveldbRaw(buf);
+  } else {
+    list = cachesFromLeveldbRaw(buf);
+  }
+  const seen = new Set();
+  const out = [];
+  for (const o of list) {
+    const sig = cacheSig(o);
+    if (seen.has(sig)) continue;
+    seen.add(sig);
+    out.push(o);
+  }
+  return out;
 }
 
 function tryDeserialize(buf) {
@@ -245,8 +281,46 @@ function toBuffer(v) {
 function fragmentIdFromHtml(html) {
   const s = String(html || '');
   const m = s.match(/xmind-vk-document-fragment-id\s*=\s*["']([^"']+)["']/i)
+    || s.match(/xmind-vk-document-fragment-id\s*=\s*["']?([^"'\s>]+)/i)
     || s.match(/xmind-vk-document-fragment-id[^0-9a-z]*([0-9]{8,}-[0-9]+)/i);
   return m ? m[1] : '';
+}
+
+// 从剪贴板 HTML 里取第一个主题的纯文字（用来在片段 id 对不上 / 缺失时校验缓存内容，避免张冠李戴）
+function htmlFirstTopic(html) {
+  const s = String(html || '');
+  if (!s) return '';
+  const li = s.match(/<li\b[^>]*>([\s\S]*?)(?:<ul\b|<ol\b|<\/li>)/i);
+  const chunk = li ? li[1] : s;
+  return chunk
+    .replace(/<br\s*\/?>/gi, '\n')
+    .replace(/<[^>]+>/g, ' ')
+    .replace(/&nbsp;/gi, ' ')
+    .replace(/&lt;/gi, '<')
+    .replace(/&gt;/gi, '>')
+    .replace(/&quot;/gi, '"')
+    .replace(/&#39;|&apos;/gi, "'")
+    .replace(/&amp;/gi, '&')
+    .replace(/\s+/g, ' ')
+    .trim()
+    .slice(0, 80);
+}
+
+function normTitle(s) {
+  return String(s || '').replace(/\s+/g, ' ').trim();
+}
+
+function cacheMatchesHtmlTitle(parsed, htmlTitle) {
+  const want = normTitle(htmlTitle);
+  if (!want) return false;
+  for (const r of parsed.roots || []) {
+    const t = normTitle(r.title);
+    if (!t) continue;
+    if (t === want) return true;
+    if (t.length >= 2 && want.length >= 2 && (t.startsWith(want) || want.startsWith(t))) return true;
+    if (t.length >= 6 && want.length >= 6 && (t.includes(want) || want.includes(t))) return true;
+  }
+  return false;
 }
 
 function parseCache(obj) {
@@ -257,21 +331,77 @@ function parseCache(obj) {
   const resources = obj.resources || {};
   const imageCountRef = { count: 0 };
   const cleanTitle = (t) => String(t ?? '').replace(/\r\n?/g, '\n').replace(/[ \t]+\n/g, '\n').replace(/\n{3,}/g, '\n\n').trim();
+  const findResource = (key, src) => {
+    const base = path.basename(key || '');
+    const tries = [key, `resources/${base}`, base, src, src.replace(/^xap:/i, '')];
+    for (const k of tries) {
+      if (!k) continue;
+      if (Object.prototype.hasOwnProperty.call(resources, k)) return resources[k];
+    }
+    // 大小写 / 路径前缀 / URL 编码差异兜底：按文件名后缀匹配
+    if (base) {
+      for (const k of Object.keys(resources)) {
+        const kb = path.basename(k);
+        if (kb === base || decodeURIComponent(kb) === base) return resources[k];
+      }
+    }
+    return null;
+  };
+  const imageBufferFrom = (raw) => {
+    let buffer = toBuffer(raw);
+    if (buffer) return buffer;
+    // 少数 XMind 版本把资源写成 dataURL / base64 字符串
+    if (typeof raw === 'string') {
+      const s = raw.trim();
+      if (/^data:image\//i.test(s)) {
+        const comma = s.indexOf(',');
+        if (comma > 0 && /;base64/i.test(s.slice(0, comma))) {
+          try { return Buffer.from(s.slice(comma + 1), 'base64'); } catch { /* ignore */ }
+        }
+      } else if (/^[A-Za-z0-9+/=\s]{64,}$/.test(s)) {
+        try { return Buffer.from(s.replace(/\s+/g, ''), 'base64'); } catch { /* ignore */ }
+      }
+    }
+    if (raw && typeof raw === 'object' && raw.buffer) return imageBufferFrom(raw.buffer);
+    if (raw && typeof raw === 'object' && raw.data) return imageBufferFrom(raw.data);
+    if (Array.isArray(raw)) return Buffer.from(raw);
+    return null;
+  };
+  const decodeDataImage = (src) => {
+    if (!/^data:image\//i.test(src)) return null;
+    const comma = src.indexOf(',');
+    if (comma < 0) return null;
+    try {
+      const head = src.slice(0, comma);
+      const body = src.slice(comma + 1);
+      return /;base64/i.test(head) ? Buffer.from(body, 'base64') : Buffer.from(decodeURIComponent(body), 'latin1');
+    } catch { return null; }
+  };
   const convertImage = (t) => {
     const im = t?.image;
     if (!im || typeof im !== 'object') return null;
     const src = typeof im.src === 'string' ? im.src : '';
-    if (!/^xap:/i.test(src)) return null;
-    const key = src.replace(/^xap:/i, '');
-    const raw = resources[key] || resources[`resources/${path.basename(key)}`] || resources[src];
-    const buffer = toBuffer(raw);
+    if (!src) return null;
+    let buffer = null;
+    let filename = 'xmind.png';
+    if (/^data:image\//i.test(src)) {
+      buffer = decodeDataImage(src);
+      const mime = /^data:image\/([a-z0-9.+-]+)/i.exec(src)?.[1] || 'png';
+      filename = `xmind.${mime.replace('jpeg', 'jpg')}`;
+    } else {
+      const key = src.replace(/^xap:/i, '');
+      if (!key || /^https?:\/\//i.test(key)) return null; // 外链图片不带资源体，不处理
+      const raw = findResource(key, src);
+      buffer = imageBufferFrom(raw);
+      if (key) filename = path.basename(key) || 'xmind.png';
+    }
     if (!buffer || !buffer.length) return null;
     imageCountRef.count++;
     const w = Number(im.width);
     const h = Number(im.height);
     return {
       buffer,
-      filename: path.basename(key) || 'xmind.png',
+      filename,
       sourceWidth: Number.isFinite(w) && w > 0 ? w : 0,
       sourceHeight: Number.isFinite(h) && h > 0 ? h : 0,
     };
@@ -318,33 +448,62 @@ function parseCache(obj) {
  * @param {{fragmentId?: string, html?: string}} options
  * @returns {{ok: boolean, reason?: string, fragmentId?: string, roots?: Array, imageCount?: number}}
  */
+// 已解析文件的缓存（path → {mtimeMs,size,caches}）：同一份 .log 连续粘贴时不重复扫描
+const fileCache = new Map();
+function cachesFromFile(src) {
+  let st;
+  try { st = fs.statSync(src.path); } catch { return []; }
+  const hit = fileCache.get(src.path);
+  if (hit && hit.mtimeMs === st.mtimeMs && hit.size === st.size) return hit.caches;
+  let buf;
+  try { buf = fs.readFileSync(src.path); } catch { return []; }
+  const caches = cachesFromSource(src, buf);
+  if (fileCache.size > 200) fileCache.clear();
+  fileCache.set(src.path, { mtimeMs: st.mtimeMs, size: st.size, caches });
+  return caches;
+}
+
+/**
+ * 查找与当前剪贴板内容匹配的 XMind 剪贴板缓存。
+ * 匹配顺序：① 片段 id 精确命中（同文件里后写入的更新，倒序找）；② 片段 id 对不上/缺失时，按剪贴板 HTML 第一个主题与缓存根主题比对（防止旧缓存误用）。
+ * @param {{fragmentId?: string, html?: string}} options
+ * @returns {{ok: boolean, reason?: string, fragmentId?: string, roots?: Array, imageCount?: number, matchedBy?: string}}
+ */
 export function readXmindClipboard({ fragmentId = '', html = '' } = {}) {
   const want = String(fragmentId || fragmentIdFromHtml(html) || '').trim();
-  if (!want) return { ok: false, reason: 'no-fragment-id' };
+  const htmlTitle = htmlFirstTopic(html);
+  if (!want && !htmlTitle) return { ok: false, reason: 'no-fragment-id' };
   const sources = findCacheSources();
-  if (!sources.length) return { ok: false, reason: 'no-xmind-cache' };
-  let sawAny = false;
-  const seenFids = new Set();
+  if (!sources.length) return { ok: false, reason: want ? 'no-xmind-cache' : 'no-fragment-id' };
+  let sawCache = false;
   for (const src of sources) {
     if (src.size > MAX_BLOB_BYTES) continue;
     if (src.kind !== 'blob' && src.size > MAX_LEVELDB_BYTES) continue;
-    let buf;
-    try { buf = fs.readFileSync(src.path); } catch { continue; }
-    for (const obj of cachesFromSource(src, buf)) {
-      sawAny = true;
+    const caches = cachesFromFile(src);
+    if (!caches.length) continue;
+    sawCache = true;
+    // 同一文件里后面的记录更新：倒序找
+    for (let i = caches.length - 1; i >= 0; i--) {
+      const obj = caches[i];
       const fid = obj?.doc?.metadata?._VKPortableDocumentFragmentId || '';
-      if (fid && fid !== want) continue;
-      if (!fid && sources.length > 1) continue;
-      const dedupeKey = fid || '(no-fid)';
-      if (seenFids.has(dedupeKey)) continue;
-      seenFids.add(dedupeKey);
-      const parsed = parseCache(obj);
-      if (parsed.fragmentId && parsed.fragmentId !== want) continue;
-      if (!parsed.roots.length) continue;
-      return { ok: true, fragmentId: parsed.fragmentId || want, roots: parsed.roots, imageCount: parsed.imageCount };
+      const matchedFid = Boolean(want && fid && fid === want);
+      let parsed = null;
+      if (matchedFid) {
+        parsed = parseCache(obj);
+        if (!parsed.roots.length) continue;
+        return { ok: true, fragmentId: parsed.fragmentId || want, roots: parsed.roots, imageCount: parsed.imageCount, matchedBy: 'fragment' };
+      }
+      // 片段 id 缺失 / 对不上：按根主题内容校验，只有主题一致才采用，避免把上一次复制的内容粘进来
+      if (htmlTitle && (!fid || !want || fid !== want)) {
+        parsed = parsed || parseCache(obj);
+        if (cacheMatchesHtmlTitle(parsed, htmlTitle) && parsed.roots.length) {
+          return { ok: true, fragmentId: parsed.fragmentId || want || '', roots: parsed.roots, imageCount: parsed.imageCount, matchedBy: 'title' };
+        }
+      }
     }
   }
-  return { ok: false, reason: sawAny ? 'stale-xmind-cache' : 'unreadable-xmind-cache' };
+  if (!want) return { ok: false, reason: 'no-fragment-id' };
+  return { ok: false, reason: sawCache ? 'stale-xmind-cache' : 'unreadable-xmind-cache' };
 }
 
 export function extractXmindFragmentId(html) {

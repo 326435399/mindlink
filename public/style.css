@@ -1011,3 +1011,63 @@ body.fp-dragging { user-select: none; cursor: move; }
 .ml-video-wrap.clip-mode:fullscreen .clip-bigplay,
 .docp-video-stage.clip-mode:fullscreen .clip-bigplay { width: 76px; height: 76px; font-size: 32px; top: calc((100% - 48px) / 2); }
 .docp-video-stage.clip-mode:fullscreen { width: 100vw; height: 100vh; }
+
+/* ================= XMind 式节点交互与连线 ================= */
+/* 折叠按钮：贴在节点右侧垂直中点（连线从同一点出发），带白色圆底压住连线 */
+.map-container .me-parent > .me-epd,
+.map-container .me-main > .me-wrapper > .me-parent > .me-epd,
+.map-container .rhs > .me-wrapper > .me-parent > .me-epd,
+.map-container .lhs > .me-wrapper > .me-parent > .me-epd {
+  top: calc(50% - 9px);
+  left: auto;
+  right: -9px;
+  width: 18px;
+  height: 18px;
+  opacity: .95;
+  background-color: #fff;
+  border-radius: 50%;
+  box-shadow: 0 1px 4px rgba(15, 30, 22, .25), 0 0 0 1px rgba(63, 143, 99, .25);
+  transition: opacity .15s ease, transform .15s ease;
+}
+/* 嵌套节点的 .me-parent 自带左右 26px 内边距：右缘要回到 .me-tpc 的右边缘 */
+.map-container .me-children .me-parent > .me-epd {
+  top: calc(50% - 9px);
+  left: auto;
+  right: calc(var(--node-gap-x, 26px) - 9px);
+}
+.map-container .me-parent > .me-epd.minus { opacity: .72 !important; }
+.map-container .me-parent > .me-epd.minus:hover { opacity: 1 !important; transform: scale(1.08); }
+.map-container .me-parent > .me-epd:hover { opacity: 1; transform: scale(1.08); }
+
+/* 拖动源节点半透明 + 悬浮幽灵卡片 */
+.ml-drag-src { opacity: .45; }
+body.ml-node-dragging { cursor: grabbing; -webkit-user-select: none; user-select: none; }
+body.ml-node-dragging .me-tpc { cursor: grabbing; }
+.ml-drag-ghost {
+  position: fixed; left: 0; top: 0; z-index: 30000; pointer-events: none;
+  max-width: 280px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+  padding: 5px 12px; border-radius: 8px;
+  background: rgba(255, 255, 255, .97); border: 1.5px solid var(--accent);
+  color: #1f2d25; font-size: 13px; line-height: 1.4;
+  box-shadow: 0 8px 22px rgba(15, 30, 22, .24);
+  opacity: .96;
+}
+/* 落点反馈：中间 = 成为子节点（描边高亮）；上/下沿 = 插到前 / 后（横线） */
+.map-container .me-tpc.ml-drop-in {
+  outline: 2px solid var(--accent) !important;
+  outline-offset: 2px;
+  background-color: #e9f6ee !important;
+}
+.map-container .me-tpc.ml-drop-before::before,
+.map-container .me-tpc.ml-drop-after::after {
+  content: ''; position: absolute; left: -8px; right: -8px; height: 0;
+  border-top: 2.5px solid var(--accent); border-radius: 2px; pointer-events: none;
+}
+.map-container .me-tpc.ml-drop-before::before { top: -11px; }
+.map-container .me-tpc.ml-drop-after::after { bottom: -11px; }
+.map-container .me-tpc.ml-drop-before::after,
+.map-container .me-tpc.ml-drop-after::before { content: none; }
+
+/* 连线稍微收细、端点圆头，更接近 XMind 的轻量线条 */
+.map-container .lines path { stroke-linecap: round; }
+.map-container .subLines path { stroke-linecap: round; }

@@ -148,3 +148,64 @@ test('XMind 剪贴板缓存（新版 LevelDB WriteBatch）：还原多行标题 
   }
 });
 
+
+test('XMind 剪贴板缓存（真实编码兜底）：UTF-16 键 / 记录被改写成裸 V8 数据也能读；片段 id 失配时按根主题校验', () => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'xmind-clip-real-'));
+  const ldbDir = path.join(root, 'IndexedDB', 'file__0.indexeddb.leveldb');
+  fs.mkdirSync(ldbDir, { recursive: true });
+  const png = Buffer.from('89504e470d0a1a0a0000000d49484452', 'hex');
+  const frag = '1796026149693-4634';
+  const obj = {
+    doc: {
+      content: [{
+        rootTopic: {
+          children: {
+            attached: [{
+              id: 't1', title: '数据Data', image: { src: 'xap:resources/sub/pic.png', width: 200, height: 120 },
+              children: { attached: [{ id: 't2', title: '子节点' }] },
+            }],
+          },
+        },
+      }],
+      metadata: { _VKPortableDocumentFragmentId: frag },
+    },
+    // 资源名与 src 路径前缀不一致（真实 XMind 偶尔出现），对象包了一层 data 数组
+    resources: { 'resources/pic.png': { data: [...png] } },
+  };
+  // 真实 Chromium IndexedDB 的字符串键是 UTF-16 编码，不含 ASCII 的 xmind_clipboard 连续字节
+  const utf16Key = Buffer.from('xmind_clipboard', 'utf16le');
+  assert.equal(utf16Key.includes(Buffer.from('xmind_clipboard', 'latin1')), false);
+  fs.writeFileSync(path.join(ldbDir, '000123.log'), leveldbLogRecord(leveldbWriteBatch([[utf16Key, v8.serialize(obj)]])));
+  // 另一个日志文件：模拟打包 / 记录结构变化（整条记录就是裸 V8 序列化，不是 WriteBatch）
+  const frag2 = '1796026149694-1111';
+  const other = JSON.parse(JSON.stringify(obj));
+  other.doc.metadata._VKPortableDocumentFragmentId = frag2;
+  other.doc.content[0].rootTopic.children.attached[0].title = '另一张图';
+  fs.writeFileSync(path.join(ldbDir, '000124.log'), v8.serialize(other));
+  const prev = process.env.MINDLINK_XMIND_PROFILE;
+  process.env.MINDLINK_XMIND_PROFILE = root;
+  try {
+    // 1) 片段 id 精确命中（UTF-16 键的 WriteBatch）
+    const hit = readXmindClipboard({ html: `<div xmind-vk-document-fragment-id="${frag}"><ul><li><p>数据Data</p></li></ul></div>` });
+    assert.equal(hit.ok, true, JSON.stringify(hit));
+    assert.equal(hit.matchedBy, 'fragment');
+    assert.equal(hit.imageCount, 1);
+    assert.deepEqual(Buffer.from(hit.roots[0].image.buffer), png);
+    // 2) 裸 V8 记录（非 WriteBatch）仍能按片段 id 命中
+    const hit2 = readXmindClipboard({ html: `<div xmind-vk-document-fragment-id="${frag2}"><ul><li><p>另一张图</p></li></ul></div>` });
+    assert.equal(hit2.ok, true, JSON.stringify(hit2));
+    assert.equal(hit2.roots[0].title, '另一张图');
+    // 3) 片段 id 对不上（XMind 还没写完 / 缓存被覆盖），但根主题一致 → 按标题兜底命中
+    const byTitle = readXmindClipboard({ html: '<div xmind-vk-document-fragment-id="9999999999999-9"><ul><li><p>数据Data</p><ul><li><p>子节点</p></li></ul></li></ul></div>' });
+    assert.equal(byTitle.ok, true, JSON.stringify(byTitle));
+    assert.equal(byTitle.matchedBy, 'title');
+    assert.equal(byTitle.roots[0].children[0].title, '子节点');
+    // 4) 片段 id 与根主题都对不上 → 不能把旧内容误粘进来
+    const stale = readXmindClipboard({ html: '<div xmind-vk-document-fragment-id="9999999999999-9"><ul><li><p>完全无关的主题</p></li></ul></div>' });
+    assert.equal(stale.ok, false);
+    assert.equal(stale.reason, 'stale-xmind-cache');
+  } finally {
+    if (prev === undefined) delete process.env.MINDLINK_XMIND_PROFILE; else process.env.MINDLINK_XMIND_PROFILE = prev;
+    fs.rmSync(root, { recursive: true, force: true });
+  }
+});

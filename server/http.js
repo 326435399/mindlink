@@ -621,6 +621,7 @@ export function createHttpServer(vault) {
         if (!found.ok) return sendJson(res, 200, { ok: false, reason: found.reason || 'not-found' });
         let nodeCount = 0;
         let imageCount = 0;
+        let imageFailed = 0;
         const shape = (n) => {
           nodeCount++;
           const out = { topic: String(n.title || '（空主题）'), children: [] };
@@ -629,7 +630,9 @@ export function createHttpServer(vault) {
               const saved = vault.saveAsset(n.image.buffer, { filename: n.image.filename || 'xmind.png' });
               out.image = { url: saved.url, width: saved.width, height: saved.height };
               imageCount++;
-            } catch { /* 单张图保存失败不阻断其余文字 */ }
+            } catch { imageFailed++; /* 单张图保存失败不阻断其余文字 */ }
+          } else if (n.image && !n.image.buffer?.length) {
+            imageFailed++;
           }
           if (n.note) out.note = n.note;
           if (n.href) out.hyperLink = n.href;
@@ -637,7 +640,7 @@ export function createHttpServer(vault) {
           return out;
         };
         const roots = (found.roots || []).map(shape);
-        return sendJson(res, 200, { ok: true, fragmentId: found.fragmentId || '', roots, nodeCount, imageCount });
+        return sendJson(res, 200, { ok: true, fragmentId: found.fragmentId || '', matchedBy: found.matchedBy || '', roots, nodeCount, imageCount, imageFailed });
       }
 
       if (method === 'GET' && pathname === '/api/backlinks') {

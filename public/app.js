@@ -1375,7 +1375,34 @@ function closeMindMenu() {
   if (m) m.hidden = true;
 }
 
+// 打开文件时修复树数据：缺 id / 重复 id / children 非数组 / expanded 非布尔 / 过深（防坏数据把渲染卡死）
+function repairTreeData(data) {
+  if (!data || typeof data !== 'object' || !data.nodeData || typeof data.nodeData !== 'object') return data;
+  const seen = new Set();
+  const MAX_DEPTH = 300;
+  const fix = (node, depth) => {
+    if (!node || typeof node !== 'object') return false;
+    let id = typeof node.id === 'string' || typeof node.id === 'number' ? String(node.id) : '';
+    if (!id || seen.has(id)) { id = newPasteNodeId(); }
+    seen.add(id);
+    node.id = id;
+    node.topic = String(node.topic ?? '');
+    if (node.expanded !== undefined && typeof node.expanded !== 'boolean') delete node.expanded;
+    if (node.children !== undefined && !Array.isArray(node.children)) delete node.children;
+    if (Array.isArray(node.children) && depth < MAX_DEPTH) {
+      node.children = node.children.filter((c) => fix(c, depth + 1));
+      if (!node.children.length) delete node.children;
+    } else if (Array.isArray(node.children)) {
+      delete node.children; // 超过最大深度：截断，避免渲染/遍历爆栈
+    }
+    return true;
+  };
+  fix(data.nodeData, 0);
+  return data;
+}
+
 async function mountMind(data) {
+  data = repairTreeData(data);
   destroyMind();
   els.map.innerHTML = '';
   const contextMenuOpt = {
@@ -1432,6 +1459,8 @@ async function mountMind(data) {
   });
   const err = await mind.init(structuredClone(initData));
   if (err) throw err;
+  // XMind 式连线：节点右侧中点 → 子节点左侧中点（库默认是底部出线 / 二次曲线，改成横向平滑曲线）
+  installXmindLines(mind);
   try { mind.scaleFit(); } catch { /* ignore */ }
   await nextFrame();
   applyNodeEnhancements();
@@ -1687,6 +1716,17 @@ function rememberHistoryNode(nodeId) {
 }
 
 // 链接跳转：无论同图还是跨图，都自动聚焦目标节点（居中 + 放大，等价按一次 F）
+function ensureNodeInView(el) {
+  if (!el || !mind) return;
+  const mr = els.map.getBoundingClientRect();
+  const r = el.getBoundingClientRect();
+  const pad = 16;
+  const inside = r.right > mr.left + pad && r.left < mr.right - pad && r.bottom > mr.top + pad && r.top < mr.bottom - pad;
+  if (!inside) {
+    try { mind.scrollIntoView(el, true); } catch { /* ignore */ }
+  }
+}
+
 async function jumpTo(mapId, nodeId) {
   if (!mapId || !nodeId) return false;
   syncHistoryCurrent();
@@ -1694,25 +1734,30 @@ async function jumpTo(mapId, nodeId) {
     const ok = await openMap(mapId, { nodeId, pushHistory: true, focus: true });
     return ok !== false;
   }
-  // 同一张图：目标可能在折叠的分支里，先展开再定位
+  // 同一张图：目标可能在折叠的分支里，先展开路径再定位；DOM 里找不到就带上展开后的数据重新挂载
   const data = serializeCurrentData();
-  const changed = expandPath(data.nodeData, nodeId);
+  expandPath(data.nodeData, nodeId);
   let el = findNodeElement(nodeId);
-  if (!el && changed) {
-    await mountMind(data);
+  if (!el) {
+    try { await mountMind(data); } catch (err) { console.warn('[weave] 展开后重新挂载失败', err); }
+    await nextFrame();
     el = findNodeElement(nodeId);
+    if (!el) { await nextFrame(); el = findNodeElement(nodeId); }
   }
   if (!el) {
-    toast('目标节点已不存在');
+    toast('未找到目标节点（可能在折叠分支里且未成功展开，请重试一次）', 3400);
     return false;
   }
   state.selectedNodeId = nodeId;
-  mind.selectNode(el);
+  try { mind.selectNode(el); } catch { /* ignore */ }
   focusNodeElement(el, { silent: true });
+  await nextFrame();
+  ensureNodeInView(el);
   el.classList.add('pulse');
   setTimeout(() => el.classList.remove('pulse'), 1800);
   renderInspector();
   pushHistoryEntry({ mapId, nodeId });
+  syncImageResizer();
   return true;
 }
 
@@ -4677,6 +4722,104 @@ function watchNodeSizes() {
     observedSizeNodes.add(el);
     nodeSizeObserver.observe(el);
   }
+}
+
+// ---------------- XMind 式连线 ----------------
+// 库默认连线从节点底部/居中位置出线（二次曲线绕过节点），看起来像从节点下面长出来；
+// 这里在库每次 linkDiv 之后，用真实 DOM 几何重画一遍：
+//   · 主干：根节点右侧中点 → 一级节点左侧中点
+//   · 子分支：父节点右侧中点 → 每个子节点左侧中点（同一父节点的线从同一点扇形展开）
+// 水平切线进出（三次贝塞尔），效果与 XMind 逻辑图一致；折叠按钮就能稳稳贴在节点右侧中点上。
+function xmindBranchPath(sx, sy, ex, ey) {
+  const r = (n) => Math.round(n * 100) / 100;
+  const dx = ex - sx;
+  if (Math.abs(ey - sy) < 0.5 || dx <= 1) return `M ${r(sx)} ${r(sy)} L ${r(ex)} ${r(ey)}`;
+  const k = Math.max(6, Math.min(dx * 0.55, 80));
+  return `M ${r(sx)} ${r(sy)} C ${r(sx + k)} ${r(sy)} ${r(ex - k)} ${r(ey)} ${r(ex)} ${r(ey)}`;
+}
+
+function redrawWeaveLines() {
+  if (!mind || !els.map || !els.map.isConnected) return;
+  const mapEl = els.map;
+  const nodesEl = mapEl.querySelector('.me-nodes');
+  const linesSvg = mapEl.querySelector('.lines');
+  if (!nodesEl || !linesSvg) return;
+  const nodesRect = nodesEl.getBoundingClientRect();
+  if (nodesRect.width < 20 || nodesRect.height < 20) return;
+  // 画布被缩放时 getBoundingClientRect 是屏幕像素，需要换算回缩放前的布局像素
+  const k = nodesEl.offsetWidth > 0 ? nodesRect.width / nodesEl.offsetWidth : 1;
+  const scale = k > 0 ? k : 1;
+  const linesRect = linesSvg.getBoundingClientRect();
+  const mainBase = (linesRect.width > 0 && linesRect.height > 0) ? linesRect : nodesRect;
+  const rootEl = nodesEl.querySelector('.me-root');
+  if (!rootEl) return;
+  const NS = 'http://www.w3.org/2000/svg';
+  const mkPath = (d, color, width) => {
+    const p = document.createElementNS(NS, 'path');
+    p.setAttribute('d', d);
+    p.setAttribute('fill', 'none');
+    p.setAttribute('stroke', color);
+    p.setAttribute('stroke-width', String(width));
+    p.setAttribute('stroke-linecap', 'round');
+    return p;
+  };
+  const palette = (mind.theme && mind.theme.palette) || ['#4c9e72'];
+  const rr = rootEl.getBoundingClientRect();
+  const rootX = (rr.right - mainBase.left) / scale;
+  const rootY = (rr.top + rr.height / 2 - mainBase.top) / scale;
+  const mains = [...nodesEl.querySelectorAll('.me-main > .me-wrapper')];
+  const mainFrag = document.createDocumentFragment();
+  for (let i = 0; i < mains.length; i++) {
+    const mw = mains[i];
+    const tpc = mw.querySelector(':scope > .me-parent > .me-tpc') || mw.querySelector('.me-tpc');
+    if (!tpc || !tpc.nodeObj) continue;
+    const color = tpc.nodeObj.branchColor || palette[i % palette.length];
+    const tr = tpc.getBoundingClientRect();
+    const tx = (tr.left - mainBase.left) / scale;
+    const ty = (tr.top + tr.height / 2 - mainBase.top) / scale;
+    mainFrag.appendChild(mkPath(xmindBranchPath(rootX, rootY, tx, ty), color, 2.5));
+    // 子分支画在这个一级节点的 subLines svg 里（坐标相对该 wrapper 左上角）
+    const subSvg = [...mw.children].find((c) => c.tagName && c.tagName.toLowerCase() === 'svg' && c.classList.contains('subLines'));
+    if (!subSvg) continue;
+    const mwRect = mw.getBoundingClientRect();
+    const subFrag = document.createDocumentFragment();
+    const walk = (wrapper, parentTpc, branchColor) => {
+      const childrenBox = [...wrapper.children].find((c) => c.classList && c.classList.contains('me-children'));
+      if (!childrenBox) return;
+      const pr = parentTpc.getBoundingClientRect();
+      const sx = (pr.right - mwRect.left) / scale;
+      const sy = (pr.top + pr.height / 2 - mwRect.top) / scale;
+      for (const cw of childrenBox.children) {
+        if (!cw.classList || !cw.classList.contains('me-wrapper')) continue;
+        const ctpc = cw.querySelector(':scope > .me-parent > .me-tpc') || cw.querySelector('.me-tpc');
+        if (!ctpc || !ctpc.nodeObj) continue;
+        const cr = ctpc.getBoundingClientRect();
+        const ex = (cr.left - mwRect.left) / scale;
+        const ey = (cr.top + cr.height / 2 - mwRect.top) / scale;
+        const cColor = ctpc.nodeObj.branchColor || branchColor;
+        subFrag.appendChild(mkPath(xmindBranchPath(sx, sy, ex, ey), cColor, 2));
+        walk(cw, ctpc, cColor);
+      }
+    };
+    walk(mw, tpc, color);
+    subSvg.textContent = '';
+    subSvg.appendChild(subFrag);
+  }
+  linesSvg.textContent = '';
+  linesSvg.appendChild(mainFrag);
+}
+
+/** 接管 mind.linkDiv：库每次重画连线后，立即用我们的几何覆盖（滚动 / 折叠 / 拖拽 / 尺寸变化都会触发） */
+function installXmindLines(mindInstance) {
+  if (!mindInstance || mindInstance.__weaveLinesInstalled) return;
+  mindInstance.__weaveLinesInstalled = true;
+  const orig = mindInstance.linkDiv.bind(mindInstance);
+  mindInstance.linkDiv = (...args) => {
+    const out = orig(...args);
+    try { redrawWeaveLines(); } catch (err) { console.warn('[weave] 连线重绘失败', err); }
+    return out;
+  };
+  try { redrawWeaveLines(); } catch { /* ignore */ }
 }
 
 function applyNodeEnhancements() {
@@ -8553,60 +8696,173 @@ function assignPasteIds(node) {
 
 // 从 HTML 里找 XMind 的片段 id（每次 Ctrl+C 生成的唯一标识，用来匹配 XMind 本机剪贴板缓存）
 function clipboardXmindFragmentId(html) {
-  const m = String(html || '').match(/xmind-vk-document-fragment-id\s*=\s*["']([^"']+)["']/i);
+  const s = String(html || '');
+  const m = s.match(/xmind-vk-document-fragment-id\s*=\s*["']([^"']+)["']/i)
+    || s.match(/xmind-vk-document-fragment-id\s*=\s*["']?([^"'\s>]+)/i);
   return m ? m[1] : '';
 }
 
 function looksLikeOutlineClipboard(plain, html) {
   const text = String(plain || '').replace(/\r\n?/g, '\n');
   if (clipboardXmindFragmentId(html)) return true;
+  if (/xap:\/\/|xmind-vk-document-fragment-id/i.test(String(html || ''))) return true;
   if (html && /<(?:ul|ol)\b/i.test(html)) return true;
   return text.includes('\t') || /\n[ \t]{2,}\S/.test(text);
 }
 
-// 粘贴解析：XMind 剪贴板优先走后端取回带图片的完整主题树（图片来自 XMind 的 IndexedDB 剪贴板缓存）；
-// 取不到（网页版 / 旧版 XMind / 缓存不匹配）再退回纯文字大纲。
-async function parseClipboardRich(plain, html) {
-  const frag = clipboardXmindFragmentId(html);
-  if (frag) {
+const delayMs = (ms) => new Promise((res) => setTimeout(res, ms));
+
+// 向后端查 XMind 本机剪贴板缓存（带图 / 备注 / 链接的完整主题树）。
+// XMind 写完缓存有延迟：第一次没命中时稍等再试（0ms → 180ms → 520ms），过一会儿能成功正是这个原因。
+async function fetchXmindClipboard(html, frag) {
+  const retryReasons = new Set(['unreadable-xmind-cache', 'no-xmind-cache', 'stale-xmind-cache']);
+  let lastReason = '';
+  for (const wait of [0, 180, 520]) {
+    if (wait) await delayMs(wait);
+    let data = null;
     try {
       const res = await fetch('/api/xmind-clipboard', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ html, fragmentId: frag }),
+        body: JSON.stringify({ html, fragmentId: frag || '' }),
       });
-      const data = await res.json().catch(() => null);
+      data = await res.json().catch(() => null);
       if (res.ok && data?.ok && Array.isArray(data.roots) && data.roots.length) {
-        return { roots: data.roots, imageCount: Number(data.imageCount) || 0, source: 'xmind-cache' };
+        return {
+          ok: true,
+          roots: data.roots,
+          imageCount: Number(data.imageCount) || 0,
+          imageFailed: Number(data.imageFailed) || 0,
+          matchedBy: data.matchedBy || '',
+        };
       }
-    } catch { /* 后端不可用时降级为纯文字 */ }
+      lastReason = String(data?.reason || 'not-found');
+    } catch {
+      lastReason = 'network';
+      continue; // 网络瞬时失败：等下一轮再试
+    }
+    if (!retryReasons.has(lastReason)) break; // 缓存明确对不上（stale 也重试一次，XMind 可能正在落盘）
   }
-  const roots = parseClipboardOutline(plain, html);
-  return roots && roots.length ? { roots, imageCount: 0, source: 'outline' } : null;
+  return { ok: false, reason: lastReason };
 }
 
-async function pasteMindmapRoots(roots, { imageCount = 0 } = {}) {
-  if (!mind || !Array.isArray(roots) || !roots.length) return;
-  for (const root of roots) assignPasteIds(root);
-  let targetId = state.selectedNodeId;
-  if (!targetId || !findNodeElement(targetId)) targetId = mind.nodeData?.id;
-  const targetEl = (targetId && findNodeElement(targetId)) || mind.root;
-  if (!targetEl) { toast('先在画布上选中一个节点，再粘贴 XMind 内容'); return; }
-  const targetNode = targetEl.nodeObj || {};
-  const targetTopic = String(targetNode.topic || '根节点').slice(0, 24);
-  for (const root of roots) {
-    if (!root.topic) root.topic = '（空主题）';
-    // addChild 会把整棵子树一起挂到目标节点下；逐根添加，保留 XMind 的多个顶层分支
-    await mind.addChild(targetEl, root);
+// 粘贴解析：XMind 剪贴板优先走后端取回带图片的完整主题树；取不到再退回 HTML / 纯文字大纲，并带回失败原因。
+async function parseClipboardRich(plain, html) {
+  const frag = clipboardXmindFragmentId(html);
+  const htmlLooksXmind = Boolean(frag) || /xap:\/\/|xmind-vk-document-fragment-id/i.test(String(html || ''));
+  let cacheReason = '';
+  if (htmlLooksXmind || frag) {
+    const got = await fetchXmindClipboard(html, frag);
+    if (got.ok) return { roots: got.roots, imageCount: got.imageCount, imageFailed: got.imageFailed, source: 'xmind-cache' };
+    cacheReason = got.reason || '';
   }
-  // addChild 默认会选中新节点；连续粘贴时保持目标节点选中，避免下一次误粘到刚粘进来的分支里
+  const roots = parseClipboardOutline(plain, html);
+  if (roots && roots.length) {
+    // 剪贴板 HTML 里如果带 <img>（xap: 协议 / data:）但缓存没取到，提醒用户图片没跟过来
+    const htmlImgCount = (String(html || '').match(/<img\b/gi) || []).length;
+    return { roots, imageCount: 0, imageFailed: 0, source: 'outline', cacheReason, htmlImgCount };
+  }
+  return null;
+}
+
+const MAX_PASTE_NODES = 4000;
+const MAX_PASTE_DEPTH = 80;
+
+// 清洗从剪贴板拿到的节点树：只保留已知字段、统一 topic 字符串、一律换成全新 id（避免与图内已有节点撞 id），
+// 并限制节点总数 / 深度，防止一次粘贴把库或画布拖垮。注意：节点必须带 id，否则 MindElixir 的查找会出错。
+function sanitizePastedRoots(roots) {
+  let count = 0;
+  let truncated = false;
+  const seenDepth = MAX_PASTE_DEPTH;
+  const clean = (raw, depth) => {
+    if (!raw || typeof raw !== 'object' || count >= MAX_PASTE_NODES) { truncated = true; return null; }
+    if (depth > seenDepth) { truncated = true; return null; }
+    count++;
+    const node = { id: newPasteNodeId(), topic: String(raw.topic ?? raw.title ?? '') };
+    const im = raw.image;
+    if (im && typeof im === 'object' && typeof im.url === 'string' && im.url) {
+      node.image = {
+        url: im.url,
+        width: Number(im.width) > 0 ? Number(im.width) : 240,
+        height: Number(im.height) > 0 ? Number(im.height) : 160,
+      };
+    }
+    if (typeof raw.note === 'string' && raw.note.trim()) node.note = raw.note;
+    if (typeof raw.hyperLink === 'string' && raw.hyperLink) node.hyperLink = raw.hyperLink;
+    if (Array.isArray(raw.children) && raw.children.length) {
+      const kids = [];
+      for (const c of raw.children) {
+        const k = clean(c, depth + 1);
+        if (k) kids.push(k);
+      }
+      if (kids.length) node.children = kids;
+    }
+    return node;
+  };
+  const out = [];
+  for (const r of roots || []) {
+    const c = clean(r, 0);
+    if (c) out.push(c);
+  }
+  return { roots: out, count, truncated };
+}
+
+let pasteBusy = false;
+
+async function pasteMindmapRoots(roots, { imageCount = 0, imageFailed = 0, source = '', cacheReason = '', htmlImgCount = 0 } = {}) {
+  if (!mind || !Array.isArray(roots) || !roots.length) return;
+  if (pasteBusy) { toast('上一条粘贴还在处理中，请稍候再试…', 2000); return; }
+  pasteBusy = true;
   try {
-    mind.selectNode(targetEl, false);
-    if (targetNode.id) { state.selectedNodeId = targetNode.id; renderInspector(); }
-  } catch { /* ignore */ }
-  scheduleSave();
-  const extra = imageCount > 0 ? `（含 ${imageCount} 张图片）` : '';
-  toast(`已从 XMind 粘贴 ${countPastedNodes(roots)} 个节点${extra}到「${targetTopic}」下`, 3400);
+    const { roots: cleanRoots, truncated } = sanitizePastedRoots(roots);
+    if (!cleanRoots.length) { toast('剪贴板里没有可粘贴的节点'); return; }
+    for (const root of cleanRoots) { if (!root.topic) root.topic = '（空主题）'; }
+    let targetId = state.selectedNodeId;
+    if (!targetId || !findNodeElement(targetId)) targetId = mind.nodeData?.id;
+    let targetEl = (targetId && findNodeElement(targetId)) || mind.root;
+    if (!targetEl?.nodeObj) { toast('先在画布上选中一个节点，再粘贴 XMind 内容'); return; }
+    const targetNode = targetEl.nodeObj;
+    const targetTopic = String(targetNode.topic || '根节点').slice(0, 24);
+    // 折叠的节点先单独展开并等布局稳定，再挂粘贴子树。
+    // （库的 addChild 遇到折叠目标会在内部临时 expandNode 再继续挂载，折叠状态下连续挂多个分支容易把内部状态搅乱）
+    if (targetNode.expanded === false) {
+      try { mind.expandNode(targetEl, true); } catch (err) { console.warn('[weave] 展开粘贴目标失败', err); }
+      await nextFrame(); await nextFrame();
+      const refreshed = findNodeElement(targetId);
+      if (refreshed) targetEl = refreshed;
+      else { toast('粘贴目标节点已不在画布上，请重新选中后再粘贴'); return; }
+    }
+    // 逐根添加（保留 XMind 的多个顶层分支）；每根都重新确认目标元素仍有效，单根失败不拖垮整次粘贴
+    let added = 0;
+    for (const root of cleanRoots) {
+      try {
+        mind.addChild(targetEl, root);
+        added += cleanRoots.length ? 1 : 0;
+      } catch (err) {
+        console.warn('[weave] 粘贴分支失败', err);
+        const fresh = targetId ? findNodeElement(targetId) : null;
+        if (fresh) targetEl = fresh;
+      }
+      await nextFrame();
+    }
+    // addChild 默认会选中新节点；连续粘贴时保持目标节点选中，避免下一次误粘到刚粘进来的分支里
+    try {
+      const fresh = findNodeElement(targetId) || targetEl;
+      mind.selectNode(fresh, false);
+      if (targetNode.id) { state.selectedNodeId = targetNode.id; renderInspector(); }
+    } catch { /* ignore */ }
+    scheduleApply();
+    scheduleSave();
+    const n = cleanRoots.reduce((acc, r) => acc + countPastedNodes([r]), 0);
+    let extra = imageCount > 0 ? `（含 ${imageCount} 张图片）` : '';
+    if (truncated) extra += `（内容过多，仅保留前 ${MAX_PASTE_NODES} 个节点）`;
+    let warn = '';
+    if (imageFailed > 0) warn += `，${imageFailed} 张图片未能还原`;
+    else if (source === 'outline' && (cacheReason || htmlImgCount > 0)) warn += '，图片未跟随（可稍等后重新从 XMind 复制再粘贴）';
+    toast(`已从 XMind 粘贴 ${n} 个节点${extra}到「${targetTopic}」下${warn}`, warn ? 5200 : 3400);
+  } finally {
+    pasteBusy = false;
+  }
 }
 
 /** 从剪贴板数据里取图片文件：优先 clipboardData.items 的 image/* 文件；再退 files；最后兼容只带 data:image HTML 的来源 */
@@ -8635,6 +8891,191 @@ function clipboardImageFile(cd) {
     }
   } catch { /* ignore */ }
   return null;
+}
+
+// ---------------- XMind 式节点交互：左键选中 + 按住拖动换父节点 ----------------
+// 库的选中 / 拖动只认 pointerdown 落在 .me-tpc 本身；点文字（.text）、图片、附件时事件目标不是 .me-tpc，
+// 所以以前经常点不中、也拖不动。这里在捕获阶段统一接管：
+//   · 左键按下（节点任意位置，除链接 / 缩放角标 / 折叠按钮等控件）→ 立即选中节点；
+//   · 按住移动超过 5px → 进入拖动，松手时落到目标节点上：中间 = 成为子节点，上/下沿 = 插到前 / 后；
+//   · 按住 Alt 拖动 = 保留原来的「拖选文字」（之后右键可加粗 / 改色 / 行内链接）。
+let nodeDragState = null;
+
+function xmindNodeDragAllowed(e) {
+  if (!mind || e.button !== 0 || e.pointerType === 'touch') return null;
+  if (e.altKey || e.ctrlKey || e.metaKey || e.shiftKey) return null; // Alt+拖选文字；Ctrl/Shift 多选交给库
+  if (document.getElementById('input-box')) return null; // 正在编辑标题
+  const t = e.target;
+  if (!(t instanceof Element)) return null;
+  if (t.closest('.me-epd')) return null;
+  const tpc = t.closest('.me-tpc');
+  if (!tpc || !tpc.nodeObj || !els.map.contains(tpc)) return null;
+  if (t.closest('.ml-link-badge, .ml-mark-badge, .ml-bookmark-badge, .img-resizer, .media-resizer, .clip-ctl, .clip-bigplay')) return null;
+  if (t.closest('.ml-ilink')) return null; // 行内链接：照常点击跳转
+  if (t.closest('button, input, select, textarea, video, audio, label, [contenteditable="true"]')) return null; // 自带 pointerdown / 原生控件的部件放行
+  const media = t.closest('.ml-media');
+  if (media && media.parentElement === tpc) return { tpc, selectOnly: true }; // 视频 / 音频控件、附件、链接卡片
+  const img = t.closest('.me-tpc > img');
+  if (img && img.parentElement === tpc) return { tpc, selectOnly: true }; // 图片：选中 + 点击放大，不拖动
+  if (t.closest('[contenteditable="true"], input, textarea, select, button, video, audio')) return null;
+  return { tpc, selectOnly: false };
+}
+
+function nodeDragCleanupVisuals(st) {
+  if (!st) return;
+  if (st.ghost) { try { st.ghost.remove(); } catch { /* ignore */ } st.ghost = null; }
+  if (st.srcWrap) { st.srcWrap.classList.remove('ml-drag-src'); st.srcWrap = null; }
+  if (st.dropEl) {
+    st.dropEl.classList.remove('ml-drop-in', 'ml-drop-before', 'ml-drop-after');
+    st.dropEl = null;
+  }
+  st.dropMode = '';
+  document.body.classList.remove('ml-node-dragging');
+}
+
+function pickNodeDropTarget(st, x, y) {
+  let hit = null;
+  const under = document.elementFromPoint(x, y);
+  const direct = under && under.closest ? under.closest('.me-tpc') : null;
+  if (direct && st.candidates.some((c) => c.el === direct)) hit = direct;
+  if (!hit) {
+    // 落在节点间隙：在候选里找最近的（外扩 14×12px），让拖到节点上下空隙也能插到前 / 后
+    let best = null;
+    for (const c of st.candidates) {
+      const r = c.rect;
+      if (x < r.left - 14 || x > r.right + 14 || y < r.top - 12 || y > r.bottom + 12) continue;
+      const nx = Math.max(r.left, Math.min(x, r.right));
+      const ny = Math.max(r.top, Math.min(y, r.bottom));
+      const dist = Math.hypot(x - nx, y - ny);
+      if (!best || dist < best.dist) best = { el: c.el, dist };
+    }
+    if (best) hit = best.el;
+  }
+  if (!hit || !hit.nodeObj) return null;
+  const rect = hit.getBoundingClientRect();
+  const isRoot = !hit.nodeObj.parent;
+  let mode = 'in';
+  if (!isRoot) {
+    // 边缘只有几条像素宽才判为「插到前 / 后」，其余都算落在节点上（成为子节点）；
+    // 拖到节点外侧的上下空隙（外扩 12px 的兜底命中）rel 会 <0 或 >1，自然落到 before / after。
+    const edge = Math.min(12, Math.max(6, rect.height * 0.18));
+    if (y < rect.top + edge) mode = 'before';
+    else if (y > rect.bottom - edge) mode = 'after';
+    else mode = 'in';
+  }
+  return { el: hit, mode };
+}
+
+function onNodePointerDownCapture(e) {
+  if (nodeDragState) return;
+  const hit = xmindNodeDragAllowed(e);
+  if (!hit) return;
+  const { tpc, selectOnly } = hit;
+  // 自己接管本次按下：不再让 MindElixir 的 pointerdown 拖拽 / 平移 / 框选逻辑重复处理
+  e.stopImmediatePropagation();
+  if (state.selectedNodeId !== tpc.nodeObj.id) selectTpc(tpc);
+  if (selectOnly) return;
+  if (!tpc.nodeObj.parent) return; // 根节点不可拖动
+  nodeDragState = {
+    tpc, nodeId: tpc.nodeObj.id, startX: e.clientX, startY: e.clientY, pointerId: e.pointerId,
+    dragging: false, ghost: null, srcWrap: null, dropEl: null, dropMode: '', candidates: [],
+  };
+}
+
+function beginNodeDrag(st, e) {
+  st.dragging = true;
+  try { window.getSelection()?.removeAllRanges(); } catch { /* ignore */ }
+  document.body.classList.add('ml-node-dragging');
+  // 源节点半透明
+  const wrap = st.tpc.closest('.me-parent')?.parentElement;
+  if (wrap) { wrap.classList.add('ml-drag-src'); st.srcWrap = wrap; }
+  // 幽灵卡片
+  const ghost = document.createElement('div');
+  ghost.className = 'ml-drag-ghost';
+  const topic = String(st.tpc.nodeObj?.topic || '').replace(/\s+/g, ' ').trim() || '（空主题）';
+  ghost.textContent = topic.length > 26 ? topic.slice(0, 26) + '…' : topic;
+  document.body.appendChild(ghost);
+  st.ghost = ghost;
+  // 候选落点：所有可见节点，排除自己与自己的后代（不能拖进自己的子树）
+  st.candidates = [...els.map.querySelectorAll('.me-tpc')]
+    .filter((el) => el !== st.tpc && !st.tpc.contains(el) && el.nodeObj)
+    .map((el) => ({ el, rect: el.getBoundingClientRect() }));
+  updateNodeDrag(st, e);
+}
+
+function updateNodeDrag(st, e) {
+  if (st.ghost) {
+    st.ghost.style.transform = `translate(${Math.round(e.clientX + 14)}px, ${Math.round(e.clientY + 12)}px)`;
+  }
+  const found = pickNodeDropTarget(st, e.clientX, e.clientY);
+  if (st.dropEl && (!found || found.el !== st.dropEl)) {
+    st.dropEl.classList.remove('ml-drop-in', 'ml-drop-before', 'ml-drop-after');
+    st.dropEl = null;
+    st.dropMode = '';
+  }
+  if (found) {
+    const cls = found.mode === 'in' ? 'ml-drop-in' : found.mode === 'before' ? 'ml-drop-before' : 'ml-drop-after';
+    if (st.dropEl !== found.el || st.dropMode !== found.mode) {
+      if (st.dropEl) st.dropEl.classList.remove('ml-drop-in', 'ml-drop-before', 'ml-drop-after');
+      found.el.classList.remove('ml-drop-in', 'ml-drop-before', 'ml-drop-after');
+      found.el.classList.add(cls);
+      st.dropEl = found.el;
+      st.dropMode = found.mode;
+    }
+  }
+}
+
+function finishNodeDrag(e, cancelled = false) {
+  const st = nodeDragState;
+  if (!st) return;
+  if (e && e.pointerId !== undefined && e.pointerId !== st.pointerId) return;
+  nodeDragState = null;
+  const wasDragging = st.dragging;
+  const targetEl = st.dropEl;
+  const mode = st.dropMode;
+  nodeDragCleanupVisuals(st);
+  if (!wasDragging) return; // 只是一次点击：选中已在 pointerdown 完成
+  if (cancelled || !targetEl || !mode || !mind) return;
+  const targetTopic = String(targetEl.nodeObj?.topic || '节点').replace(/\s+/g, ' ').slice(0, 20);
+  let ok = false;
+  try {
+    if (mode === 'in') ok = mind.moveNodesIn([st.tpc], targetEl);
+    else if (mode === 'before') ok = mind.moveNodesBefore([st.tpc], targetEl);
+    else ok = mind.moveNodesAfter([st.tpc], targetEl);
+  } catch (err) {
+    console.warn('[weave] 移动节点失败', err);
+  }
+  if (!ok) return; // 例如拖到自己的后代上：库会拒绝，保持原样
+  // 移动后保持节点选中，刷新面板；库的 moveNodes* 已触发 operation → 自动保存与重绘
+  try {
+    const el = findNodeElement(st.nodeId) || st.tpc;
+    state.selectedNodeId = st.nodeId;
+    mind.selectNode(el, false);
+    el.classList.add('pulse');
+    setTimeout(() => el.classList.remove('pulse'), 1400);
+    renderInspector();
+  } catch { /* ignore */ }
+  scheduleSave();
+  scheduleApply();
+  if (mode === 'in') toast(`已移动到「${targetTopic}」下`, 1900);
+  else toast(mode === 'before' ? `已移动到「${targetTopic}」之前` : `已移动到「${targetTopic}」之后`, 1900);
+}
+
+function bindNodePointerInteraction() {
+  els.map.addEventListener('pointerdown', onNodePointerDownCapture, true);
+  window.addEventListener('pointermove', (e) => {
+    const st = nodeDragState;
+    if (!st || e.pointerId !== st.pointerId) return;
+    if (!st.dragging) {
+      if (Math.hypot(e.clientX - st.startX, e.clientY - st.startY) < 5) return;
+      beginNodeDrag(st, e);
+    }
+    e.preventDefault();
+    updateNodeDrag(st, e);
+  }, true);
+  window.addEventListener('pointerup', (e) => { finishNodeDrag(e, false); }, true);
+  window.addEventListener('pointercancel', (e) => { finishNodeDrag(e, true); }, true);
+  document.addEventListener('selectstart', (e) => { if (nodeDragState?.dragging) e.preventDefault(); }, true);
 }
 
 function bindEvents() {
@@ -9000,9 +9441,18 @@ function bindEvents() {
       e.preventDefault();
       parseClipboardRich(plain, html)
         .then((parsed) => {
-          if (parsed?.roots?.length) return pasteMindmapRoots(parsed.roots, { imageCount: parsed.imageCount });
+          if (parsed?.roots?.length) {
+            return pasteMindmapRoots(parsed.roots, {
+              imageCount: parsed.imageCount,
+              imageFailed: parsed.imageFailed,
+              source: parsed.source,
+              cacheReason: parsed.cacheReason || '',
+              htmlImgCount: parsed.htmlImgCount || 0,
+            });
+          }
+          toast('未能识别剪贴板里的 XMind 内容：请回到 XMind 重新复制一次（等 1 秒再粘贴），或改用纯文本缩进大纲粘贴', 4200);
         })
-        .catch((err) => toast('粘贴失败：' + (err?.message || err)));
+        .catch((err) => toast('粘贴失败：' + (err?.message || err), 3600));
       return;
     }
     if (!imgFile) return; // 普通文字：交给默认行为
@@ -9147,23 +9597,8 @@ function bindEvents() {
   els.map.addEventListener('mousedown', (e) => { if (e.button === 1) e.preventDefault(); }, true);
   els.map.addEventListener('auxclick', (e) => { if (e.button === 1) e.preventDefault(); }, true);
 
-  // 左键点图片只选中节点（拖右下角手柄可等比缩放）；右键图片弹「查看大图 / 复制图片」
-  els.map.addEventListener('pointerdown', (e) => {
-    const tpc = e.target.closest?.('.me-tpc');
-    if (!tpc) return;
-    const text = e.target.closest?.('.text');
-    const inText = text && text.parentElement === tpc;
-    const media = e.target.closest?.('.ml-media');
-    const inMedia = media && media.parentElement === tpc;
-    const imgEl = e.target.closest?.('.me-tpc > img');
-    const inImg = imgEl && imgEl.parentElement === tpc;
-    if (!inText && !inMedia && !inImg) return;
-    // 不让画布的拖拽 / 平移逻辑抢走文字选区、图片点击、视频控制条和附件点击
-    e.stopPropagation();
-    if (e.button === 0 && tpc.nodeObj && !e.target.closest('.ml-ilink')) {
-      if (state.selectedNodeId !== tpc.nodeObj.id) selectTpc(tpc);
-    }
-  }, false);
+  // XMind 式节点交互：任意位置左键选中 + 按住拖动换父节点（Alt+拖 = 拖选文字）
+  bindNodePointerInteraction();
   document.addEventListener('pointerup', () => { setTimeout(syncImageResizer, 0); }, true);
 
   els.map.addEventListener('click', (e) => {

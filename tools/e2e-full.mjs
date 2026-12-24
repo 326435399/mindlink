@@ -3812,6 +3812,171 @@ async function main() {
     }
   });
 
+  await step('C41', 'XMind 式节点交互：左键点文字选中 · 拖动节点换父节点（中间=成为子节点 / 上沿=插到前）· 折叠按钮贴在节点右侧中点 · 连线从节点右侧中点出发 · Alt+拖选文字', async () => {
+    const created = await mutApi('/api/maps', jsonOpt('POST', { title: '节点交互测试', folder: '' }));
+    await mutApi('/api/maps/' + created.id, jsonOpt('PUT', {
+      title: '节点交互测试',
+      data: { nodeData: { id: 'ir', topic: '交互根', children: [
+        { id: 'ia', topic: '交互A节点', children: [{ id: 'ia1', topic: '交互A子1' }] },
+        { id: 'ib', topic: '交互B节点' },
+        { id: 'ic', topic: '交互C节点' },
+        { id: 'id', topic: '交互D节点' },
+      ] }, direction: 1 },
+      links: {},
+    }));
+    const p = await newPage(`${mutBase}/?mapId=${created.id}`);
+    try {
+      // 清掉前面用例可能残留的本地布局（浮窗 / 侧栏 / 编辑模式等），保证本用例环境干净
+      await p.evaluate(() => { try { localStorage.clear(); sessionStorage.clear(); } catch { /* ignore */ } });
+      await p.reload({ waitUntil: 'domcontentloaded' });
+      await p.waitForFunction(() => window.MindLinkHost && document.querySelectorAll('#map .me-tpc').length >= 5, { timeout: 15000 });
+      await sleep(700);
+      const boxOf = (topic) => p.evaluate((t) => {
+        const el = [...document.querySelectorAll('#map .me-tpc')].find((e) => (e.nodeObj?.topic || '') === t);
+        const r = el.getBoundingClientRect(); const tx = el.querySelector('.text').getBoundingClientRect();
+        return { x: r.x, y: r.y, w: r.width, h: r.height, tx: tx.x + tx.width / 2, ty: tx.y + tx.height / 2 };
+      }, topic);
+      // 1) 左键点文字正中 → 立即选中
+      let a = await boxOf('交互A节点');
+      await p.mouse.click(a.tx, a.ty); await sleep(250);
+      const ctxS = await p.evaluate(() => window.MindLinkHost.getContext());
+      assert(ctxS.nodeId === 'ia', '点节点文字未选中：' + JSON.stringify(ctxS));
+      // 折叠按钮贴在节点右侧垂直中点
+      const epd = await p.evaluate(() => {
+        const t = [...document.querySelectorAll('#map .me-tpc')].find((e) => e.nodeObj?.id === 'ia');
+        const tr = t.getBoundingClientRect(); const e = t.parentElement.querySelector(':scope > .me-epd');
+        const er = e.getBoundingClientRect();
+        return { dx: Math.round(er.x + er.width / 2 - tr.right), dy: Math.round(er.y + er.height / 2 - (tr.top + tr.height / 2)) };
+      });
+      assert(Math.abs(epd.dx) <= 14 && Math.abs(epd.dy) <= 4, '折叠按钮不在节点右侧中点：' + JSON.stringify(epd));
+      // 主连线从根节点右缘垂直中点出发
+      const geo = await p.evaluate(() => {
+        const d = document.querySelector('#map .lines path')?.getAttribute('d') || '';
+        const m = d.match(/^M\s+([\d.]+)\s+([\d.]+)/);
+        const nr = document.querySelector('#map .me-nodes');
+        const lg = document.querySelector('#map .lines').getBoundingClientRect();
+        const root = document.querySelector('#map .me-root .me-tpc').getBoundingClientRect();
+        const scale = nr.getBoundingClientRect().width / nr.offsetWidth;
+        return { sx: lg.left + (m ? Number(m[1]) : NaN) * scale, sy: lg.top + (m ? Number(m[2]) : NaN) * scale, cx: root.left + root.width / 2, cy: root.top + root.height / 2, right: root.right };
+      });
+      assert(Math.abs(geo.sy - geo.cy) <= 3, '主连线未从根节点垂直中点出发：' + JSON.stringify(geo));
+      assert(geo.sx >= geo.right - 3 && geo.sx <= geo.right + 12, '主连线未从根节点右边缘出发：' + JSON.stringify(geo));
+      // 2) 拖 C 到 B 中心 → 成为 B 的子节点
+      const c = await boxOf('交互C节点'); const b = await boxOf('交互B节点');
+      await p.mouse.move(c.tx, c.ty); await p.mouse.down();
+      await p.mouse.move(b.x + b.w / 2, b.y + b.h / 2, { steps: 10 }); await sleep(140);
+      const hint = await p.evaluate(() => ({ ghost: !!document.querySelector('.ml-drag-ghost'), drop: !!document.querySelector('.ml-drop-in') }));
+      assert(hint.ghost && hint.drop, '拖动过程缺少幽灵卡片 / 落点高亮：' + JSON.stringify(hint));
+      await p.mouse.up(); await sleep(1400);
+      let rec = await apiMap(mutApi, created.id);
+      const findParent = (n, id, par = null) => { if (n.id === id) return par; for (const k of n.children || []) { const r = findParent(k, id, n); if (r) return r; } return null; };
+      assert(findParent(rec.data.nodeData, 'ic')?.id === 'ib', '拖动后 C 未成为 B 的子节点：' + JSON.stringify(rec.data.nodeData));
+      // 3) 拖 D 到 A 上沿 → 插到 A 之前
+      const d = await boxOf('交互D节点'); a = await boxOf('交互A节点');
+      await p.mouse.move(d.tx, d.ty); await p.mouse.down();
+      await p.mouse.move(a.x + a.w / 2, a.y + 3, { steps: 10 }); await sleep(140);
+      const hint2 = await p.evaluate(() => !!document.querySelector('.ml-drop-before'));
+      assert(hint2, '拖到节点上沿未显示「插到前面」提示');
+      await p.mouse.up(); await sleep(1400);
+      rec = await apiMap(mutApi, created.id);
+      const order = rec.data.nodeData.children.map((k) => k.id);
+      assert(order[0] === 'id' && order.includes('ia'), '拖到上沿未插到 A 之前：' + JSON.stringify(order));
+      // 4) Alt+拖选文字仍可用（富文本 / 复制文字）
+      a = await boxOf('交互A节点');
+      await p.keyboard.down('Alt');
+      await p.mouse.move(a.x + 8, a.ty); await p.mouse.down();
+      await p.mouse.move(a.x + 34, a.ty, { steps: 8 }); await p.mouse.up();
+      await p.keyboard.up('Alt'); await sleep(220);
+      const sel = await p.evaluate(() => ({ collapsed: getSelection().isCollapsed, text: getSelection().toString() }));
+      assert(sel.collapsed === false && sel.text.length > 0, 'Alt+拖选文字失效：' + JSON.stringify(sel));
+      return `点文字选中 OK · 折叠按钮偏移 ${epd.dx}px/${epd.dy}px · 连线起于节点右侧中点 · 拖到节点上成为子节点 · 上沿插到前面 · Alt 拖选「${sel.text}」`;
+    } finally {
+      await p.close().catch(() => {});
+      await mutApi('/api/maps/' + created.id, { method: 'DELETE' }).catch(() => {});
+    }
+  });
+
+  await step('C42', '折叠节点：搜索跳转自动展开多层祖先并居中 · XMind 粘贴到折叠节点先展开再挂载（不卡死，可连续粘贴）', async () => {
+    const created = await mutApi('/api/maps', jsonOpt('POST', { title: '折叠节点测试', folder: '' }));
+    await mutApi('/api/maps/' + created.id, jsonOpt('PUT', {
+      title: '折叠节点测试',
+      data: { nodeData: { id: 'fr', topic: '折叠根', children: [
+        { id: 'fa', topic: '折叠分支A', expanded: false, children: [
+          { id: 'fa1', topic: '折叠中间层', expanded: false, children: [{ id: 'fa1x', topic: '折叠里的小目标QWE' }] },
+        ] },
+        { id: 'fb', topic: '折叠粘贴目标', expanded: false, children: [{ id: 'fb1', topic: '已有子节点' }] },
+      ] }, direction: 1 },
+      links: {},
+    }));
+    const p = await newPage(`${mutBase}/?mapId=${created.id}`);
+    try {
+      await p.evaluate(() => { try { localStorage.clear(); sessionStorage.clear(); } catch { /* ignore */ } });
+      await p.reload({ waitUntil: 'domcontentloaded' });
+      await p.waitForFunction(() => window.MindLinkHost && document.querySelectorAll('#map .me-tpc').length >= 3, { timeout: 15000 });
+      await sleep(600);
+      const vis = await p.evaluate(() => [...document.querySelectorAll('#map .me-tpc')].map((e) => e.nodeObj?.topic));
+      assert(!vis.includes('折叠里的小目标QWE'), '初始未能保持折叠：' + JSON.stringify(vis));
+      // 1) 搜索折叠分支内的节点 → 自动展开两层祖先并居中
+      await p.click('#searchInput');
+      await p.type('#searchInput', '小目标QWE');
+      await p.waitForFunction(() => document.querySelectorAll('#searchResults .search-item').length > 0, { timeout: 8000 });
+      await sleep(300);
+      await p.evaluate(() => document.querySelector('#searchResults .search-item').click());
+      await sleep(1800);
+      const after = await p.evaluate(() => {
+        const sel = [...document.querySelectorAll('#map .me-tpc')].find((e) => e.classList.contains('selected'));
+        const mr = document.getElementById('map').getBoundingClientRect();
+        const r = sel?.getBoundingClientRect();
+        return {
+          ctx: window.MindLinkHost.getContext(),
+          visible: [...document.querySelectorAll('#map .me-tpc')].map((e) => e.nodeObj?.topic),
+          selTopic: sel?.nodeObj?.topic,
+          inView: Boolean(r && r.right > mr.left && r.left < mr.right && r.bottom > mr.top && r.top < mr.bottom),
+        };
+      });
+      assert(after.ctx.nodeId === 'fa1x' && after.selTopic === '折叠里的小目标QWE', '搜索折叠节点未选中：' + JSON.stringify(after));
+      assert(after.visible.includes('折叠中间层') && after.inView, '搜索折叠节点未展开 / 未落在视野内：' + JSON.stringify(after));
+      // 2) 折叠状态下粘贴 XMind 大纲到「折叠粘贴目标」：先展开再挂载，连粘两次
+      // 搜索跳转后该节点可能在视野外：先滚进视野再用真实鼠标点选
+      await p.evaluate(() => {
+        const el = [...document.querySelectorAll('#map .me-tpc')].find((e) => e.nodeObj?.topic === '折叠粘贴目标');
+        if (el) window.__mindlink.mind.scrollIntoView(el, true);
+      });
+      await sleep(450);
+      const cb = await p.evaluate(() => {
+        const el = [...document.querySelectorAll('#map .me-tpc')].find((e) => e.nodeObj?.topic === '折叠粘贴目标');
+        const r = el.getBoundingClientRect(); return { x: r.x + 5, y: r.y + r.height / 2 };
+      });
+      await p.mouse.click(cb.x, cb.y); await sleep(300);
+      const selPaste = await p.evaluate(() => window.MindLinkHost.getContext());
+      assert(selPaste.nodeId === 'fb', '粘贴前未选中「折叠粘贴目标」：' + JSON.stringify(selPaste));
+      const dispatchPaste = (title) => p.evaluate(async (t) => {
+        const html = `<div xmind-vk-document-fragment-id="1799999999999-1"><ul><li><p>${t}</p><ul><li><p>${t}-子1</p></li></ul></li></ul></div>`;
+        const dt = new DataTransfer(); dt.setData('text/html', html); dt.setData('text/plain', t + '\n\t' + t + '-子1');
+        document.dispatchEvent(new ClipboardEvent('paste', { clipboardData: dt, bubbles: true, cancelable: true }));
+        const t0 = Date.now();
+        while (Date.now() - t0 < 7000) {
+          await new Promise((r) => setTimeout(r, 150));
+          if ([...document.querySelectorAll('#map .me-tpc')].some((e) => e.nodeObj?.topic === t)) return { ok: true, ms: Date.now() - t0 };
+        }
+        return { ok: false };
+      }, title);
+      const p1 = await dispatchPaste('折叠粘贴一');
+      assert(p1.ok, '折叠节点粘贴第一次失败（超时未出现新节点）');
+      const p2 = await dispatchPaste('折叠粘贴二');
+      assert(p2.ok, '折叠节点粘贴第二次失败');
+      await sleep(1500);
+      const rec = await apiMap(mutApi, created.id);
+      const fb = rec.data.nodeData.children.find((k) => k.id === 'fb');
+      assert(fb.expanded === true && fb.children.some((k) => k.topic === '折叠粘贴一') && fb.children.some((k) => k.topic === '折叠粘贴二') && fb.children.some((k) => k.id === 'fb1'), '折叠节点粘贴结果未落盘：' + JSON.stringify(fb));
+      assert((await p.evaluate(() => 1 + 1)) === 2, '粘贴后页面无响应');
+      return `初始保持折叠 · 搜索「小目标QWE」展开两层祖先并居中 · 折叠目标连粘 2 次落盘（${p1.ms}ms / ${p2.ms}ms）· 原节点保留`;
+    } finally {
+      await p.close().catch(() => {});
+      await mutApi('/api/maps/' + created.id, { method: 'DELETE' }).catch(() => {});
+    }
+  });
+
   // ============================================================
   beginGroup('D. 真实库只读：Maya汇总 媒体卡片与文档预览（浏览器）');
   await step('D1', '真实 Maya汇总：文档单元格 / 视频卡片 / 图片节点渲染', async () => {
