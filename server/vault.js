@@ -477,11 +477,18 @@ function sanitizeRich(raw) {
   return out.length ? out : undefined;
 }
 
-/** 清洗视频区域标签（{ id, label, start, end }）：无效区间丢弃、id 安全化、最多 40 个 */
+/**
+ * 清洗视频区域标签（片段）：{ id, label, start, end, parent?, thumb? }
+ * - 片段 = 原视频上的时间区间引用（不复制视频）；parent 指向父片段 id，实现「切开的部分继续切开」的嵌套切片
+ * - 子片段范围必须落在父片段内；最多 2000 个、嵌套最多 8 层；父片段无效时只丢弃 parent（片段保留为顶层）
+ * - thumb 为片段第一帧缩略图的资产地址（/assets/...，可选）
+ */
 function sanitizeVideoRegions(raw) {
   if (!Array.isArray(raw)) return [];
+  const VIDEO_REGION_LIMIT = 2000;
+  const VIDEO_REGION_MAX_DEPTH = 8;
   const seen = new Set();
-  const out = [];
+  const parsed = [];
   const parseT = (v) => {
     if (typeof v === 'number') return v;
     const s = String(v ?? '').trim();
@@ -501,12 +508,38 @@ function sanitizeVideoRegions(raw) {
     if (!(e > s)) continue;
     const label = String(r.label ?? r.name ?? '').trim().replace(/\s+/g, ' ').slice(0, 60) || '视频区域';
     let id = String(r.id ?? '').trim();
-    if (!/^[a-z0-9_-]{1,32}$/i.test(id) || seen.has(id)) id = 'r' + randomHex(3) + out.length.toString(36);
+    if (!/^[a-z0-9_-]{1,32}$/i.test(id) || seen.has(id)) id = 'r' + randomHex(3) + parsed.length.toString(36);
     seen.add(id);
-    out.push({ id, label, start: s, end: e });
-    if (out.length >= 40) break;
+    const item = { id, label, start: s, end: e };
+    const thumb = typeof r.thumb === 'string' ? r.thumb.trim() : '';
+    if (/^\/assets\/[A-Za-z0-9._-]{1,160}$/.test(thumb)) item.thumb = thumb;
+    const parent = typeof r.parent === 'string' ? r.parent.trim() : '';
+    parsed.push({ item, parent: parent && parent !== id ? parent : '' });
+    if (parsed.length >= VIDEO_REGION_LIMIT) break;
   }
-  return out;
+  const byId = new Map(parsed.map((p) => [p.item.id, p.item]));
+  const parentOf = new Map(parsed.map((p) => [p.item.id, p.parent]));
+  for (const p of parsed) {
+    const pid = p.parent;
+    if (!pid || !byId.has(pid)) continue;
+    const parent = byId.get(pid);
+    if (p.item.start < parent.start - 0.005 || p.item.end > parent.end + 0.005) continue;
+    let cur = parent;
+    let depth = 0;
+    let ok = true;
+    const visited = new Set([p.item.id]);
+    while (cur) {
+      if (visited.has(cur.id)) { ok = false; break; }
+      visited.add(cur.id);
+      depth++;
+      if (depth > VIDEO_REGION_MAX_DEPTH) { ok = false; break; }
+      const nextId = parentOf.get(cur.id);
+      cur = nextId && nextId !== cur.id ? byId.get(nextId) : null;
+    }
+    if (!ok) continue;
+    p.item.parent = pid;
+  }
+  return parsed.map((p) => p.item);
 }
 
 function sanitizeMedia(raw) {

@@ -880,28 +880,55 @@ body.fp-dragging { user-select: none; cursor: move; }
 .org-row-note { font-size: 11.5px; color: #4b5f53; margin-top: 3px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 
 
-/* ---------- 视频学习：区域标签（片段）与字幕 ---------- */
-.ml-vregions { display: flex; flex-wrap: wrap; align-items: center; gap: 4px; margin-top: 5px; }
-.vreg-chip, .vreg-add {
-  display: inline-flex; align-items: center; gap: 3px; max-width: 100%; height: 22px; padding: 0 7px;
-  border: 1px solid #b9d8c4; border-radius: 11px; background: #f2faf5; color: #24533a;
-  font-size: 11px; cursor: pointer; white-space: nowrap;
+/* ---------- 视频学习：工具台 / 区域标签（片段，可嵌套）与字幕 ---------- */
+.ml-vstudy { margin-top: 5px; min-width: 0; }
+.ml-vtools { display: flex; flex-wrap: wrap; align-items: center; gap: 3px; }
+.ml-vtool {
+  display: inline-flex; align-items: center; justify-content: center; height: 25px; padding: 0 6px;
+  border: 1px solid #cfdfd5; border-radius: 6px; background: #f7fbf8; color: #365a46;
+  font-size: 11px; line-height: 1; cursor: pointer; white-space: nowrap;
 }
+.ml-vtool:hover { border-color: var(--accent); background: #e9f5ee; }
+.ml-vtool.on { background: var(--accent); border-color: var(--accent); color: #fff; }
+.ml-vtool[hidden] { display: none !important; }
+.ml-vregions {
+  display: flex; flex-wrap: wrap; align-items: center; gap: 4px; margin-top: 4px;
+  max-height: 132px; overflow-y: auto; align-content: flex-start; padding-right: 2px;
+}
+.vreg-chip, .vreg-add {
+  display: inline-flex; align-items: center; gap: 4px; max-width: 100%; height: 34px; padding: 0 7px;
+  border: 1px solid #b9d8c4; border-radius: 8px; background: #f2faf5; color: #24533a;
+  font-size: 11px; cursor: pointer; white-space: nowrap; flex: none;
+}
+.vreg-chip { padding-left: 3px; }
+.vreg-chip.child { background: #edf7f1; border-color: #c5dfcf; }
 .vreg-chip:hover, .vreg-add:hover { background: #e3f2e8; border-color: var(--accent); }
 .vreg-chip.active { background: var(--accent); border-color: var(--accent); color: #fff; }
 .vreg-chip.active .vreg-time { color: #eaf8ef; }
+.vreg-chip.active .vreg-branch { color: #d7efe0; }
+.vreg-chip.active .vreg-thumb { box-shadow: 0 0 0 1px rgba(255,255,255,.75); }
+.vreg-thumb { width: 48px; height: 28px; border-radius: 4px; object-fit: cover; background: #0e1512; flex: none; display: block; }
+.vreg-thumb-none { display: inline-flex; align-items: center; justify-content: center; width: 34px; height: 28px; border-radius: 4px; background: #315b47; color: #e8f5ed; font-size: 10px; }
+.vreg-chip.active .vreg-thumb-none { background: rgba(255,255,255,.22); }
+.vreg-branch { color: #7b9a86; font-size: 10px; margin-right: -1px; }
 .vreg-play { font-size: 9px; }
-.vreg-label { overflow: hidden; text-overflow: ellipsis; max-width: 120px; }
+.vreg-label { overflow: hidden; text-overflow: ellipsis; max-width: 130px; }
 .vreg-time { color: #5f7d6a; font-size: 10px; }
-.vreg-add { border-style: dashed; background: #fff; color: #4f7d63; }
+.vreg-add { border-style: dashed; background: #fff; color: #4f7d63; height: 28px; padding: 0 8px; }
 .vsub-chip {
-  display: inline-flex; align-items: center; gap: 3px; height: 22px; padding: 0 4px 0 7px;
+  display: inline-flex; align-items: center; gap: 3px; height: 26px; padding: 0 4px 0 7px; flex: none;
   border-radius: 11px; background: #eef3fb; border: 1px solid #c8d7ef; color: #34557d; font-size: 11px; max-width: 100%;
 }
 .vsub-name { overflow: hidden; text-overflow: ellipsis; max-width: 140px; white-space: nowrap; }
 .vsub-x { border: 0; background: transparent; color: #6d85a5; cursor: pointer; font-size: 13px; line-height: 1; padding: 0 2px; }
 .vsub-x:hover { color: #c9483d; }
-.docp .ml-vregions { margin: 8px 14px 0; justify-content: center; }
+.docp .ml-vstudy { margin: 8px 14px 0; }
+.docp .ml-vtool { height: 27px; padding: 0 8px; font-size: 11.5px; }
+.docp .ml-vtools { justify-content: center; }
+.docp .ml-vregions { margin-top: 6px; justify-content: center; max-height: 150px; }
+.docp .vreg-chip { height: 38px; }
+.docp .vreg-thumb, .docp .vreg-thumb-none { height: 32px; width: 54px; }
+.docp .vreg-thumb-none { width: 38px; }
 
 /* 视频区域标签编辑器 */
 .vr-overlay {

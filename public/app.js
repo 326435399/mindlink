@@ -17,7 +17,14 @@ import {
   formatVideoTime,
   parseVideoTimeInput,
   normalizeVideoRegions,
+  flattenVideoRegions,
+  ancestorVideoRegions,
   regionBounds,
+  clampVideoTime,
+  stepVideoTime,
+  frameStepSeconds,
+  VIDEO_REGION_LIMIT,
+  DEFAULT_FPS,
   decodeSubtitleBytes,
   normalizeSubtitleText,
 } from '/static/video-study.js';
@@ -2488,21 +2495,9 @@ function renderDocPanel(panel, body) {
     video.addEventListener('error', () => { wrap.classList.add('video-failed'); fb.classList.remove('hidden'); });
     root.appendChild(wrap);
     root.appendChild(make('div', 'docp-hint', '可拖标题栏移动 / 拖边框缩放 / 拖到主窗口边缘分屏 · 右键：更多'));
-    // 视频下方：区域标签（片段）+ 字幕状态；「＋ 标注片段」用当前播放时间做起点
+    // 视频下方：学习工具台（逐帧 / 设起终点 / 循环 / 跳转 / 截图）+ 片段标签 + 字幕状态
     const regionOwner = mediaOwner ? { node: mediaOwner.node, item: vItem, el: mediaOwner.el } : null;
-    const regionBar = buildVideoRegionBar({ item: vItem, video, owner: regionOwner, allowAdd: Boolean(mediaOwner) });
-    root.appendChild(regionBar);
-    const onVideoMeta = (e) => {
-      if (!regionBar.isConnected) { window.removeEventListener('neuron:video-meta-changed', onVideoMeta); return; }
-      if (e.detail?.url && e.detail.url !== vItem.url) return;
-      // 字幕增删后同步当前视频元素上的 <track>，并重画区域 / 字幕条
-      try {
-        [...video.querySelectorAll('track')].forEach((t) => t.remove());
-        if (vItem.subtitle?.url) attachVideoSubtitleTrack(video, vItem);
-      } catch { /* ignore */ }
-      if (typeof regionBar.__fill === 'function') regionBar.__fill();
-    };
-    window.addEventListener('neuron:video-meta-changed', onVideoMeta);
+    root.appendChild(buildVideoStudyPanel({ item: vItem, video, owner: regionOwner, allowAdd: true }));
     wrap.addEventListener('contextmenu', (e) => {
       e.preventDefault();
       e.stopPropagation();
@@ -3284,60 +3279,444 @@ function attachVideoSubtitleTrack(video, item) {
   video.appendChild(track);
 }
 
-/** 播放一个视频片段：跳到起点开始播放，到终点自动暂停（再点其它片段会取消上一次的停止监听） */
-function playVideoSegment(video, region, chip = null) {
-  if (!video || !region) return;
-  const { start, end } = regionBounds(region, video.duration || Infinity);
-  if (video.__vRegionStop) {
-    video.removeEventListener('timeupdate', video.__vRegionStop);
-    video.__vRegionStop = null;
+// ---------------- 视频学习工具台（区域片段 / 逐帧 / 循环 / 截图） ----------------
+const videoStudyStates = new WeakMap();
+const roundVideoSec = (t) => Math.round(Math.max(0, Number(t) || 0) * 100) / 100;
+
+function videoStudyState(video) {
+  let st = videoStudyStates.get(video);
+  if (!st) {
+    st = { activeId: null, pending: null, loop: false, refresh: null };
+    videoStudyStates.set(video, st);
   }
-  if (video.__vRegionChip) video.__vRegionChip.classList.remove('active');
-  video.__vRegionChip = chip || null;
-  if (chip) chip.classList.add('active');
-  try { video.currentTime = start; } catch { /* ignore */ }
-  const stopAt = () => {
-    if (video.currentTime >= end - 0.05) {
+  return st;
+}
+
+function getVideoRegions(item) {
+  return normalizeVideoRegions(item?.regions || []);
+}
+
+function syncOwnerRegions(owner, item, regions) {
+  const list = Array.isArray(regions) ? regions : [];
+  if (list.length) item.regions = list;
+  else delete item.regions;
+  if (owner?.item && owner.item !== item) {
+    if (list.length) owner.item.regions = list;
+    else delete owner.item.regions;
+  }
+}
+
+function notifyVideoMetaChanged(url) {
+  try { window.dispatchEvent(new CustomEvent('neuron:video-meta-changed', { detail: { url } })); } catch { /* ignore */ }
+}
+
+async function persistVideoStudyChange(item, owner) {
+  scheduleSave();
+  try { await flushSave(); } catch { /* ignore */ }
+  notifyVideoMetaChanged(item.url);
+}
+
+function nextRegionId(regions) {
+  const ids = new Set((regions || []).map((r) => r.id));
+  let id = '';
+  do { id = 'r' + Math.random().toString(36).slice(2, 8); } while (ids.has(id));
+  return id;
+}
+
+function stopVideoSegment(video) {
+  if (!video) return;
+  const ctx = video.__vRegionCtx;
+  if (!ctx) return;
+  if (ctx.onTime) video.removeEventListener('timeupdate', ctx.onTime);
+  video.__vRegionCtx = null;
+}
+
+/** 播放一个视频片段：跳到起点开始播放，到终点自动暂停（loop=true 时回到起点继续播，按原视频时间区间引用，不复制视频） */
+function playVideoSegment(video, region, { loop = false } = {}) {
+  if (!video || !region) return;
+  stopVideoSegment(video);
+  const { start, end } = regionBounds(region, video.duration || Infinity);
+  const ctx = { start, end, loop: Boolean(loop), onTime: null };
+  ctx.onTime = () => {
+    if (video.__vRegionCtx !== ctx) return;
+    if (video.currentTime >= end - 0.04) {
+      if (ctx.loop && end > start + 0.03) {
+        try { video.currentTime = start; } catch { /* ignore */ }
+        return;
+      }
       try { video.pause(); } catch { /* ignore */ }
       if (video.currentTime > end + 0.15) { try { video.currentTime = end; } catch { /* ignore */ } }
-      video.removeEventListener('timeupdate', stopAt);
-      if (video.__vRegionStop === stopAt) video.__vRegionStop = null;
-      if (chip) chip.classList.remove('active');
-      if (video.__vRegionChip === chip) video.__vRegionChip = null;
+      stopVideoSegment(video);
     }
   };
-  video.__vRegionStop = stopAt;
-  video.addEventListener('timeupdate', stopAt);
+  video.__vRegionCtx = ctx;
+  video.addEventListener('timeupdate', ctx.onTime);
+  try { video.currentTime = start; } catch { /* ignore */ }
   try {
     const p = video.play();
     if (p && typeof p.catch === 'function') p.catch(() => {});
   } catch { /* ignore */ }
 }
 
-/** 视频下方的区域标签条：点标签播放片段；「＋ 标注片段」打开编辑器；有字幕时显示字幕 chip（可移除） */
-function buildVideoRegionBar({ item, video, owner, allowAdd = true }) {
+/** 用 requestVideoFrameCallback 探测视频帧率（逐帧步进用；探测不到回退 30fps） */
+function probeVideoFps(video) {
+  if (!video || video.__fpsProbing || video.__fps) return;
+  if (typeof video.requestVideoFrameCallback !== 'function') return;
+  video.__fpsProbing = true;
+  let last = null;
+  const done = () => { video.__fpsProbing = false; };
+  const cb = (_now, meta) => {
+    if (!video.isConnected || video.__fps) { done(); return; }
+    const t = Number(meta?.mediaTime);
+    if (last !== null && Number.isFinite(t) && t > last + 0.0005) {
+      const fps = 1 / (t - last);
+      if (fps >= 5 && fps <= 240) video.__fps = Math.round(fps * 100) / 100;
+      done();
+      return;
+    }
+    last = Number.isFinite(t) ? t : last;
+    try { video.requestVideoFrameCallback(cb); } catch { done(); }
+  };
+  try { video.requestVideoFrameCallback(cb); } catch { done(); }
+}
+function readVideoFps(video) {
+  const f = Number(video?.__fps);
+  return Number.isFinite(f) && f > 0 ? f : DEFAULT_FPS;
+}
+
+/** 把视频当前帧画到 canvas 并导出 Blob（maxWidth=0 表示原分辨率；缩略图用 jpeg 限宽 480） */
+function drawVideoToBlob(video, { maxWidth = 0, mime = 'image/png', quality } = {}) {
+  return new Promise((resolve) => {
+    const vw = Number(video?.videoWidth) || 0;
+    const vh = Number(video?.videoHeight) || 0;
+    if (!vw || !vh || video.readyState < 2) { resolve(null); return; }
+    const scale = maxWidth > 0 ? Math.min(1, maxWidth / vw) : 1;
+    const canvas = document.createElement('canvas');
+    canvas.width = Math.max(1, Math.round(vw * scale));
+    canvas.height = Math.max(1, Math.round(vh * scale));
+    try {
+      canvas.getContext('2d').drawImage(video, 0, 0, canvas.width, canvas.height);
+    } catch { resolve(null); return; }
+    try { canvas.toBlob((blob) => resolve(blob || null), mime, quality); } catch { resolve(null); }
+  });
+}
+
+/** 另起一个隐藏 video 精确 seek 到指定时间，抓取那一帧（用于给已有的片段补第一帧缩略图） */
+function captureFrameBlobAt(src, time, { maxWidth = 480, mime = 'image/jpeg', quality = 0.82 } = {}) {
+  return new Promise((resolve) => {
+    if (!src) { resolve(null); return; }
+    const v = document.createElement('video');
+    v.muted = true;
+    v.preload = 'auto';
+    v.playsInline = true;
+    let done = false;
+    let timer = null;
+    const finish = (blob) => {
+      if (done) return;
+      done = true;
+      if (timer) clearTimeout(timer);
+      try { v.removeAttribute('src'); v.load(); } catch { /* ignore */ }
+      resolve(blob || null);
+    };
+    timer = setTimeout(() => finish(null), 7000);
+    v.addEventListener('loadedmetadata', () => {
+      try {
+        const dur = Number.isFinite(v.duration) && v.duration > 0 ? v.duration : Infinity;
+        const at = Math.max(0, Math.min(Number(time) || 0, Number.isFinite(dur) ? Math.max(0, dur - 0.05) : Infinity));
+        v.currentTime = at;
+      } catch { finish(null); }
+    }, { once: true });
+    v.addEventListener('seeked', () => {
+      drawVideoToBlob(v, { maxWidth, mime, quality }).then(finish).catch(() => finish(null));
+    }, { once: true });
+    v.addEventListener('error', () => finish(null), { once: true });
+    v.src = src;
+  });
+}
+
+async function uploadVideoThumbBlob(blob) {
+  if (!blob) return '';
+  try {
+    const saved = await uploadAssetFile(new File([blob], 'clip-frame.jpg', { type: blob.type || 'image/jpeg' }));
+    return saved?.url || '';
+  } catch { return ''; }
+}
+
+function screenshotFilename(time) {
+  return `截图-${formatVideoTime(time).replace(/:/g, 'm')}.png`;
+}
+
+/** 截图当前帧：优先复制 PNG 到剪贴板（方便直接粘贴到其它软件当讲解图）；剪贴板不可用时下载 PNG */
+async function captureFrameForClipboard(video) {
+  if (!video) return;
+  const blob = await drawVideoToBlob(video, { mime: 'image/png' });
+  if (!blob) { toast('这一帧还没加载完成，稍等一下再点截图', 2600); return; }
+  try {
+    if (navigator.clipboard?.write && typeof window.ClipboardItem === 'function') {
+      await navigator.clipboard.write([new window.ClipboardItem({ 'image/png': blob })]);
+      toast('📷 当前帧已复制到剪贴板，可直接粘贴到其它软件', 3200);
+      return;
+    }
+    throw new Error('clipboard unavailable');
+  } catch { /* 回退下载 */ }
+  try {
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = screenshotFilename(video.currentTime || 0);
+    document.body.appendChild(a);
+    a.click();
+    a.remove();
+    setTimeout(() => URL.revokeObjectURL(url), 2000);
+    toast('📷 当前帧已保存为 PNG 文件（剪贴板不可用）', 3200);
+  } catch {
+    toast('截图失败：当前环境无法复制或保存图片', 3000);
+  }
+}
+
+/**
+ * 视频学习工具台：返回 [工具按钮行 + 片段标签条]。
+ * 片段 = 原视频上的时间区间引用（不复制视频）；parent 指向父片段实现嵌套切片；
+ * 工具栏：逐帧前后、设片段起点/终点（在选中片段内切子片段）、循环开关、跳到片段开头/结尾、截图复制、取消选中
+ */
+function buildVideoStudyPanel({ item, video, owner, allowAdd = true }) {
+  const st = videoStudyState(video);
+  if (!video.__fpsHooked) {
+    video.__fpsHooked = true;
+    video.addEventListener('play', () => probeVideoFps(video));
+  }
+  const root = make('div', 'ml-vstudy');
+  const tools = make('div', 'ml-vtools');
   const bar = make('div', 'ml-vregions');
+  root.append(tools, bar);
+
+  const needOwner = () => {
+    if (owner && owner.node) return true;
+    toast('当前视频不在打开的知识图谱里，无法保存片段（请在主窗口打开这张知识图谱后再试）', 3000);
+    return false;
+  };
+  const findActive = (regions = getVideoRegions(item)) => regions.find((r) => r.id === st.activeId) || null;
+
+  const syncTools = () => {
+    const clearBtn = tools.querySelector('[data-vtool="clear"]');
+    if (clearBtn) {
+      const show = Boolean(st.activeId || st.pending);
+      clearBtn.hidden = !show;
+      const active = findActive();
+      clearBtn.dataset.tip = st.pending
+        ? '放弃这个还没设终点的片段（回到顶层）'
+        : (active ? `取消选中「${active.label}」，回到顶层（再点「设起点」会新建顶级片段，而不是它的子片段）` : '取消选中当前片段');
+    }
+    const loopBtn = tools.querySelector('[data-vtool="loop"]');
+    if (loopBtn) {
+      loopBtn.classList.toggle('on', Boolean(st.loop));
+      loopBtn.setAttribute('aria-pressed', String(Boolean(st.loop)));
+    }
+    const startBtn = tools.querySelector('[data-vtool="set-start"]');
+    if (startBtn) startBtn.classList.toggle('on', Boolean(st.pending));
+  };
+
+  const addTool = (id, text, tip, onClick) => {
+    const b = make('button', 'ml-vtool', text);
+    b.type = 'button';
+    b.dataset.vtool = id;
+    b.dataset.tip = tip;
+    b.addEventListener('click', (e) => {
+      e.preventDefault();
+      e.stopPropagation();
+      Promise.resolve(onClick(e)).catch((err) => toast('操作失败：' + (err?.message || err), 3000));
+    });
+    tools.appendChild(b);
+    return b;
+  };
+
+  addTool('frame-prev', '◀帧', '上一帧：暂停视频并后退一帧（按视频帧率，未探测到时按 30fps）', () => {
+    stopVideoSegment(video);
+    try { video.pause(); } catch { /* ignore */ }
+    const t = stepVideoTime(video.currentTime, -1, readVideoFps(video), video.duration || Infinity);
+    try { video.currentTime = t; } catch { /* ignore */ }
+  });
+  addTool('frame-next', '帧▶', '下一帧：暂停视频并前进一帧（按视频帧率，未探测到时按 30fps）', () => {
+    stopVideoSegment(video);
+    try { video.pause(); } catch { /* ignore */ }
+    const t = stepVideoTime(video.currentTime, 1, readVideoFps(video), video.duration || Infinity);
+    try { video.currentTime = t; } catch { /* ignore */ }
+  });
+  addTool('set-start', '设起点', '把当前播放位置记为新片段起点并截取这一帧当缩略图；如果当前选中了某个片段，新片段会成为它的子片段（在这个片段里继续切小段）；没选中则是顶级片段。之后播到终点再点「设终点」保存。', async () => {
+    if (!needOwner()) return;
+    const regions = getVideoRegions(item);
+    const active = findActive(regions);
+    const dur = Number.isFinite(video.duration) && video.duration > 0 ? video.duration : Infinity;
+    const t = roundVideoSec(clampVideoTime(video.currentTime, dur));
+    if (active) {
+      if (t < active.start - 0.005 || t >= active.end - 0.005) {
+        toast(`子片段起点必须在父片段「${active.label}」（${formatVideoTime(active.start)}–${formatVideoTime(active.end)}）范围内；要新建顶级片段请先点「✕」取消选中`, 3600);
+        return;
+      }
+    }
+    const thumbPromise = drawVideoToBlob(video, { maxWidth: 480, mime: 'image/jpeg', quality: 0.82 }).catch(() => null);
+    st.pending = { start: t, parentId: active ? active.id : null, thumbPromise };
+    st.activeId = null;
+    refreshAll();
+    toast(active
+      ? `已设子片段起点 ${formatVideoTime(t)}（父片段「${active.label}」）；播到终点后点「设终点」`
+      : `已设片段起点 ${formatVideoTime(t)}；播到终点后点「设终点」`, 3000);
+  });
+  addTool('set-end', '设终点', '有正在新建的片段（已点「设起点」）时保存它；没有的话，把当前播放位置设为选中片段的终点（不能超过它的父片段）。', async () => {
+    if (!needOwner()) return;
+    const regions = getVideoRegions(item);
+    const dur = Number.isFinite(video.duration) && video.duration > 0 ? video.duration : Infinity;
+    const t = roundVideoSec(clampVideoTime(video.currentTime, dur));
+    if (st.pending) {
+      const p = st.pending;
+      const parent = p.parentId ? regions.find((r) => r.id === p.parentId) : null;
+      if (t <= p.start + 0.005) {
+        toast(`终点必须晚于起点 ${formatVideoTime(p.start)}`, 2800);
+        return;
+      }
+      if (parent && (t > parent.end + 0.005 || p.start < parent.start - 0.005)) {
+        toast(`子片段必须完全落在父片段「${parent.label}」（${formatVideoTime(parent.start)}–${formatVideoTime(parent.end)}）内`, 3600);
+        return;
+      }
+      if (regions.length >= VIDEO_REGION_LIMIT) {
+        toast(`这个视频的片段数量已达上限 ${VIDEO_REGION_LIMIT}`, 3000);
+        return;
+      }
+      const newRegion = {
+        id: nextRegionId(regions),
+        label: `片段 ${regions.length + 1}`,
+        start: p.start,
+        end: t,
+      };
+      if (parent) newRegion.parent = parent.id;
+      let thumbBlob = null;
+      try { thumbBlob = await p.thumbPromise; } catch { /* ignore */ }
+      if (!thumbBlob) {
+        try { thumbBlob = await captureFrameBlobAt(item.url, p.start, { maxWidth: 480, mime: 'image/jpeg', quality: 0.82 }); } catch { /* ignore */ }
+      }
+      const thumb = await uploadVideoThumbBlob(thumbBlob);
+      if (thumb) newRegion.thumb = thumb;
+      regions.push(newRegion);
+      const cleaned = normalizeVideoRegions(regions);
+      syncOwnerRegions(owner, item, cleaned);
+      st.pending = null;
+      st.activeId = newRegion.id;
+      refreshAll();
+      await persistVideoStudyChange(item, owner);
+      toast(`已保存${parent ? '子片段' : '片段'}「${newRegion.label}」（${formatVideoTime(newRegion.start)}–${formatVideoTime(newRegion.end)}）${parent ? `于「${parent.label}」内` : ''}；可双击标签改名`, 3200);
+      return;
+    }
+    const active = findActive(regions);
+    if (!active) {
+      toast('先点「设起点」开始切新片段，或点选一个已保存的片段标签再改它的终点', 3000);
+      return;
+    }
+    if (t <= active.start + 0.005) {
+      toast(`终点必须晚于起点 ${formatVideoTime(active.start)}`, 2800);
+      return;
+    }
+    const parent = active.parent ? regions.find((r) => r.id === active.parent) : null;
+    if (parent && t > parent.end + 0.005) {
+      toast(`「${active.label}」是子片段，终点不能超过父片段「${parent.label}」的终点 ${formatVideoTime(parent.end)}`, 3200);
+      return;
+    }
+    const childEnd = regions.filter((r) => r.parent === active.id).reduce((m, r) => Math.max(m, r.end), 0);
+    if (childEnd > t + 0.005) {
+      toast(`「${active.label}」里已有子片段到 ${formatVideoTime(childEnd)}，终点不能早于它（先把子片段缩短或删除）`, 3400);
+      return;
+    }
+    const updated = regions.map((r) => (r.id === active.id ? { ...r, end: t } : r));
+    syncOwnerRegions(owner, item, normalizeVideoRegions(updated));
+    refreshAll();
+    await persistVideoStudyChange(item, owner);
+    toast(`已更新「${active.label}」终点为 ${formatVideoTime(t)}`, 2600);
+  });
+  addTool('loop', '🔁 循环', '片段循环播放开 / 关：播放片段到终点后自动回到起点继续播；开启期间对当前播放中和之后点播的片段都生效', () => {
+    st.loop = !st.loop;
+    if (video.__vRegionCtx) video.__vRegionCtx.loop = st.loop;
+    refreshAll();
+    toast(st.loop ? '🔁 片段循环播放：开（到终点回到起点继续播）' : '片段循环播放：关（到终点自动暂停）', 2400);
+  });
+  addTool('jump-start', '⇤ 开头', '跳到选中片段的第一帧（暂停）', () => {
+    const active = findActive();
+    if (!active) { toast('先点选一个片段标签，再跳到它的开头', 2400); return; }
+    stopVideoSegment(video);
+    try { video.pause(); } catch { /* ignore */ }
+    try { video.currentTime = clampVideoTime(active.start, video.duration || Infinity); } catch { /* ignore */ }
+  });
+  addTool('jump-end', '结尾 ⇥', '跳到选中片段的最后一帧（暂停）', () => {
+    const active = findActive();
+    if (!active) { toast('先点选一个片段标签，再跳到它的结尾', 2400); return; }
+    stopVideoSegment(video);
+    try { video.pause(); } catch { /* ignore */ }
+    const dur = video.duration || Infinity;
+    const last = Math.max(active.start, active.end - frameStepSeconds(readVideoFps(video)));
+    try { video.currentTime = clampVideoTime(last, dur); } catch { /* ignore */ }
+  });
+  addTool('screenshot', '📷 截图', '截取当前停下的这一帧：复制成 PNG 到剪贴板（可直接粘贴到其它软件当讲解图）；剪贴板不可用时自动下载 PNG', () => captureFrameForClipboard(video));
+  const clearBtn = addTool('clear', '✕', '取消选中当前片段 / 放弃未完成的新片段', () => {
+    st.activeId = null;
+    st.pending = null;
+    refreshAll();
+    toast('已取消选中（再点「设起点」会新建顶级片段）', 2200);
+  });
+  clearBtn.hidden = true;
+
+  const selectAndPlay = (id) => {
+    const regions = getVideoRegions(item);
+    const r = regions.find((x) => x.id === id);
+    if (!r) return;
+    st.activeId = id;
+    st.pending = null;
+    refreshAll();
+    playVideoSegment(video, r, { loop: st.loop });
+  };
+
   const fill = () => {
     bar.innerHTML = '';
-    const regions = normalizeVideoRegions(item.regions || []);
-    for (const r of regions) {
-      const chip = make('button', 'vreg-chip');
+    const regions = getVideoRegions(item);
+    const ordered = flattenVideoRegions(regions);
+    for (const { region: r, depth, path } of ordered) {
+      const chip = make('button', 'vreg-chip' + (depth ? ' child' : ''));
       chip.type = 'button';
-      chip.title = `播放片段「${r.label}」：${formatVideoTime(r.start)} – ${formatVideoTime(r.end)}（点一下从起点播，到终点自动暂停；右键/面板里可改）`;
-      chip.appendChild(make('span', 'vreg-play', '▶'));
+      chip.dataset.regionId = r.id;
+      if (st.activeId === r.id) chip.classList.add('active');
+      if (depth > 0) chip.style.marginLeft = Math.min(depth, 5) * 14 + 'px';
+      const inParent = path.length > 1 ? `位于「${path.slice(0, -1).join(' › ')}」内的子片段 · ` : '';
+      chip.dataset.tip = `${inParent}${r.label}：${formatVideoTime(r.start)}–${formatVideoTime(r.end)}（时长 ${formatVideoTime(r.end - r.start)}）。单击播放这一段，到终点自动暂停${st.loop ? '（循环开：回到起点继续播）' : ''}；双击打开区域编辑器改名 / 改时间`;
+      if (r.thumb) {
+        const img = make('img', 'vreg-thumb');
+        img.src = r.thumb;
+        img.alt = '';
+        img.loading = 'lazy';
+        img.draggable = false;
+        img.addEventListener('error', () => {
+          const ph = make('span', 'vreg-thumb vreg-thumb-none', '▶');
+          img.replaceWith(ph);
+        }, { once: true });
+        chip.appendChild(img);
+      } else {
+        chip.appendChild(make('span', 'vreg-thumb vreg-thumb-none', '▶'));
+      }
+      if (depth > 0) chip.appendChild(make('span', 'vreg-branch', '└'));
       chip.appendChild(make('span', 'vreg-label', r.label));
       chip.appendChild(make('span', 'vreg-time', `${formatVideoTime(r.start)}–${formatVideoTime(r.end)}`));
       chip.addEventListener('click', (e) => {
         e.preventDefault();
         e.stopPropagation();
-        playVideoSegment(video, r, chip);
+        selectAndPlay(r.id);
+      });
+      chip.addEventListener('dblclick', (e) => {
+        e.preventDefault();
+        e.stopPropagation();
+        openVideoRegionEditor({ item, video, owner });
       });
       bar.appendChild(chip);
     }
     if (allowAdd) {
       const add = make('button', 'vreg-add', regions.length ? '＋ 片段' : '＋ 标注片段');
       add.type = 'button';
-      add.title = '把视频当前播放位置记为片段起点，起止时间可调整；片段保存在视频附件里，之后点标签即可跳到这一段反复学习';
+      add.dataset.tip = '打开区域编辑器：批量调整片段名称 / 起止时间 / 删除（起止时间也可用上方「设起点 / 设终点」在当前播放位置快速切出新片段）';
       add.addEventListener('click', (e) => {
         e.preventDefault();
         e.stopPropagation();
@@ -3348,16 +3727,17 @@ function buildVideoRegionBar({ item, video, owner, allowAdd = true }) {
     const sub = item.subtitle;
     if (sub?.url) {
       const chip = make('span', 'vsub-chip');
-      chip.title = `已加载字幕：${sub.name || '字幕'}（可在视频控制条里开关字幕 / CC）`;
+      chip.dataset.tip = `已加载字幕：${sub.name || '字幕'}（可在视频控制条里开关字幕 / CC）`;
       chip.appendChild(make('span', 'vsub-name', `💬 ${sub.name || '字幕'}`));
-      if (owner) {
+      if (owner && owner.node) {
         const x = make('button', 'vsub-x', '×');
         x.type = 'button';
-        x.title = '移除这个视频的字幕';
+        x.dataset.tip = '移除这个视频的字幕';
         x.addEventListener('click', (e) => {
           e.preventDefault();
           e.stopPropagation();
           delete item.subtitle;
+          if (owner.item && owner.item !== item) delete owner.item.subtitle;
           scheduleSave();
           refreshVideoStudyUi(item.url, owner.node?.id || null);
           toast('已移除视频字幕');
@@ -3367,10 +3747,40 @@ function buildVideoRegionBar({ item, video, owner, allowAdd = true }) {
       bar.appendChild(chip);
     }
     bar.classList.toggle('hidden', !bar.children.length);
+    syncTools();
   };
-  bar.__fill = fill;
-  fill();
-  return bar;
+
+  function refreshAll() {
+    fill();
+  }
+  st.refresh = refreshAll;
+
+  const onMeta = (e) => {
+    if (!root.isConnected) {
+      window.removeEventListener('neuron:video-meta-changed', onMeta);
+      return;
+    }
+    if (e.detail?.url && e.detail.url !== item.url) return;
+    // 字幕增删后同步当前视频元素上的 <track>
+    try {
+      if (item.subtitle?.url) {
+        const has = [...video.querySelectorAll('track')].some((t) => t.getAttribute('src') === item.subtitle.url);
+        if (!has) {
+          [...video.querySelectorAll('track')].forEach((t) => t.remove());
+          attachVideoSubtitleTrack(video, item);
+        }
+      } else {
+        [...video.querySelectorAll('track')].forEach((t) => t.remove());
+      }
+    } catch { /* ignore */ }
+    const regions = getVideoRegions(item);
+    if (st.activeId && !regions.some((r) => r.id === st.activeId)) st.activeId = null;
+    if (st.pending?.parentId && !regions.some((r) => r.id === st.pending.parentId)) st.pending = null;
+    refreshAll();
+  };
+  window.addEventListener('neuron:video-meta-changed', onMeta);
+  refreshAll();
+  return root;
 }
 
 /** 选择本地字幕文件（.srt / .vtt）→ 转成 WebVTT 保存到库里的 assets → 挂到视频附件上 */
@@ -3405,7 +3815,7 @@ function pickSubtitleFileForVideo(video, item) {
   input.click();
 }
 
-/** 视频区域标签编辑器：每行一个片段（名称 / 起点 / 终点 / 试播 / 删除） */
+/** 视频区域标签编辑器：每行一个片段（名称 / 起点 / 终点 / 试播 / 删除）；保留父子嵌套关系，并给缺少缩略图的片段补第一帧 */
 function openVideoRegionEditor({ item, video, owner }) {
   if (!item) return;
   const overlay = make('div', 'vr-overlay');
@@ -3415,7 +3825,7 @@ function openVideoRegionEditor({ item, video, owner }) {
   head.appendChild(make('span', 'vr-title', '视频区域标签'));
   head.appendChild(make('span', 'vr-sub', String(item.name || '视频').slice(0, 42)));
   box.appendChild(head);
-  box.appendChild(make('div', 'vr-tip', '每个标签保存一个视频片段：在知识图谱 / 资料窗口点标签即从起点播放、到终点自动暂停。时间可填秒数（65）或 分:秒（1:05）。'));
+  box.appendChild(make('div', 'vr-tip', '每个标签保存一个视频片段（原视频上的时间区间，不复制视频）。在知识图谱 / 资料窗口点标签即从起点播放、到终点自动暂停；子片段（在已选片段内继续切出的片段）用缩进显示。时间可填秒数（65）或 分:秒（1:05）。保存时会自动给新片段截取第一帧当缩略图。'));
   const rowsBox = make('div', 'vr-rows');
   box.appendChild(rowsBox);
   const errEl = make('div', 'vr-err hidden');
@@ -3437,9 +3847,15 @@ function openVideoRegionEditor({ item, video, owner }) {
   };
   const addRow = (r = {}) => {
     const row = make('div', 'vr-row');
+    row.__meta = {
+      id: r.id || '',
+      parent: r.parent || '',
+      thumb: r.thumb || '',
+      origStart: typeof r.start === 'number' ? r.start : undefined,
+    };
     const label = make('input', 'vr-input vr-label');
     label.type = 'text';
-    label.placeholder = '片段名称（例如：关键步骤）';
+    label.placeholder = r.parent ? '子片段名称' : '片段名称（例如：关键步骤）';
     label.maxLength = 60;
     label.value = r.label || '';
     const start = make('input', 'vr-input vr-time vr-start');
@@ -3474,7 +3890,10 @@ function openVideoRegionEditor({ item, video, owner }) {
     return row;
   };
   const old = normalizeVideoRegions(item.regions || []);
-  for (const r of old) addRow(r);
+  for (const { region: r, depth } of flattenVideoRegions(old)) {
+    const row = addRow(r);
+    if (depth > 0) row.querySelector('.vr-label').style.paddingLeft = Math.min(depth, 6) * 8 + 'px';
+  }
   if (!rowsBox.children.length) {
     const t = now();
     const endT = Number.isFinite(duration()) ? Math.min(duration(), t + 8) : t + 8;
@@ -3511,6 +3930,7 @@ function openVideoRegionEditor({ item, video, owner }) {
     const raw = [];
     const errs = [];
     rows.forEach((row, i) => {
+      const meta = row.__meta || {};
       const label = row.querySelector('.vr-label')?.value?.trim() || '';
       const sTxt = row.querySelector('.vr-start')?.value || '';
       const eTxt = row.querySelector('.vr-end')?.value || '';
@@ -3525,8 +3945,31 @@ function openVideoRegionEditor({ item, video, owner }) {
         errs.push(`第 ${i + 1} 行终点必须大于起点`);
         return;
       }
-      raw.push({ label: label || `片段 ${raw.length + 1}`, start: s, end: Number.isFinite(duration()) ? Math.min(duration(), e) : e });
+      const startR = roundVideoSec(s);
+      const endR = roundVideoSec(Number.isFinite(duration()) ? Math.min(duration(), e) : e);
+      const entry = { label: label || `片段 ${raw.length + 1}`, start: startR, end: endR };
+      if (meta.id) entry.id = meta.id;
+      if (meta.parent) entry.parent = meta.parent;
+      if (meta.thumb && meta.origStart !== undefined && Math.abs(meta.origStart - startR) < 0.005) entry.thumb = meta.thumb;
+      entry._rowNo = i + 1;
+      raw.push(entry);
     });
+    if (errs.length) {
+      errEl.textContent = errs[0];
+      errEl.classList.remove('hidden');
+      return;
+    }
+    const cleaned = normalizeVideoRegions(raw);
+    if (cleaned.length !== raw.length) {
+      errEl.textContent = '有片段的格式无效，请检查后重试';
+      errEl.classList.remove('hidden');
+      return;
+    }
+    for (let i = 0; i < raw.length; i++) {
+      if (raw[i].parent && cleaned[i].parent !== raw[i].parent) {
+        errs.push(`第 ${raw[i]._rowNo} 行「${raw[i].label}」的父片段不存在、范围超出父片段或嵌套超过 8 层`);
+      }
+    }
     if (errs.length) {
       errEl.textContent = errs[0];
       errEl.classList.remove('hidden');
@@ -3537,17 +3980,25 @@ function openVideoRegionEditor({ item, video, owner }) {
       errEl.classList.remove('hidden');
       return;
     }
-    const cleaned = normalizeVideoRegions(raw);
-    if (cleaned.length) item.regions = cleaned;
-    else delete item.regions;
-    if (owner.item && owner.item !== item) {
-      if (cleaned.length) owner.item.regions = cleaned;
-      else delete owner.item.regions;
+    // 给没有缩略图（新加的或改了起点的）片段截取第一帧并上传；每次保存最多补 30 个，避免片段很多时等太久
+    saveBtn.disabled = true;
+    saveBtn.textContent = '保存中…';
+    let budget = 30;
+    for (let i = 0; i < cleaned.length && budget > 0; i++) {
+      if (raw[i].thumb) continue;
+      budget--;
+      try {
+        const blob = await captureFrameBlobAt(item.url, cleaned[i].start, { maxWidth: 480, mime: 'image/jpeg', quality: 0.82 });
+        const url = await uploadVideoThumbBlob(blob);
+        if (url) cleaned[i].thumb = url;
+      } catch { /* 忽略单个缩略图失败，片段照常保存 */ }
     }
+    syncOwnerRegions(owner, item, cleaned);
     scheduleSave();
     try { await flushSave(); } catch { /* ignore */ }
     close();
-    refreshVideoStudyUi(item.url, owner.node?.id || null);
+    notifyVideoMetaChanged(item.url);
+    try { renderInspector(); } catch { /* ignore */ }
     toast(cleaned.length ? `已保存 ${cleaned.length} 个视频区域标签` : '已清空视频区域标签', 2400);
   });
   document.body.appendChild(overlay);
@@ -3556,7 +4007,13 @@ function openVideoRegionEditor({ item, video, owner }) {
 
 function renderNodeMedia(el, node) {
   const media = Array.isArray(node?.media) ? node.media : [];
-  const sig = media.length ? JSON.stringify(media) : '';
+  // 结构签名只含会影响「媒体元素本身」的字段：片段 regions / 字幕 subtitle 改动不重建 <video>（保留播放进度与选中状态），由学习面板刷新
+  const sig = media.length
+    ? JSON.stringify(media.map((m) => ({
+      kind: m?.kind, url: m?.url, name: m?.name, title: m?.title, provider: m?.provider,
+      size: m?.size, width: m?.width, height: m?.height,
+    })))
+    : '';
   if ((el.dataset.mlMedia || '') === sig) return;
   el.querySelectorAll(':scope > .ml-media').forEach((n) => n.remove());
   if (!media.length) {
@@ -3616,7 +4073,7 @@ function renderNodeMedia(el, node) {
       wrap.appendChild(expand);
       box.appendChild(wrap);
       // 视频区域标签（片段）+ 字幕 chip：点标签直接播放这一段
-      box.appendChild(buildVideoRegionBar({ item, video, owner: { node: el.nodeObj, item, el }, allowAdd: true }));
+      box.appendChild(buildVideoStudyPanel({ item, video, owner: { node: el.nodeObj, item, el }, allowAdd: true }));
     } else if (def.docKind === 'audio') {
       const wrap = make('div', 'ml-video-wrap ml-audio-wrap');
       wrap.__mlItem = item;

@@ -27,13 +27,23 @@ export function parseVideoTimeInput(input) {
   return sec;
 }
 
-const cleanText = (v, max) => String(v ?? '').trim().replace(/\s+/g, ' ').slice(0, max);
+export const VIDEO_REGION_LIMIT = 2000; // 单个视频最多保存的区域标签数（每个片段只是一段引用，不复制视频）
+export const VIDEO_REGION_MAX_DEPTH = 8; // 片段最多嵌套 8 层（父片段里继续切子片段）
+export const DEFAULT_FPS = 30;
 
-/** 清洗区域标签：丢弃无效区间、去重 id、限制数量（最多 40 个）；不修改原数组 */
+const cleanText = (v, max) => String(v ?? '').trim().replace(/\s+/g, ' ').slice(0, max);
+const THUMB_RE = /^\/assets\/[A-Za-z0-9._-]{1,160}$/;
+
+/**
+ * 清洗区域标签（片段）：{ id, label, start, end, parent?, thumb? }
+ * - 片段只是原视频上的时间区间引用，不复制视频文件；子片段通过 parent 指向父片段（id），时间范围必须落在父片段内
+ * - 无效区间丢弃、id 安全化、最多 2000 个、嵌套最多 8 层；不修改原数组
+ * - 父片段不存在 / 越界 / 成环时只丢弃 parent 关系（片段本身保留为顶层片段）
+ */
 export function normalizeVideoRegions(raw) {
   if (!Array.isArray(raw)) return [];
   const seenIds = new Set();
-  const out = [];
+  const parsed = [];
   for (const r of raw) {
     if (!r || typeof r !== 'object') continue;
     const sRaw = typeof r.start === 'string' ? parseVideoTimeInput(r.start) : Number(r.start);
@@ -45,13 +55,110 @@ export function normalizeVideoRegions(raw) {
     const label = cleanText(r.label ?? r.name, 60) || '视频区域';
     let id = String(r.id ?? '').trim();
     if (!/^[a-z0-9_-]{1,32}$/i.test(id) || seenIds.has(id)) {
-      id = 'r' + Math.random().toString(36).slice(2, 8) + out.length.toString(36);
+      id = 'r' + Math.random().toString(36).slice(2, 8) + parsed.length.toString(36);
     }
     seenIds.add(id);
-    out.push({ id, label, start, end });
-    if (out.length >= 40) break;
+    const item = { id, label, start, end };
+    const thumb = typeof r.thumb === 'string' ? r.thumb.trim() : '';
+    if (THUMB_RE.test(thumb)) item.thumb = thumb;
+    const parent = typeof r.parent === 'string' ? r.parent.trim() : '';
+    parsed.push({ item, parent: parent && parent !== id ? parent : '' });
+    if (parsed.length >= VIDEO_REGION_LIMIT) break;
   }
+  const byId = new Map(parsed.map((p) => [p.item.id, p.item]));
+  const parentOf = new Map(parsed.map((p) => [p.item.id, p.parent]));
+  for (const p of parsed) {
+    const pid = p.parent;
+    if (!pid || !byId.has(pid)) continue;
+    const parent = byId.get(pid);
+    // 子片段必须完全落在父片段的时间范围内
+    if (p.item.start < parent.start - 0.005 || p.item.end > parent.end + 0.005) continue;
+    // 沿父链检查环与深度上限
+    let cur = parent;
+    let depth = 0;
+    let ok = true;
+    const visited = new Set([p.item.id]);
+    while (cur) {
+      if (visited.has(cur.id)) { ok = false; break; }
+      visited.add(cur.id);
+      depth++;
+      if (depth > VIDEO_REGION_MAX_DEPTH) { ok = false; break; }
+      const nextId = parentOf.get(cur.id);
+      cur = nextId && nextId !== cur.id ? byId.get(nextId) : null;
+    }
+    if (!ok) continue;
+    p.item.parent = pid;
+  }
+  return parsed.map((p) => p.item);
+}
+
+/** 把区域标签按父子关系排成深度优先顺序（父片段后面紧跟它的子片段）；每项带深度与完整路径名 */
+export function flattenVideoRegions(regions) {
+  const list = Array.isArray(regions) ? regions : [];
+  const byId = new Map();
+  for (const r of list) if (r?.id) byId.set(r.id, r);
+  const orderIndex = new Map(list.map((r, i) => [r, i]));
+  const children = new Map();
+  const roots = [];
+  for (const r of list) {
+    if (!r) continue;
+    const pid = r.parent && r.parent !== r.id && byId.has(r.parent) ? r.parent : '';
+    if (pid) {
+      if (!children.has(pid)) children.set(pid, []);
+      children.get(pid).push(r);
+    } else {
+      roots.push(r);
+    }
+  }
+  const out = [];
+  const visited = new Set();
+  const walk = (r, depth, prefix) => {
+    if (!r || visited.has(r)) return;
+    visited.add(r);
+    const path = [...prefix, r.label || '片段'];
+    out.push({ region: r, depth, path });
+    const kids = (children.get(r.id) || []).slice().sort((a, b) => (orderIndex.get(a) ?? 0) - (orderIndex.get(b) ?? 0));
+    for (const k of kids) walk(k, depth + 1, path);
+  };
+  roots.slice().sort((a, b) => (orderIndex.get(a) ?? 0) - (orderIndex.get(b) ?? 0)).forEach((r) => walk(r, 0, []));
+  // 兜底：理论上 normalize 后不会有游离在环里的片段，仍按原顺序补出来，避免丢失显示
+  for (const r of list) if (r && !visited.has(r)) walk(r, 0, []);
   return out;
+}
+
+/** 某个片段的所有祖先（从顶层到直接父级） */
+export function ancestorVideoRegions(regions, id) {
+  const byId = new Map((Array.isArray(regions) ? regions : []).map((r) => [r?.id, r]));
+  const chain = [];
+  let cur = byId.get(id);
+  const seen = new Set();
+  while (cur?.parent && byId.has(cur.parent) && !seen.has(cur.id)) {
+    seen.add(cur.id);
+    cur = byId.get(cur.parent);
+    chain.unshift(cur);
+  }
+  return chain;
+}
+
+/** 把时间夹进 [0, duration]（duration 无效按不限） */
+export function clampVideoTime(value, duration = Infinity) {
+  const n = Number(value);
+  const t = Number.isFinite(n) ? n : 0;
+  const max = Number.isFinite(Number(duration)) && Number(duration) > 0 ? Number(duration) : Infinity;
+  return Math.round(Math.min(Math.max(0, t), max) * 1000) / 1000;
+}
+
+/** 一帧的时长（秒）：默认 30fps，fps 异常时回退 30 */
+export function frameStepSeconds(fps = DEFAULT_FPS) {
+  const f = Number(fps);
+  return 1 / (Number.isFinite(f) && f >= 5 && f <= 240 ? f : DEFAULT_FPS);
+}
+
+/** 逐帧前进 / 后退：direction=+1 下一帧、-1 上一帧；夹在视频时长内，避免浮点尾巴 */
+export function stepVideoTime(current, direction, fps = DEFAULT_FPS, duration = Infinity) {
+  const dir = direction < 0 ? -1 : 1;
+  const raw = (Number(current) || 0) + dir * frameStepSeconds(fps);
+  return clampVideoTime(raw, duration);
 }
 
 /** 把片段夹进视频时长内；返回可播放的 { start, end } */
