@@ -1129,15 +1129,15 @@ function decorateNodeContextMenu(nodeId) {
     li.dataset.mlCtx = '1';
     const s1 = document.createElement('span');
     s1.className = 'ml-ctx-label';
-    s1.textContent = markText ? `🏷 取消标记「${markText.slice(0, 12)}」` : '🏷 打标记（星空图谱里和子节点合并为一个显示）';
+    s1.textContent = markText ? `🏷 取消标记「${markText.slice(0, 12)}」` : '🏷 打标记（给节点加 🏷 标记名）';
     const s2 = document.createElement('span');
     s2.className = 'key';
     s2.textContent = markText ? '×' : '';
     li.appendChild(s1);
     li.appendChild(s2);
     li.title = markText
-      ? '取消标记：星空图谱 › 章节结构里恢复逐级展开'
-      : '给这个节点打标记：星空图谱 › 当前文件 › 章节结构里，它和全部子节点合并成一个 🏷 节点显示';
+      ? `取消标记「${markText}」：移除节点上的 🏷 角标与显示名`
+      : '给这个节点打标记：知识图谱节点上显示 🏷 角标；星空图谱双链图谱里用 🏷 标记名作为显示名（右键可取消 / 改名）';
     li.addEventListener('click', (e) => {
       e.preventDefault();
       e.stopPropagation();
@@ -1305,11 +1305,11 @@ function editNodeMark(nodeId) {
       node.mark = clean;
       const total = countSubtreeNodes(node);
       toast(total > 1
-        ? `已打标记「${clean}」：星空图谱 › 章节结构里，这个节点和它的 ${total - 1} 个子节点会合并成一个 🏷 节点显示`
-        : `已打标记「${clean}」：星空图谱 › 章节结构里，这个节点会显示为 🏷 节点`, 4200);
+        ? `已打标记「${clean}」：节点显示 🏷 角标；星空图谱双链图谱里用 🏷 标记名显示（不影响它的 ${total - 1} 个子节点）`
+        : `已打标记「${clean}」：节点显示 🏷 角标；星空图谱双链图谱里用 🏷 标记名显示`, 4200);
     } else {
       delete node.mark;
-      toast('已取消标记：星空图谱 › 章节结构里恢复逐级展开');
+      toast('已取消标记');
     }
     applyNodeEnhancements();
     scheduleSave();
@@ -1318,11 +1318,11 @@ function editNodeMark(nodeId) {
   const topic = String(node.topic || '').trim().slice(0, 40) || '未命名分组';
   if (typeof libAskText !== 'function') { applyMark(topic); return; }
   libAskText({
-    title: '打标记 · 星空图谱分组',
+    title: '打标记',
     label: '这个节点的标记名称',
     value: topic,
     placeholder: '例如：骨骼创建',
-    hint: '打了标记的节点，在「星空图谱 › 当前文件 › 章节结构」里会和它的全部子节点合并成一个 🏷 节点显示，不随层级展开（点它仍可临时展开）。留空并确定 = 取消标记。',
+    hint: '打了标记的节点会在知识图谱节点上显示 🏷 角标，在星空图谱双链图谱里用 🏷 标记名作为节点显示名（不会折叠或合并它的子节点）。留空并确定 = 取消标记。',
     required: false,
     okText: '打标记',
   }).then((name) => {
@@ -1355,7 +1355,7 @@ function syncMarkBadges() {
       badge.dataset.mlMark = text;
       badge.textContent = text;
     }
-    badge.title = `星空图谱分组标记「${mark}」：星空图谱 › 章节结构里，这个节点和它的全部子节点合并成一个节点显示（右键节点可取消 / 改名）`;
+    badge.title = `🏷 标记「${mark}」：知识图谱节点上显示角标，星空图谱双链图谱里用这个标记名作为节点显示名（右键节点可取消 / 改名）`;
   }
 }
 
