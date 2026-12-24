@@ -43,6 +43,7 @@ const $ = (id) => document.getElementById(id);
 const els = {
   brand: $('brand'),
   btnSave: $('btnSave'),
+  btnReview: $('btnReview'),
   btnFile: $('btnFile'),
   btnOpenWin: $('btnOpenWin'),
   btnHelpWin: $('btnHelpWin'),
@@ -1183,6 +1184,26 @@ function decorateNodeContextMenu(nodeId) {
       exportOfflineHtml({ mapId: state.currentMapId, nodeId, title: String(node?.topic || '知识点').slice(0, 60) });
     });
     list.appendChild(li);
+    const mdLi = document.createElement('li');
+    mdLi.id = 'ml-ctx-md';
+    mdLi.dataset.mlCtx = '1';
+    mdLi.title = '把这个节点及其子节点导出为 Markdown 文档（标题层级 + 备注 + 子节点 + 标签 + 附件链接）';
+    const m1 = document.createElement('span');
+    m1.className = 'ml-ctx-label';
+    m1.textContent = '📝 导出 Markdown（当前分支）';
+    const m2 = document.createElement('span');
+    m2.className = 'key';
+    m2.textContent = '⤓';
+    mdLi.appendChild(m1);
+    mdLi.appendChild(m2);
+    mdLi.addEventListener('click', (e) => {
+      e.preventDefault();
+      e.stopPropagation();
+      closeMindMenu();
+      const node = findNodeElement(nodeId)?.nodeObj;
+      exportMarkdown({ mapId: state.currentMapId, nodeId, title: String(node?.topic || '知识点').slice(0, 60) });
+    });
+    list.appendChild(mdLi);
   }
   if (links.length) {
     const sep = document.createElement('li');
@@ -4797,6 +4818,7 @@ function fileMenuItems() {
     { sep: true },
     { id: 'save', icon: '💾', label: '保存', desc: '把当前 Neuron 保存到本地 vault（平时也会自动保存）', key: 'Ctrl+S', run: () => manualSave() },
     { id: 'saveas', icon: '📄', label: '另存为 .lcyx 单文件…', desc: '导出自包含单文件（含图片 / 视频 / 文档附件）', key: 'Ctrl+Shift+S', run: () => saveMapAsFile() },
+    { id: 'exportmd', icon: '📝', label: '导出 Markdown…', desc: '把当前 Neuron 的全部节点 / 备注 / 标签 / 附件链接导出为 .md 文件', run: () => exportMarkdown({ mapId: state.currentMapId, title: state.title }) },
     { sep: true },
     { id: 'history', icon: '🕘', label: '历史版本…', desc: '查看当前 Neuron 保存前自动保留的旧版本，可一键恢复（恢复前会先保留当前版本）', run: () => openHistoryDialog() },
     { id: 'trash', icon: '🗑', label: '回收站…', desc: '查看最近删除的 Neuron，可一键恢复回库', run: () => openTrashDialog() },
@@ -4973,6 +4995,346 @@ async function openHistoryDialog() {
     }
   }
 }
+// ---------------- 随机抽卡复习（当前图 / 全库 / 部分库=按文件夹，含子文件夹） ----------------
+let reviewKeyHandler = null;
+let reviewModalEl = null;
+
+function closeReviewModal() {
+  if (reviewModalEl) { reviewModalEl.remove(); reviewModalEl = null; }
+  if (reviewKeyHandler) { document.removeEventListener('keydown', reviewKeyHandler, true); reviewKeyHandler = null; }
+}
+
+function openReviewModal() {
+  closeReviewModal();
+  if (!Array.isArray(state.maps) || !state.maps.length) { toast('库还没有脑图，没法抽卡'); return; }
+  const currentMapId = state.currentMapId;
+  const st = {
+    scope: currentMapId ? 'map' : 'all',
+    folders: [],
+    drawn: new Set(),
+    drawnCount: 0,
+    know: 0,
+    forgot: 0,
+    current: null,
+    revealed: false,
+    loading: false,
+  };
+
+  const modal = make('div', 'modal trash-modal');
+  modal.id = 'reviewModal';
+  modal.setAttribute('role', 'dialog');
+  modal.setAttribute('aria-label', '随机抽卡复习');
+  const box = make('div', 'modal-box trash-box review-box');
+  const head = make('div', 'modal-head');
+  head.appendChild(make('span', '', '🎴 随机抽卡复习'));
+  const xBtn = make('button', 'icon-btn', '×');
+  xBtn.type = 'button';
+  xBtn.title = '关闭';
+  xBtn.addEventListener('click', closeReviewModal);
+  head.appendChild(xBtn);
+  box.appendChild(head);
+  box.appendChild(make('div', 'trash-hint', '像抽卡一样随机抽一个节点：先只看标题自己回想，再点「看答案」对照备注 / 子节点 / 标签；选「没记住 / 记住了」继续抽下一张（同一轮不重复）。范围可选当前图、全库，或部分库（按文件夹勾选，含子文件夹）。空格 = 看答案 / 抽下一张，Esc 关闭。'));
+
+  const scopeBar = make('div', 'review-scopes');
+  const tabs = [
+    { key: 'map', label: currentMapId ? '当前图' : '当前图（未打开）' },
+    { key: 'all', label: '全库' },
+    { key: 'folders', label: '部分库（按文件夹）' },
+  ];
+  for (const t of tabs) {
+    const b = make('button', 'btn small review-scope', t.label);
+    b.type = 'button';
+    b.dataset.scope = t.key;
+    b.addEventListener('click', () => {
+      if (t.key === 'map' && !currentMapId) { toast('当前没有打开脑图，请选全库或部分库'); return; }
+      if (st.scope === t.key) return;
+      st.scope = t.key;
+      resetSession();
+    });
+    scopeBar.appendChild(b);
+  }
+  box.appendChild(scopeBar);
+
+  const folderBox = make('div', 'review-folders hidden');
+  box.appendChild(folderBox);
+  const stats = make('div', 'review-stats');
+  box.appendChild(stats);
+  const stage = make('div', 'review-stage');
+  box.appendChild(stage);
+
+  const actions = make('div', 'url-actions review-actions');
+  const skipBtn = make('button', 'btn', '🔀 再抽一张');
+  skipBtn.id = 'reviewSkip';
+  skipBtn.type = 'button';
+  skipBtn.addEventListener('click', () => { if (!st.loading) drawNext(); });
+  const resetBtn = make('button', 'btn', '↻ 重新开始');
+  resetBtn.id = 'reviewReset';
+  resetBtn.type = 'button';
+  resetBtn.addEventListener('click', () => resetSession());
+  const closeBtn = make('button', 'btn primary', '关闭');
+  closeBtn.type = 'button';
+  closeBtn.addEventListener('click', closeReviewModal);
+  actions.append(skipBtn, resetBtn, closeBtn);
+  box.appendChild(actions);
+
+  modal.appendChild(box);
+  modal.addEventListener('pointerdown', (e) => { if (e.target === modal) closeReviewModal(); });
+  reviewKeyHandler = (e) => {
+    if (e.key === 'Escape') { e.preventDefault(); e.stopPropagation(); closeReviewModal(); return; }
+    if (e.key === ' ' && !['INPUT', 'TEXTAREA', 'BUTTON'].includes(document.activeElement?.tagName)) {
+      e.preventDefault();
+      e.stopPropagation();
+      if (st.loading) return;
+      if (st.current && !st.revealed) { st.revealed = true; paintReview(); }
+      else if (!st.current) drawNext();
+    }
+  };
+  document.addEventListener('keydown', reviewKeyHandler, true);
+  document.body.appendChild(modal);
+  reviewModalEl = modal;
+
+  function resetSession() {
+    st.drawn = new Set();
+    st.drawnCount = 0;
+    st.know = 0;
+    st.forgot = 0;
+    st.current = null;
+    st.revealed = false;
+    renderFolders();
+    syncScopeButtons();
+    drawNext();
+  }
+
+  function syncScopeButtons() {
+    [...scopeBar.children].forEach((b) => b.classList.toggle('active', b.dataset.scope === st.scope));
+    folderBox.classList.toggle('hidden', st.scope !== 'folders');
+  }
+
+  function scopeText() {
+    if (st.scope === 'map') return `当前图：${state.title || '当前 Neuron'}`;
+    if (st.scope === 'all') return '全库';
+    return `部分库：${st.folders.length} 个文件夹`;
+  }
+
+  function syncStats() {
+    stats.textContent = `${scopeText()} · 已抽 ${st.drawnCount} 张 · 记住了 ${st.know} · 没记住 ${st.forgot}`;
+  }
+
+  function renderFolders() {
+    if (st.scope !== 'folders') { folderBox.classList.add('hidden'); return; }
+    folderBox.classList.remove('hidden');
+    folderBox.innerHTML = '';
+    const counts = new Map();
+    for (const m of state.maps || []) { const f = String(m.folder || ''); counts.set(f, (counts.get(f) || 0) + 1); }
+    const rows = [...counts.entries()].sort((a, b) => (a[0] === '' ? -1 : b[0] === '' ? 1 : a[0].localeCompare(b[0], 'zh')));
+    const top = make('div', 'review-folder-top');
+    const search = document.createElement('input');
+    search.type = 'search';
+    search.className = 'review-folder-search';
+    search.placeholder = '筛选文件夹…';
+    search.setAttribute('aria-label', '筛选文件夹');
+    const hint = make('span', 'review-folder-hint', `共 ${rows.length} 个位置（含子文件夹）；勾选后自动开始`);
+    top.appendChild(search);
+    top.appendChild(hint);
+    folderBox.appendChild(top);
+    const list = make('div', 'review-folder-list');
+    folderBox.appendChild(list);
+    const itemEls = [];
+    for (const [folder, count] of rows) {
+      const label = make('label', 'review-folder-item');
+      const cb = document.createElement('input');
+      cb.type = 'checkbox';
+      cb.value = folder;
+      cb.checked = st.folders.includes(folder);
+      cb.addEventListener('change', () => {
+        if (cb.checked) { if (!st.folders.includes(folder)) st.folders.push(folder); }
+        else st.folders = st.folders.filter((f) => f !== folder);
+        resetSession();
+      });
+      label.appendChild(cb);
+      label.appendChild(make('span', 'review-folder-name', folder === '' ? '（根目录 · 未分类）' : folder));
+      label.appendChild(make('span', 'review-folder-count', `${count} 张`));
+      itemEls.push({ folder, name: folder === '' ? '（根目录 · 未分类）' : folder, el: label });
+      list.appendChild(label);
+    }
+    search.addEventListener('input', () => {
+      const q = search.value.trim().toLowerCase();
+      for (const it of itemEls) it.el.classList.toggle('hidden', Boolean(q) && !it.name.toLowerCase().includes(q));
+    });
+  }
+
+  function paintMessage(msg) {
+    stage.innerHTML = '';
+    stage.appendChild(make('div', 'review-empty', msg));
+  }
+
+  async function drawNext() {
+    if (st.loading) return;
+    if (st.scope === 'map' && !currentMapId) { paintMessage('当前没有打开脑图，请选择全库或部分库'); syncStats(); return; }
+    if (st.scope === 'folders' && !st.folders.length) {
+      st.current = null;
+      st.revealed = false;
+      paintMessage('请先在上方勾选至少一个文件夹（可多选，包含子文件夹）');
+      syncStats();
+      return;
+    }
+    st.loading = true;
+    st.current = null;
+    st.revealed = false;
+    paintMessage('正在抽卡…');
+    try {
+      const res = await fetch('/api/review/cards', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', 'X-MindLink-Client': CLIENT_ID },
+        body: JSON.stringify({
+          scope: st.scope,
+          mapId: st.scope === 'map' ? currentMapId : '',
+          folders: st.folders,
+          count: 1,
+          exclude: [...st.drawn].slice(-1500),
+        }),
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) throw new Error(data.error || `抽卡失败 (HTTP ${res.status})`);
+      if (!reviewModalEl) return;
+      const card = data.cards?.[0];
+      if (!card) {
+        const totalMaps = Number(data.totalMaps || 0);
+        if (totalMaps === 0) paintMessage(st.scope === 'folders' ? '所选文件夹里没有脑图，换一个文件夹或范围' : '这个范围里没有脑图');
+        else paintMessage('🎉 这个范围已经全部抽完一轮了！点「↻ 重新开始」清空记录再来一轮。');
+        return;
+      }
+      st.current = card;
+      st.revealed = false;
+      st.drawn.add(card.mapId + ':' + card.nodeId);
+      st.drawnCount += 1;
+      paintReview();
+    } catch (err) {
+      if (reviewModalEl) paintMessage('抽卡失败：' + (err?.message || err));
+    } finally {
+      st.loading = false;
+      if (reviewModalEl) syncStats();
+    }
+  }
+
+  function paintReview() {
+    const card = st.current;
+    if (!card) return;
+    syncStats();
+    stage.innerHTML = '';
+    const cardEl = make('div', 'review-card');
+    const meta = make('div', 'review-card-meta', `${card.mapTitle}${card.path?.length ? ' › ' + card.path.join(' › ') : ''}`);
+    meta.title = '这张卡来自哪个脑图 / 哪个上级节点';
+    cardEl.appendChild(meta);
+    cardEl.appendChild(make('div', 'review-card-topic', card.topic));
+    if (!st.revealed) {
+      cardEl.appendChild(make('div', 'review-card-tip', '先在心里回忆：它下面有哪些要点 / 备注写了什么？'));
+      const revealBtn = make('button', 'btn primary review-reveal', '👀 看答案（空格）');
+      revealBtn.type = 'button';
+      revealBtn.addEventListener('click', () => { st.revealed = true; paintReview(); });
+      cardEl.appendChild(revealBtn);
+    } else {
+      const ans = make('div', 'review-answer');
+      if (card.note) {
+        ans.appendChild(make('div', 'review-answer-label', '备注'));
+        ans.appendChild(make('div', 'review-answer-note', card.note));
+      }
+      if (Array.isArray(card.children) && card.children.length) {
+        ans.appendChild(make('div', 'review-answer-label', '子节点'));
+        const ul = make('ul', 'review-answer-list');
+        for (const c of card.children) ul.appendChild(make('li', '', c));
+        ans.appendChild(ul);
+      }
+      if (Array.isArray(card.tags) && card.tags.length) {
+        ans.appendChild(make('div', 'review-answer-tags', card.tags.map((t) => '#' + t).join(' ')));
+      }
+      if (card.mediaCount > 0) ans.appendChild(make('div', 'review-answer-tip', `这张卡还带 ${card.mediaCount} 个附件（图片 / 视频 / 音频 / 文档），可在原脑图里查看`));
+      if (!card.note && !card.children?.length && !card.tags?.length && !card.mediaCount) {
+        ans.appendChild(make('div', 'review-answer-tip', '这个节点只有标题，没有备注 / 子节点 / 标签 / 附件（可以顺手给它补充内容）'));
+      }
+      cardEl.appendChild(ans);
+      const grade = make('div', 'review-grade');
+      const bad = make('button', 'btn review-bad', '😵 没记住');
+      bad.type = 'button';
+      bad.id = 'reviewForget';
+      bad.addEventListener('click', () => { st.forgot += 1; drawNext(); });
+      const good = make('button', 'btn primary review-good', '😎 记住了');
+      good.type = 'button';
+      good.id = 'reviewKnow';
+      good.addEventListener('click', () => { st.know += 1; drawNext(); });
+      grade.append(bad, good);
+      cardEl.appendChild(grade);
+    }
+    const locate = make('button', 'btn small review-locate', '🔗 在脑图中定位这个节点');
+    locate.type = 'button';
+    locate.addEventListener('click', () => {
+      const target = card;
+      closeReviewModal();
+      openMap(target.mapId, { nodeId: target.nodeId, focus: true, pushHistory: true });
+    });
+    cardEl.appendChild(locate);
+    stage.appendChild(cardEl);
+  }
+
+  syncScopeButtons();
+  renderFolders();
+  syncStats();
+  drawNext();
+}
+
+// ---------------- 导出 Markdown（整张脑图 / 指定节点子树） ----------------
+async function exportMarkdown({ mapId = state.currentMapId, nodeId = null, title = '' } = {}) {
+  if (!mapId) { toast('先打开一张脑图，再导出 Markdown'); return null; }
+  try {
+    try { await flushSave(); } catch { /* flushSave 已提示 */ }
+    const query = new URLSearchParams({ mapId });
+    if (nodeId) query.set('nodeId', nodeId);
+    const res = await fetch('/api/export/markdown?' + query.toString());
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok) throw new Error(data.error || ('导出失败 (HTTP ' + res.status + ')'));
+    const nameBase = fileSafeBase(title || data.title || '脑图') + (nodeId ? '-分支' : '') + '.md';
+    const blob = new Blob([data.markdown || ''], { type: 'text/markdown;charset=utf-8' });
+    if (typeof window.showSaveFilePicker === 'function') {
+      let handle = null;
+      try {
+        handle = await window.showSaveFilePicker({
+          suggestedName: nameBase,
+          types: [{ description: 'Markdown 文档', accept: { 'text/markdown': ['.md'] } }],
+        });
+      } catch (err) {
+        if (err?.name === 'AbortError') return null;
+        handle = null;
+      }
+      if (handle) {
+        try {
+          const writable = await handle.createWritable();
+          await writable.write(blob);
+          await writable.close();
+          toast(`已导出 Markdown「${handle.name}」：${data.nodeCount || 0} 个节点`, 3600);
+          return { ok: true, name: handle.name, nodeCount: data.nodeCount };
+        } catch (err) {
+          toast('保存 Markdown 失败：' + (err?.message || err));
+          return null;
+        }
+      }
+    }
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = nameBase;
+    a.style.display = 'none';
+    document.body.appendChild(a);
+    a.click();
+    setTimeout(() => { try { URL.revokeObjectURL(url); } catch { /* ignore */ } a.remove(); }, 2500);
+    toast(`已导出 Markdown「${nameBase}」：${data.nodeCount || 0} 个节点`, 3600);
+    return { ok: true, name: nameBase, nodeCount: data.nodeCount };
+  } catch (err) {
+    toast('导出 Markdown 失败：' + (err?.message || err));
+    return null;
+  }
+}
+
+
 function pickXmindFile() {
   if (!els.fileImport) return;
   els.fileImport.value = '';
@@ -7771,6 +8133,7 @@ async function boot() {
   setupHistoryShortcuts();
   setupRefWindowEvents();
   setupFileMenuUI();
+  els.btnReview?.addEventListener('click', (e) => { e.stopPropagation(); closeFileMenu(); openReviewModal(); });
   setupHelpMenuUI();
   setupMapItemMenuUI();
   setupSidebarUI();

@@ -1465,6 +1465,134 @@ export class Vault {
     );
   }
 
+  /**
+   * 随机抽卡（复习）：按范围随机挑节点，返回卡片内容（正面 topic + 层级路径，背面备注 / 子节点 / 标签 / 附件数）。
+   * opts: { scope: 'map' | 'all' | 'folders', mapId?, folders?: string[]（含子文件夹）, count?: 1-20, exclude?: ['图ID:节点ID'] }
+   */
+  randomCards({ scope = 'all', mapId = '', folders = [], count = 1, exclude = [] } = {}) {
+    const max = Math.min(20, Math.max(1, Number(count) || 1));
+    let metas;
+    if (scope === 'map') {
+      const rec = this.maps.get(String(mapId || ''));
+      if (!rec) throw Object.assign(new Error('脑图不存在'), { status: 404 });
+      metas = [this.summary(rec)];
+    } else if (scope === 'folders') {
+      const wanted = (Array.isArray(folders) ? folders : []).map((v) => normalizeFolderPath(v)).filter((v, i, a) => a.indexOf(v) === i);
+      if (!wanted.length) return { cards: [], totalMaps: 0, totalNodes: 0 };
+      const ids = new Set();
+      for (const m of this.list()) {
+        if (wanted.some((f) => (f === '' ? m.folder === '' : m.folder === f || String(m.folder || '').startsWith(f + '/')))) ids.add(m.id);
+      }
+      metas = this.list().filter((m) => ids.has(m.id));
+    } else {
+      metas = this.list();
+    }
+    const totalNodes = metas.reduce((sum, m) => sum + Math.max(1, Number(m.nodeCount) || 1), 0);
+    if (!metas.length) return { cards: [], totalMaps: 0, totalNodes: 0 };
+    const weighted = [];
+    let totalW = 0;
+    for (const m of metas) { const w = Math.max(1, Number(m.nodeCount) || 1); totalW += w; weighted.push({ m, w }); }
+    const excluded = new Set((Array.isArray(exclude) ? exclude : []).slice(0, 2000).map(String));
+    const nodeCache = new Map();
+    const nodesOf = (id) => {
+      if (nodeCache.has(id)) return nodeCache.get(id);
+      const rec = this.get(id);
+      const out = [];
+      const stack = [[rec.data.nodeData, []]];
+      while (stack.length) {
+        const [node, path] = stack.pop();
+        if (!node || typeof node !== 'object') continue;
+        const topic = String(node.topic || '').trim();
+        if (topic) {
+          out.push({
+            nodeId: String(node.id),
+            topic,
+            path,
+            note: typeof node.note === 'string' ? node.note.trim() : '',
+            children: (Array.isArray(node.children) ? node.children : []).map((c) => String(c?.topic || '').replace(/\s+/g, ' ').trim()).filter(Boolean).slice(0, 12),
+            tags: Array.isArray(node.tags) ? node.tags.map((t) => (typeof t === 'string' ? t : t?.text || '')).filter(Boolean) : [],
+            mediaCount: Array.isArray(node.media) ? node.media.length : 0,
+          });
+        }
+        const kids = Array.isArray(node.children) ? node.children : [];
+        for (let i = kids.length - 1; i >= 0; i -= 1) {
+          const k = kids[i];
+          stack.push([k, [...path, topic].filter(Boolean).slice(-12)]);
+        }
+      }
+      nodeCache.set(id, out);
+      return out;
+    };
+    const cards = [];
+    let attempts = 0;
+    while (cards.length < max && attempts < max * 40) {
+      attempts += 1;
+      let r = Math.random() * totalW;
+      let pick = weighted[weighted.length - 1].m;
+      for (const item of weighted) { r -= item.w; if (r <= 0) { pick = item.m; break; } }
+      const nodes = nodesOf(pick.id);
+      if (!nodes.length) continue;
+      const n = nodes[Math.floor(Math.random() * nodes.length)];
+      const key = pick.id + ':' + n.nodeId;
+      if (excluded.has(key)) continue;
+      excluded.add(key);
+      cards.push({ mapId: pick.id, mapTitle: pick.title, ...n });
+    }
+    return { cards, totalMaps: metas.length, totalNodes };
+  }
+
+  /** 导出 Markdown（当前图整棵 / 指定节点子树）：标题层级 + 备注引用 + 子节点 + 标签 + 链接 */
+  exportMarkdown(mapId, nodeId = null) {
+    const id = String(mapId || '');
+    const rec = this.maps.get(id);
+    if (!rec) throw Object.assign(new Error('脑图不存在'), { status: 404 });
+    const rootData = this.get(id).data?.nodeData;
+    if (!rootData) throw Object.assign(new Error('脑图内容为空，无法导出'), { status: 404 });
+    let root = rootData;
+    if (nodeId) {
+      const stack = [rootData];
+      root = null;
+      while (stack.length) {
+        const n = stack.pop();
+        if (!n) continue;
+        if (String(n.id) === String(nodeId)) { root = n; break; }
+        for (const c of n.children || []) stack.push(c);
+      }
+      if (!root) throw Object.assign(new Error('节点不存在'), { status: 404 });
+    }
+    const clean = (v) => String(v ?? '').replace(/\r?\n/g, ' ').replace(/\s+/g, ' ').trim();
+    const lines = [];
+    let count = 0;
+    const walk = (node, depth) => {
+      if (!node) return;
+      count += 1;
+      const topic = clean(node.topic) || '未命名';
+      const hashes = '#'.repeat(Math.min(6, depth));
+      lines.push(hashes + ' ' + topic);
+      lines.push('');
+      const note = typeof node.note === 'string' ? node.note.trim() : '';
+      if (note) { lines.push(...note.split(/\r?\n/).map((l) => '> ' + l)); lines.push(''); }
+      if (Array.isArray(node.tags) && node.tags.length) {
+        const tags = node.tags.map((t) => (typeof t === 'string' ? t : t?.text || '')).filter(Boolean);
+        if (tags.length) { lines.push('标签：' + tags.map((t) => '#' + t.replace(/\s+/g, '-')).join(' ')); lines.push(''); }
+      }
+      if (Array.isArray(node.media) && node.media.length) {
+        for (const m of node.media) {
+          const url = String(m?.url || '');
+          const name = clean(m?.name || m?.title || url.split('/').pop() || '附件');
+          if (url) lines.push('- 附件：[' + name + '](' + url + ')');
+        }
+        lines.push('');
+      }
+      if (node.hyperLink) { lines.push('链接：' + String(node.hyperLink)); lines.push(''); }
+      for (const c of node.children || []) walk(c, depth + 1);
+    };
+    walk(root, 1);
+    while (lines.length && lines[lines.length - 1] === '') lines.pop();
+    const title = nodeId ? (clean(root.topic) || rec.title) : rec.title;
+    return { mapId: id, title, nodeId: nodeId || null, nodeCount: count, markdown: lines.join('\n') + '\n' };
+  }
+
   /** 历史版本仓库目录（裸库 .history.git：对象与 refs 都在这里，不往库根目录放文件） */
   _historyRepo() {
     return path.join(this.dir, HISTORY_DIR);
