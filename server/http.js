@@ -639,6 +639,51 @@ export function createHttpServer(vault) {
         return sendJson(res, 200, { backlinks: vault.backlinks(mapId, nodeId) });
       }
 
+      // 未链接提及：提到节点标题 / 别名但双方还没有链接的其它节点
+      if (method === 'GET' && pathname === '/api/mentions') {
+        const mapId = url.searchParams.get('mapId') || '';
+        const nodeId = url.searchParams.get('nodeId') || '';
+        if (!mapId || !nodeId) return sendJson(res, 400, { error: '缺少 mapId 或 nodeId' });
+        try {
+          return sendJson(res, 200, vault.nodeMentions(mapId, nodeId));
+        } catch (err) {
+          return sendJson(res, err.status || 500, { error: err.message || '读取未链接提及失败' });
+        }
+      }
+
+      // 知识整理：标签聚合（全库 / 当前图）
+      if (method === 'GET' && pathname === '/api/organize/tags') {
+        try {
+          const scope = url.searchParams.get('scope') === 'map' ? 'map' : 'all';
+          return sendJson(res, 200, vault.tagStats({ scope, mapId: url.searchParams.get('mapId') || '' }));
+        } catch (err) {
+          return sendJson(res, err.status || 500, { error: err.message || '读取标签统计失败' });
+        }
+      }
+
+      // 知识整理：某标签下的节点
+      if (method === 'GET' && pathname === '/api/organize/tag-nodes') {
+        try {
+          const scope = url.searchParams.get('scope') === 'map' ? 'map' : 'all';
+          return sendJson(res, 200, vault.tagNodes(url.searchParams.get('tag') || '', {
+            scope,
+            mapId: url.searchParams.get('mapId') || '',
+            limit: url.searchParams.get('limit') || 300,
+          }));
+        } catch (err) {
+          return sendJson(res, err.status || 500, { error: err.message || '读取标签节点失败' });
+        }
+      }
+
+      // 知识整理：孤立脑图（全库）+ 当前图孤立节点
+      if (method === 'GET' && pathname === '/api/organize/orphans') {
+        try {
+          return sendJson(res, 200, vault.organizeOrphans(url.searchParams.get('mapId') || ''));
+        } catch (err) {
+          return sendJson(res, err.status || 500, { error: err.message || '读取孤立清单失败' });
+        }
+      }
+
       // 建立双向知识链接：源节点 ↔ 目标节点（两边都写入出链；跨图时两份记录一起更新）
       if (method === 'POST' && pathname === '/api/links') {
         const body = await readJson(req);

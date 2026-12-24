@@ -25,15 +25,100 @@ const BACKUP_MANIFEST = 'mindlink-backup.json';
 // 元信息索引缓存（不参与导出/备份）：启动时按文件 mtime+size 校验，未变动的文件只读索引、不解析整份脑图
 const INDEX_FILE = '.neuron-index.json';
 const INDEX_VERSION = 1;
-// 全文检索索引（不参与导出/备份）：按文件存 [节点id, topic, note, tags]，首次搜索时按需读取，
-// 之后搜索不再加载任何脑图正文；保存 / 删除时只让对应文件条目失效并按需重建
+// 全文检索索引（不参与导出/备份）：按文件存 [节点id, topic, 小写检索文本, 原始备注, 标签数组, 别名数组]，
+// 首次搜索时按需读取，之后搜索不再加载任何脑图正文；保存 / 删除时只让对应文件条目失效并按需重建
 const SEARCH_INDEX_FILE = '.neuron-search.json';
-const SEARCH_INDEX_VERSION = 2;
+const SEARCH_INDEX_VERSION = 3;
 const SEARCH_CACHE_MAX = 24;
 const SEARCH_HIT_LIMIT = 100;
 
+/** 归一化节点 tags / aliases：字符串或 {text} → 去空、去重（忽略大小写）的字符串数组 */
+export function normalizeNodeLabels(raw, maxItems = 40, maxLen = 40) {
+  if (!Array.isArray(raw)) return [];
+  const out = [];
+  const seen = new Set();
+  for (const item of raw) {
+    const rawText = typeof item === 'string' || typeof item === 'number' ? String(item) : item?.text ?? item?.name ?? '';
+    const s = String(rawText).trim().replace(/\s+/g, ' ').slice(0, maxLen);
+    if (!s) continue;
+    const key = s.toLowerCase();
+    if (seen.has(key)) continue;
+    seen.add(key);
+    out.push(s);
+    if (out.length >= maxItems) break;
+  }
+  return out;
+}
+
+/**
+ * 解析高级搜索语法（个人知识库整理用）：
+ *   tag:标签（多个为 AND，精确匹配节点标签，忽略大小写；可写 tag:#标签）
+ *   in:关键词 / file:关键词（只搜「标题或文件夹」包含该词的脑图；多个为 AND）
+ *   -词（排除标题 / 备注 / 标签 / 别名里包含该词的节点）
+ *   OR（大写或小写都认，前后空格分隔；组内条件 AND，组间 OR）
+ *   "短语"（引号内空格不拆词）
+ * 没有任何语法时 advanced=false：搜索走原来的关键词 + 自然语言兜底。
+ */
+export function parseSearchQuery(input) {
+  const raw = String(input ?? '').trim();
+  const empty = { raw, advanced: false, groups: [], excludes: [] };
+  if (!raw) return empty;
+  const tokens = [];
+  const re = /"([^"]*)"|“([^”]*)”|(\S+)/g;
+  let m;
+  while ((m = re.exec(raw))) {
+    const quoted = m[1] !== undefined ? m[1] : m[2];
+    const val = (quoted !== undefined ? quoted : m[3]).trim();
+    if (!val) continue;
+    tokens.push({ val, quoted: quoted !== undefined });
+  }
+  if (!tokens.length) return empty;
+  const groups = [{ terms: [], tags: [], ins: [] }];
+  const excludes = [];
+  let advanced = false;
+  for (const tk of tokens) {
+    if (!tk.quoted && /^or$/i.test(tk.val)) {
+      advanced = true;
+      const last = groups[groups.length - 1];
+      if (last.terms.length || last.tags.length || last.ins.length) groups.push({ terms: [], tags: [], ins: [] });
+      continue;
+    }
+    const g = groups[groups.length - 1];
+    if (!tk.quoted) {
+      const tagM = /^tag[:：](.+)$/i.exec(tk.val);
+      if (tagM) {
+        const tag = tagM[1].replace(/^#/, '').trim().toLowerCase();
+        if (tag) { g.tags.push(tag); advanced = true; }
+        continue;
+      }
+      const inM = /^(?:in|file)[:：](.+)$/i.exec(tk.val);
+      if (inM) {
+        const scope = inM[1].trim().toLowerCase();
+        if (scope) { g.ins.push(scope); advanced = true; }
+        continue;
+      }
+      if (tk.val.length > 1 && tk.val.startsWith('-')) {
+        excludes.push(tk.val.slice(1).toLowerCase());
+        advanced = true;
+        continue;
+      }
+    } else {
+      advanced = true;
+    }
+    g.terms.push(tk.val.toLowerCase());
+  }
+  // in: 只是范围限制，不单独构成正向条件；没有任何普通词或 tag: 的组不产生命中（避免「只有 in:」返回全库）
+  const valid = groups.filter((g) => g.terms.length || g.tags.length);
+  return { raw, advanced, groups: valid, excludes };
+}
+
 function nodeSearchTags(n) {
   return Array.isArray(n.tags) ? n.tags.map((t) => (typeof t === 'string' ? t : t?.text || '')).filter(Boolean).join(' ') : '';
+}
+
+/** 节点别名（去空、去重，与 tags 同规则） */
+function nodeAliases(n) {
+  return normalizeNodeLabels(n.aliases);
 }
 
 /** 归一化分类文件夹路径：统一用 / 分隔、去空段、去掉控制字符，禁止相对跳转；根目录返回 '' */
@@ -360,6 +445,7 @@ export function imageDimensions(buffer, ext = '') {
 const NODE_FIELDS = [
   'style',
   'tags',
+  'aliases',
   'icons',
   'hyperLink',
   'expanded',
@@ -548,6 +634,17 @@ function sanitizeNode(raw) {
   };
   for (const field of NODE_FIELDS) {
     if (raw[field] !== undefined) out[field] = raw[field];
+  }
+  // 标签 / 别名统一成去重字符串数组（丢弃空项，避免脏数据进入搜索索引与标签聚合）
+  if (raw.tags !== undefined) {
+    const tags = normalizeNodeLabels(raw.tags);
+    if (tags.length) out.tags = tags;
+    else delete out.tags;
+  }
+  if (raw.aliases !== undefined) {
+    const aliases = normalizeNodeLabels(raw.aliases);
+    if (aliases.length) out.aliases = aliases;
+    else delete out.aliases;
   }
   // 网络图分组标记：打了标记的节点在「章节结构」网络图里与全部子节点合并成一个 🏷 节点显示
   if (typeof raw.mark === 'string' && raw.mark.trim()) out.mark = raw.mark.trim().slice(0, 60);
@@ -1159,8 +1256,17 @@ export class Vault {
     walkNodes(rec.data?.nodeData, (n) => {
       const topic = String(n.topic ?? '');
       const note = String(n.note ?? '');
-      // 行格式 [id, 原始标题, 小写检索文本（标题+备注+标签）, 原始备注（仅命中后取摘要）]
-      nodes.push([n.id ?? null, topic, `${topic}\n${note}\n${nodeSearchTags(n)}`.toLowerCase(), note]);
+      const tags = normalizeNodeLabels(n.tags);
+      const aliases = normalizeNodeLabels(n.aliases);
+      // 行格式 [id, 原始标题, 小写检索文本（标题+备注+标签+别名）, 原始备注, 标签数组, 别名数组]
+      nodes.push([
+        n.id ?? null,
+        topic,
+        `${topic}\n${note}\n${tags.join(' ')}\n${aliases.join(' ')}`.toLowerCase(),
+        note,
+        tags,
+        aliases,
+      ]);
     });
     return { nodes };
   }
@@ -3405,6 +3511,14 @@ export class Vault {
       this._searchCache.set(raw, cached);
       return copyHits(cached);
     }
+    // 高级语法（tag: / in: / -排除 / OR / "短语"）：结构化匹配，不走自然语言兜底
+    const parsed = parseSearchQuery(raw);
+    if (parsed.advanced) {
+      const advHits = this._searchStructured(parsed);
+      this._searchCache.set(raw, advHits);
+      if (this._searchCache.size > SEARCH_CACHE_MAX) this._searchCache.delete(this._searchCache.keys().next().value);
+      return copyHits(advHits);
+    }
     const terms = [...new Set(raw.split(/\s+/).filter(Boolean))];
     let results = this._searchByTerms(terms);
     // 自然语言式查询兜底：「Maya的全部吸附的方式」→ 去虚词后按「maya / 吸附」再搜一次
@@ -3426,6 +3540,288 @@ export class Vault {
       this._searchCache.delete(this._searchCache.keys().next().value);
     }
     return copyHits(out);
+  }
+
+  /** 高级搜索语法执行：组内 AND（普通词 + tag: + in:），组间 OR；先剔除排除词，再按标题优先排序取前 SEARCH_HIT_LIMIT 条 */
+  _searchStructured(parsed) {
+    const groups = (parsed.groups || []).filter((g) => g.terms.length || g.tags.length);
+    if (!groups.length) return [];
+    const excludes = parsed.excludes || [];
+    this._ensureSearchIndex();
+    const hits = [];
+    let seq = 0;
+    for (const m of this.maps.values()) {
+      const ctx = `${m.title || ''}\n${m.folder || ''}`.toLowerCase();
+      const applicable = groups.filter((g) => g.ins.every((s) => ctx.includes(s)));
+      if (!applicable.length) continue;
+      const rows = this._searchIdx.files[m.fileName]?.nodes;
+      if (!Array.isArray(rows) || !rows.length) continue;
+      for (const row of rows) {
+        const text = row[2] || '';
+        if (excludes.length && excludes.some((ex) => text.includes(ex))) continue;
+        const topicLower = String(row[1] || '').toLowerCase();
+        let via = null;
+        for (const g of applicable) {
+          if (g.terms.length && !g.terms.every((t) => text.includes(t))) continue;
+          if (g.tags.length) {
+            const tags = (row[4] || []).map((t) => String(t).toLowerCase());
+            if (!g.tags.every((tg) => tags.includes(tg))) continue;
+          }
+          via = g;
+          break;
+        }
+        if (!via) continue;
+        const topicHit = via.terms.some((t) => topicLower.includes(t)) || via.tags.some((tg) => topicLower.includes(tg));
+        const field = topicHit ? 'topic' : (via.terms.length ? 'note' : 'tag');
+        hits.push({
+          mapId: m.id,
+          mapTitle: m.title,
+          nodeId: row[0],
+          topic: row[1] || '（空主题）',
+          field,
+          note: row[3],
+          seq: seq++,
+        });
+      }
+    }
+    const rankField = (f) => (f === 'topic' ? 0 : 1);
+    hits.sort((a, b) => rankField(a.field) - rankField(b.field)
+      || a.topic.length - b.topic.length
+      || a.mapTitle.localeCompare(b.mapTitle, 'zh-CN')
+      || a.seq - b.seq);
+    return hits.slice(0, SEARCH_HIT_LIMIT).map((h) => ({
+      mapId: h.mapId,
+      mapTitle: h.mapTitle,
+      nodeId: h.nodeId,
+      topic: h.topic,
+      field: h.field,
+      snippet: h.note ? noteSnippet(h.note, []) : '',
+    }));
+  }
+
+  // ---------------- 知识整理（个人库）：标签聚合 / 未链接提及 / 孤立清单 ----------------
+  /**
+   * 标签聚合：统计每个标签的节点数与所在脑图数。
+   * scope: 'all'（全库，默认）| 'map'（只给定 mapId 的当前图）
+   */
+  tagStats({ scope = 'all', mapId = '' } = {}) {
+    this._ensureSearchIndex();
+    let recs;
+    if (scope === 'map') {
+      const rec = this.maps.get(String(mapId || ''));
+      if (!rec) throw Object.assign(new Error('脑图不存在'), { status: 404 });
+      recs = [rec];
+    } else {
+      recs = [...this.maps.values()];
+    }
+    const tagMap = new Map(); // 小写标签名 -> { name, count, maps:Set }
+    let taggedNodes = 0;
+    for (const rec of recs) {
+      const rows = this._searchIdx.files[rec.fileName]?.nodes;
+      if (!Array.isArray(rows)) continue;
+      for (const row of rows) {
+        const tags = Array.isArray(row[4]) ? row[4] : [];
+        if (!tags.length) continue;
+        taggedNodes += 1;
+        for (const raw of tags) {
+          const name = String(raw || '').trim();
+          if (!name) continue;
+          const key = name.toLowerCase();
+          let item = tagMap.get(key);
+          if (!item) { item = { name, count: 0, maps: new Set() }; tagMap.set(key, item); }
+          item.count += 1;
+          item.maps.add(rec.id);
+        }
+      }
+    }
+    const tags = [...tagMap.values()]
+      .map((t) => ({ name: t.name, count: t.count, maps: t.maps.size }))
+      .sort((a, b) => b.count - a.count || a.name.localeCompare(b.name, 'zh-CN'));
+    return {
+      scope: scope === 'map' ? 'map' : 'all',
+      mapId: scope === 'map' ? String(mapId) : '',
+      totalTags: tags.length,
+      taggedNodes,
+      tags,
+    };
+  }
+
+  /** 某标签下的节点列表（忽略大小写、精确匹配标签，不是子串）：带所属脑图与简短备注 */
+  tagNodes(tagInput, { scope = 'all', mapId = '', limit = 300 } = {}) {
+    const want = String(tagInput ?? '').trim().toLowerCase();
+    if (!want) throw Object.assign(new Error('缺少标签名'), { status: 400 });
+    this._ensureSearchIndex();
+    let recs;
+    if (scope === 'map') {
+      const rec = this.maps.get(String(mapId || ''));
+      if (!rec) throw Object.assign(new Error('脑图不存在'), { status: 404 });
+      recs = [rec];
+    } else {
+      recs = [...this.maps.values()];
+    }
+    const cap = Math.min(2000, Math.max(1, Number(limit) || 300));
+    const nodes = [];
+    for (const rec of recs) {
+      const rows = this._searchIdx.files[rec.fileName]?.nodes;
+      if (!Array.isArray(rows)) continue;
+      for (const row of rows) {
+        const tags = Array.isArray(row[4]) ? row[4] : [];
+        if (!tags.some((t) => String(t).toLowerCase() === want)) continue;
+        nodes.push({
+          mapId: rec.id,
+          mapTitle: rec.title,
+          folder: rec.folder || '',
+          nodeId: row[0],
+          topic: row[1] || '（空主题）',
+          note: String(row[3] || '').replace(/\s+/g, ' ').trim().slice(0, 120),
+        });
+      }
+    }
+    nodes.sort((a, b) => a.mapTitle.localeCompare(b.mapTitle, 'zh-CN') || a.topic.localeCompare(b.topic, 'zh-CN'));
+    return {
+      tag: want,
+      scope: scope === 'map' ? 'map' : 'all',
+      total: nodes.length,
+      nodes: nodes.slice(0, cap),
+      truncated: nodes.length > cap,
+    };
+  }
+
+  /**
+   * 未链接提及：全库中标题 / 备注 / 别名提到本节点（标题或任一别名）、但双方还没有任何链接关系的节点。
+   * 单字词（长度 < 2）不参与匹配，避免噪声；最多返回 30 条，total 为全部命中数。
+   */
+  nodeMentions(mapIdInput, nodeIdInput) {
+    const mapId = String(mapIdInput || '');
+    const nodeId = String(nodeIdInput || '');
+    const rec = this.maps.get(mapId);
+    if (!rec) throw Object.assign(new Error('脑图不存在'), { status: 404 });
+    const node = findNode(rec.data?.nodeData, nodeId);
+    if (!node) throw Object.assign(new Error('节点不存在'), { status: 404 });
+    const terms = [];
+    const pushTerm = (v) => {
+      const s = String(v ?? '').trim().replace(/\s+/g, ' ');
+      if (s.length < 2) return;
+      const key = s.toLowerCase();
+      if (terms.some((t) => t.key === key)) return;
+      terms.push({ key, label: s });
+    };
+    pushTerm(node.topic);
+    for (const a of nodeAliases(node)) pushTerm(a);
+    if (!terms.length) return { terms: [], total: 0, mentions: [], truncated: false };
+
+    // 已经存在的链接（双向都算：本节点出链 + 对方链回本节点）
+    const linked = new Set();
+    for (const l of rec.links?.[nodeId] || []) {
+      if (typeof l?.to === 'string') linked.add(l.to);
+    }
+    const selfKey = `${mapId}:${nodeId}`;
+    this._ensureSearchIndex();
+    const cap = 30;
+    const mentions = [];
+    let total = 0;
+    for (const m of this.maps.values()) {
+      const rows = this._searchIdx.files[m.fileName]?.nodes;
+      if (!Array.isArray(rows)) continue;
+      for (const row of rows) {
+        const rid = String(row[0] ?? '');
+        if (m.id === mapId && rid === nodeId) continue;
+        const aliases = Array.isArray(row[5]) ? row[5] : [];
+        const topic = String(row[1] || '');
+        const note = String(row[3] || '');
+        const hay = `${topic}\n${note}\n${aliases.join(' ')}`.toLowerCase();
+        let hit = null;
+        for (const t of terms) {
+          if (hay.includes(t.key)) { hit = t; break; }
+        }
+        if (!hit) continue;
+        if (linked.has(`${m.id}:${rid}`)) continue;
+        const back = m.links?.[rid];
+        if (Array.isArray(back) && back.some((l) => l?.to === selfKey)) continue;
+        total += 1;
+        if (mentions.length >= cap) continue;
+        const noteIdx = note.toLowerCase().indexOf(hit.key);
+        const topicHit = topic.toLowerCase().includes(hit.key);
+        const aliasHit = aliases.some((a) => String(a).toLowerCase().includes(hit.key));
+        let where = 'note';
+        if (noteIdx >= 0) where = 'note';
+        else if (topicHit) where = 'topic';
+        else if (aliasHit) where = 'alias';
+        let snippet = '';
+        if (noteIdx >= 0) {
+          const from = Math.max(0, noteIdx - 24);
+          const to = Math.min(note.length, noteIdx + hit.key.length + 36);
+          snippet = (from > 0 ? '…' : '') + note.slice(from, to).replace(/\s+/g, ' ').trim() + (to < note.length ? '…' : '');
+        }
+        mentions.push({
+          mapId: m.id,
+          mapTitle: m.title,
+          nodeId: rid,
+          topic: topic || '（空主题）',
+          matched: hit.label,
+          where,
+          snippet,
+        });
+      }
+    }
+    return { terms: terms.map((t) => t.label), total, mentions, truncated: total > mentions.length };
+  }
+
+  /**
+   * 知识整理：孤立清单。
+   * - maps：全库中没有任何「跨图知识链接」（既无出链到别的图，也无别的图链进来）的孤立脑图
+   * - nodes：给定 mapId 的脑图里，没有任何知识链接（无出链、无入链）且没有子节点的叶子节点（不含根节点）
+   */
+  organizeOrphans(mapIdInput = '') {
+    const mapId = String(mapIdInput || '');
+    const out = { mapId, totalMaps: this.maps.size, maps: [], nodes: [], totalNodes: 0 };
+    for (const m of this.maps.values()) {
+      // 跨图链接：_outIndex / _inIndex 只记录「源图 ≠ 目标图」的节点跳转链接
+      const outN = this._outIndex.get(m.id)?.size || 0;
+      const inN = this._inIndex.get(m.id)?.size || 0;
+      if (outN === 0 && inN === 0) {
+        out.maps.push({ id: m.id, title: m.title, folder: m.folder || '', nodeCount: Number(m.nodeCount) || 0 });
+      }
+    }
+    out.maps.sort((a, b) => a.title.localeCompare(b.title, 'zh-CN'));
+    const rec = this.maps.get(mapId);
+    if (!rec) return out;
+    const data = this.get(mapId);
+    const root = data?.data?.nodeData;
+    if (!root) return out;
+    const prefix = `${mapId}:`;
+    const hasOut = new Set();
+    const inLinked = new Set();
+    for (const [srcId, arr] of Object.entries(data.links || {})) {
+      if (!Array.isArray(arr)) continue;
+      for (const l of arr) {
+        if (typeof l?.to !== 'string') continue;
+        if (!l.to.includes(':')) continue;
+        hasOut.add(String(srcId));
+        if (l.to.startsWith(prefix)) inLinked.add(l.to.slice(prefix.length));
+      }
+    }
+    for (const tid of Object.keys(data.incomingLinks || {})) inLinked.add(String(tid));
+    const rootId = String(root.id);
+    const nodes = [];
+    const stack = [[root, []]];
+    while (stack.length) {
+      const [n, path] = stack.pop();
+      if (!n || typeof n !== 'object') continue;
+      const id = String(n.id);
+      const topic = String(n.topic || '').trim();
+      const kids = Array.isArray(n.children) ? n.children : [];
+      if (id !== rootId && !kids.length && !hasOut.has(id) && !inLinked.has(id)) {
+        nodes.push({ nodeId: id, topic: topic || '（空主题）', path: path.filter(Boolean) });
+      }
+      if (kids.length) {
+        const nextPath = [...path, topic].filter(Boolean);
+        for (let i = kids.length - 1; i >= 0; i -= 1) stack.push([kids[i], nextPath]);
+      }
+    }
+    out.nodes = nodes;
+    out.totalNodes = nodes.length;
+    return out;
   }
 
   importXmindBuffer(buffer, opts = {}) {
