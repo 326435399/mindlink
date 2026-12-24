@@ -76,7 +76,8 @@ const MATERIAL_DEFS = [
       return {
         docKind: 'video',
         title: item.name || '视频',
-        item: { kind: 'video', url: item.url, name: item.name || '', size: item.size || 0 },
+        // 保留 clip / poster / subtitle / regions 等视频学习字段（片段子节点在资料窗口里也要只播自己那一段）
+        item: { ...item, kind: 'video', url: item.url, name: item.name || '', size: item.size || 0 },
         ...extra,
       };
     },
@@ -339,6 +340,13 @@ export function materialPanelKey(spec) {
   if (s.docKind === 'image') return 'image:' + String(s.src || '');
   if (s.docKind === 'map') return 'map:' + String(s.mapId || '') + (s.nodeId ? '#' + s.nodeId : '');
   if (s.docKind === 'player') return 'player:' + String(s.src || s.embedSrc || '');
-  if (s.item) return `${s.docKind}:${String(s.item.url || s.item.name || '')}`;
+  if (s.item) {
+    // 同一个视频源可能有多个「片段子节点」：clip 区间不同 → 资料窗口 key 也不同，避免互相覆盖
+    const c = s.item.clip && typeof s.item.clip === 'object' ? s.item.clip : null;
+    const clipKey = c && Number.isFinite(Number(c.start)) && Number.isFinite(Number(c.end))
+      ? `#clip=${Number(c.start)}-${Number(c.end)}`
+      : '';
+    return `${s.docKind}:${String(s.item.url || s.item.name || '')}${clipKey}`;
+  }
   return `${s.docKind || 'doc'}:${String(s.title || '')}`;
 }

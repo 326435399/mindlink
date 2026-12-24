@@ -560,7 +560,7 @@ function sanitizeMedia(raw) {
     const h = Number(m.height);
     if (Number.isFinite(w) && w > 0) item.width = Math.max(40, Math.min(4000, Math.round(w)));
     if (Number.isFinite(h) && h > 0) item.height = Math.max(24, Math.min(4000, Math.round(h)));
-    // 视频学习辅助：外挂字幕引用 + 区域标签（片段）只对本地视频保留
+    // 视频学习辅助：外挂字幕引用 + 区域标签（旧版片段）/ 片段子节点区间 + 首帧封面只对本地视频保留
     if (kind === 'video') {
       if (m.subtitle && typeof m.subtitle === 'object' && typeof m.subtitle.url === 'string' && m.subtitle.url.startsWith('/assets/')) {
         item.subtitle = {
@@ -568,6 +568,27 @@ function sanitizeMedia(raw) {
           name: String(m.subtitle.name || '字幕').slice(0, 200),
         };
       }
+      // 片段子节点：clip = 原视频上的时间区间引用（不复制视频）；poster = 片段第一帧缩略图
+      if (m.clip && typeof m.clip === 'object') {
+        const toSec = (v) => {
+          if (typeof v === 'number') return v;
+          const t = String(v ?? '').trim();
+          if (/^\d+(?:\.\d+)?$/.test(t)) return Number(t);
+          if (!t.includes(':')) return NaN;
+          const parts = t.split(':').map(Number);
+          if (!parts.length || parts.length > 3 || parts.some((n) => !Number.isFinite(n) || n < 0)) return NaN;
+          return parts.reduce((acc, n) => acc * 60 + n, 0);
+        };
+        const s = toSec(m.clip.start);
+        const e = toSec(m.clip.end);
+        if (Number.isFinite(s) && Number.isFinite(e)) {
+          const cs = Math.min(24 * 3600, Math.round(Math.max(0, s) * 100) / 100);
+          const ce = Math.min(24 * 3600, Math.round(Math.max(0, e) * 100) / 100);
+          if (ce > cs + 0.01) item.clip = { start: cs, end: ce };
+        }
+      }
+      const poster = typeof m.poster === 'string' ? m.poster.trim() : '';
+      if (/^\/assets\/[A-Za-z0-9._-]{1,160}$/.test(poster)) item.poster = poster;
       const regions = sanitizeVideoRegions(m.regions);
       if (regions.length) item.regions = regions;
     }

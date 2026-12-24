@@ -3567,78 +3567,183 @@ async function main() {
     }
   });
 
-  await step('C40', '视频学习工具台：逐帧 / 设片段起终点（含嵌套子片段）/ 首帧缩略图 / 循环 / 跳转 / 资料窗口同步', async () => {
-    const created = await mutApi('/api/maps', jsonOpt('POST', { title: '视频学习工具台测试', folder: '知识库/Maya' }));
-    const data = { nodeData: { id: 'r', topic: '视频学习工具台测试', media: [{ kind: 'video', url: assets.video.url, name: 'tiny.mp4' }] } };
-    await mutApi('/api/maps/' + created.id, jsonOpt('PUT', { title: '视频学习工具台测试', data, links: {} }));
+  await step('C40', '视频片段子节点：设起点/终点生成子节点（可继续嵌套拆分）· 只播片段区间 · 逐帧/循环/跳转 · 封面 · 资料窗口 · 粘贴截图', async () => {
+    const created = await mutApi('/api/maps', jsonOpt('POST', { title: '视频片段子节点测试', folder: '知识库/Maya' }));
+    const data = { nodeData: { id: 'r', topic: '视频片段子节点测试', media: [{ kind: 'video', url: assets.video.url, name: 'tiny.mp4' }] } };
+    await mutApi('/api/maps/' + created.id, jsonOpt('PUT', { title: '视频片段子节点测试', data, links: {} }));
     const p = await newPage(`${mutBase}/?mapId=${created.id}`);
     try {
       await p.waitForFunction(() => window.MindLinkHost && document.querySelectorAll('#map .ml-vstudy .ml-vtool').length >= 9, { timeout: 15000 });
+      // 选中根节点（程序化选中，避免无头浏览器布局尚未稳定时点偏）
+      await p.evaluate(() => {
+        const tpc = document.querySelector('#map .me-tpc');
+        window.__mindlink.mind.selectNode(tpc, false);
+      });
+      await p.waitForFunction(() => window.__mindlink.state.selectedNodeId === 'r' && Boolean(document.querySelector('#map .me-tpc video')), { timeout: 8000 });
+      await sleep(300);
       const info = await p.evaluate(async () => {
-        const v = document.querySelector('#map .ml-video-wrap video');
-        v.muted = true;
-        await new Promise((resolve) => {
-          const done = () => { if (v.readyState >= 1 && Number.isFinite(v.duration) && v.duration > 0) resolve(); };
-          if (!v.readyState || !(v.duration > 0)) { v.addEventListener('loadedmetadata', done, { once: true }); v.addEventListener('durationchange', done, { once: true }); }
-          else resolve();
-        });
         const wait = (ms) => new Promise((r) => setTimeout(r, ms));
-        const click = (id) => document.querySelector(`[data-vtool="${id}"]`)?.click();
-        const tools = [...document.querySelectorAll('#map .ml-vstudy .ml-vtool')].map((b) => b.dataset.vtool);
+        const selTpc = () => {
+          const id = window.__mindlink.state.selectedNodeId;
+          return [...document.querySelectorAll('#map .me-tpc')].find((el) => el.nodeObj?.id === id) || null;
+        };
+        const click = (id) => selTpc()?.querySelector(`[data-vtool="${id}"]`)?.click();
+        const waitVideo = async (tpc) => {
+          const v = tpc.querySelector('video');
+          v.muted = true;
+          if (!(v.readyState >= 2 && Number.isFinite(v.duration) && v.duration > 0)) {
+            await new Promise((resolve) => {
+              const done = () => { if (v.readyState >= 2 && Number.isFinite(v.duration) && v.duration > 0) resolve(); };
+              v.addEventListener('loadeddata', done, { once: true });
+              v.addEventListener('canplay', done, { once: true });
+              v.addEventListener('durationchange', done, { once: true });
+              setTimeout(resolve, 3000);
+            });
+          }
+          return v;
+        };
+        const waitSel = async (pred, ms = 6000) => {
+          const t0 = Date.now();
+          while (Date.now() - t0 < ms) {
+            const tpc = selTpc();
+            if (tpc && tpc.nodeObj && pred(tpc.nodeObj, tpc)) return tpc;
+            await wait(80);
+          }
+          return selTpc();
+        };
+        const rootTpc = selTpc();
+        const v = await waitVideo(rootTpc);
+        const tools = [...rootTpc.querySelectorAll('.ml-vstudy .ml-vtool')].map((b) => b.dataset.vtool);
         v.currentTime = 0;
-        click('frame-next');
-        await wait(140);
+        click('frame-next'); await wait(140);
         const frameNext = v.currentTime;
-        click('frame-prev');
-        await wait(140);
+        click('frame-prev'); await wait(140);
         const framePrev = v.currentTime;
-        // 顶级片段 0.02–1.4
+        // 根节点设起点 0.02 / 终点 1.4 → 生成片段子节点
         v.currentTime = 0.02; click('set-start'); await wait(220);
-        v.currentTime = 1.4; click('set-end'); await wait(1000);
-        // 选中的父片段内继续切子片段 0.2–0.7
-        v.currentTime = 0.2; click('set-start'); await wait(220);
-        v.currentTime = 0.7; click('set-end'); await wait(1000);
-        click('loop');
-        const loopOn = document.querySelector('[data-vtool="loop"]')?.classList.contains('on');
-        click('jump-start'); await wait(140);
-        const jumpS = v.currentTime;
-        click('jump-end'); await wait(140);
-        const jumpE = v.currentTime;
-        const chips = [...document.querySelectorAll('#map .ml-vregions .vreg-chip')].map((c) => ({
-          label: c.querySelector('.vreg-label')?.textContent || '',
-          child: c.classList.contains('child'),
-          active: c.classList.contains('active'),
-          img: c.querySelector('img.vreg-thumb')?.getAttribute('src') || '',
-        }));
-        const clearVisible = !document.querySelector('[data-vtool="clear"]')?.hidden;
-        click('clear');
+        v.currentTime = 1.4; click('set-end');
+        const childTpc = await waitSel((n) => String(n.topic || '').startsWith('片段 1') && n.id !== rootTpc.nodeObj.id);
+        const childId = childTpc?.nodeObj?.id || '';
+        const childClip = childTpc?.nodeObj?.media?.[0]?.clip || null;
+        const childPoster = childTpc?.querySelector('video')?.getAttribute('poster') || '';
+        const childChip = childTpc?.querySelector('.vclip-chip')?.textContent || '';
+        // 子节点视频只播片段：播到终点自动暂停
+        const cv = await waitVideo(childTpc);
+        await wait(150);
+        const childStartAt = cv.currentTime;
+        cv.currentTime = 1.2;
+        await cv.play().catch(() => {});
+        await wait(900);
+        const autoPause = { paused: cv.paused, t: cv.currentTime };
+        // 循环开：到终点回到片段起点继续播
+        childTpc.querySelector('[data-vtool="loop"]')?.click();
         await wait(80);
-        const clearedHidden = Boolean(document.querySelector('[data-vtool="clear"]')?.hidden) && !document.querySelector('.vreg-chip.active');
-        return { dur: v.duration, tools, frameNext, framePrev, jumpS, jumpE, loopOn, chips, clearVisible, clearedHidden };
+        cv.currentTime = 1.25;
+        await cv.play().catch(() => {});
+        await wait(900);
+        const loopState = { paused: cv.paused, t: cv.currentTime, loop: Boolean(cv.__vClipGuard?.loop) };
+        childTpc.querySelector('[data-vtool="loop"]')?.click();
+        cv.pause();
+        // 越界起点被拒绝（1.4 已是片段终点）
+        cv.currentTime = 1.4;
+        await wait(120);
+        click('set-start');
+        await wait(120);
+        const invalidToast = document.getElementById('toast')?.textContent || '';
+        // 在片段子节点里继续切：0.4–0.9 → 孙节点（再嵌套）
+        cv.currentTime = 0.4; click('set-start'); await wait(220);
+        cv.currentTime = 0.9; click('set-end');
+        const grandTpc = await waitSel((n) => n.id !== childId && n.id !== rootTpc.nodeObj.id && n.media?.[0]?.clip);
+        const grandClip = grandTpc?.nodeObj?.media?.[0]?.clip || null;
+        const gv = await waitVideo(grandTpc);
+        await wait(120);
+        // 跳到片段开头 / 结尾
+        click('jump-start'); await wait(150);
+        const jumpS = gv.currentTime;
+        click('jump-end'); await wait(150);
+        const jumpE = gv.currentTime;
+        return {
+          dur: v.duration, tools, frameNext, framePrev, childId, childClip, childPoster, childChip,
+          childStartAt, autoPause, loopState, invalidToast, grandId: grandTpc?.nodeObj?.id || '', grandClip, jumpS, jumpE,
+          grandChip: grandTpc?.querySelector('.vclip-chip')?.textContent || '',
+          toast: document.getElementById('toast')?.textContent || '',
+        };
       });
       assert(info.tools.join(',') === 'frame-prev,frame-next,set-start,set-end,loop,jump-start,jump-end,screenshot,clear', '工具按钮不齐：' + JSON.stringify(info.tools));
       assert(info.frameNext > 0 && info.frameNext < 0.08 && info.framePrev <= info.frameNext, '逐帧步进异常：' + JSON.stringify(info));
-      assert(info.chips.length === 2, '片段标签数量不对：' + JSON.stringify(info.chips));
-      assert(info.chips[0].child === false && info.chips[1].child === true, '子片段未缩进显示：' + JSON.stringify(info.chips));
-      assert(info.chips.every((c) => /^\/assets\//.test(c.img)), '片段缺少第一帧缩略图：' + JSON.stringify(info.chips));
-      assert(info.loopOn === true && info.clearVisible === true && info.clearedHidden === true, '循环 / 取消选中状态异常：' + JSON.stringify(info));
-      assert(info.jumpS >= 0.15 && info.jumpS <= 0.2 && info.jumpE >= 0.65 && info.jumpE <= 0.7, '跳到片段首尾异常：' + JSON.stringify(info));
-      const saved = await apiMap(mutApi, created.id);
-      const regions = saved.data.nodeData.media[0].regions || [];
-      assert(regions.length === 2 && regions[0].start === 0.02 && regions[0].end === 1.4 && regions[1].parent === regions[0].id && regions[1].start === 0.2 && regions[1].end === 0.7, '嵌套片段落盘异常：' + JSON.stringify(regions));
-      assert(regions.every((r) => /^\/assets\//.test(r.thumb || '')), '缩略图未落盘：' + JSON.stringify(regions));
-      // 资料窗口视频也应带同一套工具台与片段标签（原视频只存一份，片段共享）
-      await p.evaluate(() => document.querySelector('#map .ml-video-wrap .ml-expand')?.click());
+      assert(info.childId && info.childClip && info.childClip.start === 0.02 && info.childClip.end === 1.4, '未生成片段子节点或区间不对：' + JSON.stringify(info));
+      assert(/^\/assets\//.test(info.childPoster), '片段子节点缺少第一帧封面：' + JSON.stringify(info.childPoster));
+      assert(/片段/.test(info.childChip), '片段子节点缺少片段徽标：' + JSON.stringify(info.childChip));
+      assert(info.childStartAt >= 0.01 && info.childStartAt <= 0.1, '子节点视频未从片段起点开始：' + JSON.stringify(info.childStartAt));
+      assert(info.autoPause.paused === true && Math.abs(info.autoPause.t - 1.4) < 0.08, '子节点视频未在片段终点自动暂停：' + JSON.stringify(info.autoPause));
+      assert(info.loopState.paused === false && info.loopState.loop === true && info.loopState.t < 1.38, '片段循环未回到起点：' + JSON.stringify(info.loopState));
+      assert(/起点必须在当前片段/.test(info.invalidToast), '越界起点未被拒绝：' + JSON.stringify(info.invalidToast));
+      assert(info.grandId && info.grandClip && info.grandClip.start === 0.4 && info.grandClip.end === 0.9, '片段内继续拆分失败：' + JSON.stringify(info.grandClip));
+      assert(info.jumpS >= 0.35 && info.jumpS <= 0.42 && info.jumpE >= 0.85 && info.jumpE <= 0.92, '跳到片段首尾异常：' + JSON.stringify(info));
+      // 落盘：root → 子节点（clip 0.02–1.4）→ 孙节点（clip 0.4–0.9），同一个原视频 URL，无区域标签
+      let saved = await apiMap(mutApi, created.id);
+      const root = saved.data.nodeData;
+      const c1 = root.children?.[0];
+      const c2 = c1?.children?.[0];
+      assert(root.media?.[0]?.regions === undefined && root.media?.[0]?.url === assets.video.url, '根节点不应再保存区域标签：' + JSON.stringify(root.media));
+      assert(c1?.media?.[0]?.url === assets.video.url && c1?.media?.[0]?.clip?.start === 0.02 && c1?.media?.[0]?.clip?.end === 1.4, '子节点片段落盘异常：' + JSON.stringify(c1));
+      assert(c2?.media?.[0]?.url === assets.video.url && c2?.media?.[0]?.clip?.start === 0.4 && c2?.media?.[0]?.clip?.end === 0.9, '孙节点嵌套片段落盘异常：' + JSON.stringify(c2));
+      assert(/^\/assets\//.test(c1?.media?.[0]?.poster || '') && /^\/assets\//.test(c2?.media?.[0]?.poster || ''), '片段封面未落盘：' + JSON.stringify([c1?.media?.[0]?.poster, c2?.media?.[0]?.poster]));
+      // 资料窗口：打开孙节点的视频（同一原视频 + clip），守卫区间应为 0.4–0.9
+      await p.evaluate(() => {
+        const id = window.__mindlink.state.selectedNodeId;
+        const tpc = [...document.querySelectorAll('#map .me-tpc')].find((el) => el.nodeObj?.id === id);
+        tpc.querySelector('.ml-expand')?.click();
+      });
       await p.waitForFunction(() => Boolean(document.querySelector('.dock-float .docp-video')), { timeout: 8000 });
-      await sleep(400);
-      const docInfo = await p.evaluate(() => ({
-        tools: document.querySelectorAll('.dock-float .docp .ml-vstudy .ml-vtool').length,
-        chips: document.querySelectorAll('.dock-float .docp .vreg-chip').length,
-        thumbs: document.querySelectorAll('.dock-float .docp .vreg-chip img.vreg-thumb').length,
-        sources: [...document.querySelectorAll('video')].map((v) => v.currentSrc || v.src).filter(Boolean).length,
-      }));
-      assert(docInfo.tools >= 9 && docInfo.chips === 2 && docInfo.thumbs === 2, '资料窗口视频学习工具台缺失：' + JSON.stringify(docInfo));
-      return `工具 ${info.tools.length} 个 · 帧步进 ${info.frameNext.toFixed(3)}s · 落盘 ${regions.length} 个片段（嵌套 parent=${regions[1].parent}）+ 首帧缩略图 · 循环 / 跳转 / 清选 OK · 资料窗口同步 ${docInfo.chips} 个标签`;
+      await sleep(500);
+      const docInfo = await p.evaluate(() => {
+        const panels = [...document.querySelectorAll('.dock-float .docp')];
+        const panel = panels.find((el) => el.querySelector('.vclip-chip')) || panels[0];
+        const v = panel?.querySelector('video');
+        return {
+          panels: panels.length,
+          tools: panel ? panel.querySelectorAll('.ml-vstudy .ml-vtool').length : 0,
+          chip: panel?.querySelector('.vclip-chip')?.textContent || '',
+          guard: v?.__vClipGuard ? { start: v.__vClipGuard.start, end: v.__vClipGuard.end } : null,
+          poster: v?.getAttribute('poster') || '',
+          videos: [...document.querySelectorAll('.dock-float video')].map((x) => ({ src: x.getAttribute('src'), guard: Boolean(x.__vClipGuard), poster: x.getAttribute('poster') || '' })),
+        };
+      });
+      assert(docInfo.tools >= 9 && /片段/.test(docInfo.chip) && docInfo.guard && docInfo.guard.start === 0.4 && docInfo.guard.end === 0.9 && /^\/assets\//.test(docInfo.poster), '资料窗口片段视频异常：' + JSON.stringify(docInfo));
+      // 粘贴截图到选中的片段子节点（模拟剪贴板里的 PNG 文件）→ 节点图片落盘
+      const pasted = await p.evaluate(async () => {
+        const c = document.createElement('canvas'); c.width = 64; c.height = 48;
+        const g = c.getContext('2d'); g.fillStyle = '#e33'; g.fillRect(0, 0, 64, 48);
+        const blob = await new Promise((r) => c.toBlob(r, 'image/png'));
+        const file = new File([blob], 'shot.png', { type: 'image/png' });
+        const dt = new DataTransfer(); dt.items.add(file);
+        document.dispatchEvent(new ClipboardEvent('paste', { clipboardData: dt, bubbles: true, cancelable: true }));
+        await new Promise((r) => setTimeout(r, 1300));
+        return { toast: document.getElementById('toast')?.textContent || '', imgBox: document.getElementById('nodeImageBox')?.innerText || '' };
+      });
+      assert(/已嵌入图片/.test(pasted.toast) && /64×48/.test(pasted.imgBox), '粘贴截图到子节点失败：' + JSON.stringify(pasted));
+      // 编辑节点标题（#input-box）时粘贴截图也能贴进该节点
+      const editPasted = await p.evaluate(async () => {
+        const id = window.__mindlink.state.selectedNodeId;
+        const tpc = [...document.querySelectorAll('#map .me-tpc')].find((el) => el.nodeObj?.id === id);
+        window.__mindlink.mind.beginEdit(tpc);
+        await new Promise((r) => setTimeout(r, 300));
+        const hasInput = Boolean(document.getElementById('input-box'));
+        const c = document.createElement('canvas'); c.width = 40; c.height = 30;
+        const g = c.getContext('2d'); g.fillStyle = '#36c'; g.fillRect(0, 0, 40, 30);
+        const blob = await new Promise((r) => c.toBlob(r, 'image/png'));
+        const dt = new DataTransfer(); dt.items.add(new File([blob], 'shot2.png', { type: 'image/png' }));
+        (document.getElementById('input-box') || document).dispatchEvent(new ClipboardEvent('paste', { clipboardData: dt, bubbles: true, cancelable: true }));
+        await new Promise((r) => setTimeout(r, 1300));
+        return { hasInput, inputAfter: Boolean(document.getElementById('input-box')), imgBox: document.getElementById('nodeImageBox')?.innerText || '' };
+      });
+      assert(editPasted.hasInput && !editPasted.inputAfter && /40×30/.test(editPasted.imgBox), '编辑标题时粘贴截图失败：' + JSON.stringify(editPasted));
+      await sleep(500);
+      saved = await apiMap(mutApi, created.id);
+      const grandSaved = saved.data.nodeData.children[0].children[0];
+      assert(/^\/assets\//.test(grandSaved.image?.url || '') && grandSaved.image?.width === 40 && grandSaved.image?.height === 30, '粘贴的截图未落盘：' + JSON.stringify(grandSaved.image));
+      return `子节点片段 ${info.childClip.start}–${info.childClip.end}s（自动停在终点 ${info.autoPause.t.toFixed(2)}s / 循环 OK）→ 孙节点 ${info.grandClip.start}–${info.grandClip.end}s · 封面 + 资料窗口守卫 ${docInfo.guard.start}–${docInfo.guard.end}s · 选中/编辑标题粘贴截图均已落盘`;
     } finally {
       await p.close().catch(() => {});
     }

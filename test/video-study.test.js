@@ -6,7 +6,10 @@ import path from 'node:path';
 import { Vault } from '../server/vault.js';
 import {
   formatVideoTime,
+  formatClipTime,
   parseVideoTimeInput,
+  normalizeVideoClip,
+  videoClipBounds,
   normalizeVideoRegions,
   flattenVideoRegions,
   ancestorVideoRegions,
@@ -93,6 +96,27 @@ test('片段嵌套：parent 必须在父片段范围内、超界/坏父/环降�
   assert.equal('parent' in dm.get('d'), false);
 });
 
+test('片段子节点区间：normalizeVideoClip / videoClipBounds / formatClipTime', () => {
+  assert.deepEqual(normalizeVideoClip({ start: 0.1, end: 1.5 }), { start: 0.1, end: 1.5 });
+  assert.deepEqual(normalizeVideoClip({ start: '1:05', end: 70.555 }), { start: 65, end: 70.56 });
+  assert.deepEqual(normalizeVideoClip({ start: -3, end: 2 }), { start: 0, end: 2 });
+  assert.equal(normalizeVideoClip({ start: 5, end: 5 }), null);
+  assert.equal(normalizeVideoClip({ start: 5, end: 4 }), null);
+  assert.equal(normalizeVideoClip({ start: 'abc', end: 4 }), null);
+  assert.equal(normalizeVideoClip(null), null);
+  // 夹进视频时长
+  assert.deepEqual(videoClipBounds({ start: 8, end: 20 }, 12), { start: 8, end: 12 });
+  assert.deepEqual(videoClipBounds({ start: 0.4, end: 0.9 }, 2), { start: 0.4, end: 0.9 });
+  assert.equal(videoClipBounds({ start: 3, end: 4 }, 2), null);
+  assert.equal(videoClipBounds(null, 2), null);
+  // 短片段显示保留 1 位小数，整秒不显示小数
+  assert.equal(formatClipTime(0.1), '0:00.1');
+  assert.equal(formatClipTime(1.5), '0:01.5');
+  assert.equal(formatClipTime(65), '1:05');
+  assert.equal(formatClipTime(65.9), '1:05.9');
+  assert.equal(formatClipTime(59.96), '1:00');
+});
+
 test('逐帧步进：按帧率前后移动并夹在视频时长内', () => {
   assert.equal(frameStepSeconds(), 1 / 30);
   assert.equal(frameStepSeconds(60), 1 / 60);
@@ -169,4 +193,42 @@ test('Vault：视频附件保存 / 读取保留区域标签与字幕引用；清
   assert.equal('thumb' in saved.regions[2], false, '非 /assets/ 缩略图地址应丢弃');
   assert.equal(saved.regions[3].id, 'badchild');
   assert.equal('parent' in saved.regions[3], false, '父片段超出自身范围应降级为顶层片段');
+});
+
+test('Vault：片段子节点视频保留 clip / poster；非法 clip 丢弃；poster 仅接受 /assets/', () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'mindlink-vclip-'));
+  const vault = new Vault(dir);
+  const map = vault.create('片段子节点测试');
+  const data = {
+    nodeData: {
+      id: 'r', topic: '根',
+      media: [{ kind: 'video', url: '/assets/demo.mp4', name: 'demo.mp4' }],
+      children: [
+        {
+          id: 'c1', topic: '片段 1',
+          media: [{ kind: 'video', url: '/assets/demo.mp4', name: 'demo.mp4', clip: { start: 0.1, end: 1.5 }, poster: '/assets/poster.jpg' }],
+          children: [
+            { id: 'c2', topic: '片段 2', media: [{ kind: 'video', url: '/assets/demo.mp4', clip: { start: 0.4, end: 0.9 }, poster: 'javascript:alert(1)' }] },
+          ],
+        },
+        {
+          id: 'bad', topic: '坏片段',
+          media: [{ kind: 'video', url: '/assets/demo.mp4', clip: { start: 5, end: 2 }, poster: 'https://evil/x.jpg' }],
+        },
+      ],
+    },
+    links: {},
+  };
+  vault.save(map.id, { title: '片段子节点测试', data, links: {} });
+  const root = vault.get(map.id).data.nodeData;
+  const c1 = root.children[0];
+  const c2 = c1.children[0];
+  const bad = root.children[1];
+  assert.deepEqual(c1.media[0].clip, { start: 0.1, end: 1.5 });
+  assert.equal(c1.media[0].poster, '/assets/poster.jpg');
+  assert.equal(c1.media[0].url, root.media[0].url, '片段子节点与父节点共用同一份原视频');
+  assert.deepEqual(c2.media[0].clip, { start: 0.4, end: 0.9 });
+  assert.equal('poster' in c2.media[0], false);
+  assert.equal('clip' in bad.media[0], false);
+  assert.equal('poster' in bad.media[0], false);
 });

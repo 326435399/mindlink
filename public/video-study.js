@@ -12,6 +12,16 @@ export function formatVideoTime(value) {
   return `${h ? h + ':' : ''}${mm}:${String(s).padStart(2, '0')}`;
 }
 
+/** 片段起止时间显示：和 formatVideoTime 一样，但带小数秒时保留 1 位小数（如 0:01.4），避免短片段四舍五入后看不出差别 */
+export function formatClipTime(value) {
+  const n = Math.max(0, Number(value) || 0);
+  const base = formatVideoTime(n);
+  const frac = Math.round((n - Math.floor(n + 1e-6)) * 10);
+  if (frac <= 0) return base;
+  if (frac >= 10) return formatVideoTime(n + 0.1);
+  return `${base}.${frac}`;
+}
+
 /** 解析时间输入：纯秒数（12.5）或 mm:ss / hh:mm:ss；无效返回 NaN */
 export function parseVideoTimeInput(input) {
   const raw = String(input ?? '').trim().replace(/，/g, '.').replace(/：/g, ':');
@@ -25,6 +35,34 @@ export function parseVideoTimeInput(input) {
     sec = sec * 60 + Number(p);
   }
   return sec;
+}
+
+/**
+ * 视频附件上的片段区间：{ start, end }（秒，原视频时间轴上的绝对时间）
+ * 用于「片段子节点」：子节点的视频附件与父节点共用同一份原视频，只播放 [start, end] 这一段。
+ * 无效（缺字段 / 非数字 / end <= start）返回 null。
+ */
+export function normalizeVideoClip(raw) {
+  if (!raw || typeof raw !== 'object') return null;
+  const toSec = (v) => (typeof v === 'string' ? parseVideoTimeInput(v) : Number(v));
+  const sRaw = toSec(raw.start);
+  const eRaw = toSec(raw.end);
+  if (!Number.isFinite(sRaw) || !Number.isFinite(eRaw)) return null;
+  const start = Math.min(24 * 3600, Math.round(Math.max(0, sRaw) * 100) / 100);
+  const end = Math.min(24 * 3600, Math.round(Math.max(0, eRaw) * 100) / 100);
+  if (!(end > start + 0.01)) return null;
+  return { start, end };
+}
+
+/** 片段区间夹进视频时长内（duration 无效按不限）；无效片段返回 null */
+export function videoClipBounds(clip, duration = Infinity) {
+  const c = normalizeVideoClip(clip);
+  if (!c) return null;
+  const max = Number.isFinite(Number(duration)) && Number(duration) > 0 ? Number(duration) : Infinity;
+  const start = Math.min(c.start, max);
+  const end = Math.min(c.end, max);
+  if (!(end > start + 0.01)) return null;
+  return { start, end };
 }
 
 export const VIDEO_REGION_LIMIT = 2000; // 单个视频最多保存的区域标签数（每个片段只是一段引用，不复制视频）
