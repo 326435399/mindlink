@@ -4822,7 +4822,7 @@ async function openHistoryDialog() {
     id: 'historyModal',
     ariaLabel: '历史版本',
     heading: `历史版本 · ${mapTitle}（${items.length}）`,
-    hint: '每次保存前会把上一版自动留在库目录的 .history 文件夹（每分钟最多 1 份、每张图最多 10 份）。点「恢复」回到那个时间点的内容；恢复前会先把当前版本也存一份，所以恢复错了还能再恢复回来。',
+    hint: '每次保存前会把上一版自动存进库目录的 .history.git（git 仓库；同一张图每分钟最多 1 份，只保留最近 15 天，超期自动清理）。点「恢复」回到那个时间点的内容；恢复前会先把当前版本也存一份，所以恢复错了还能再恢复回来。',
   });
   if (loadError) {
     list.appendChild(make('div', 'trash-empty', '读取历史版本失败：' + loadError));

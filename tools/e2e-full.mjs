@@ -3155,7 +3155,7 @@ async function main() {
 
   await step('C36', '历史版本：文件 ▾ → 历史版本… 列出保存前自动保留的旧版 → 一键恢复 → 当前版本也被存进历史可再恢复回来 → Esc 关闭', async () => {
     const meta = await mutApi('/api/maps', jsonOpt('POST', { title: '历史版本界面测试', folder: '' }));
-    // 第一次保存：覆盖创建时的初始文件 → .history 里留下「创建时的版本」（只有根节点）
+    // 第一次保存：覆盖创建时的初始文件 → .history.git 里留下「创建时的版本」（只有根节点）
     await mutApi('/api/maps/' + meta.id, jsonOpt('PUT', {
       title: '历史版本界面测试',
       data: { nodeData: { id: 'hs-root', topic: '历史版本界面测试', children: [{ id: 'hs-c1', topic: 'v1节点', note: 'v1备注' }] }, direction: 1 },
@@ -3175,7 +3175,7 @@ async function main() {
         rows: [...document.querySelectorAll('#historyModal .trash-row')].map((r) => ({ title: r.querySelector('.trash-title')?.textContent || '', meta: r.querySelector('.trash-meta')?.textContent || '' })),
         hint: document.querySelector('#historyModal .trash-hint')?.textContent || '',
       }));
-      assert(/历史版本 · 历史版本界面测试（1）/.test(m1.head) && /1 个节点/.test(m1.rows[0].meta) && /\d{4}-\d{2}-\d{2} \d{2}:\d{2}/.test(m1.rows[0].meta) && /\.history/.test(m1.hint), '历史版本弹窗内容不对：' + JSON.stringify(m1));
+      assert(/历史版本 · 历史版本界面测试（1）/.test(m1.head) && /1 个节点/.test(m1.rows[0].meta) && /\d{4}-\d{2}-\d{2} \d{2}:\d{2}/.test(m1.rows[0].meta) && /\.history\.git/.test(m1.hint) && /15 天/.test(m1.hint), '历史版本弹窗内容不对：' + JSON.stringify(m1));
       // 点「恢复」：当前内容回到创建时的版本（子节点消失），弹窗关闭并提示；恢复前的 v1 版本已存入历史
       await p.evaluate(() => document.querySelector('#historyModal .trash-row .trash-restore')?.click());
       await p.waitForFunction(() => /已恢复到/.test(document.getElementById('toast')?.textContent || '') && !document.getElementById('historyModal'), { timeout: 10000 });
