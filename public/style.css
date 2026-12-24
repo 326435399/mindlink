@@ -351,6 +351,9 @@ body.side-collapsed .sidebar-resizer { display: none; }
 .ml-video-wrap { position: relative; width: 100%; border-radius: 7px; overflow: hidden; background: #0f141c; border: 1px solid #d3e1d7; }
 .ml-video-wrap video { display: block; width: 100%; max-width: 100%; max-height: 200px; background: #000; cursor: default; object-fit: contain; }
 .ml-video-wrap:hover { border-color: var(--accent); }
+.ml-audio-wrap { background: #f7faf8; padding: 10px 12px 8px; min-height: 54px; }
+.ml-video-wrap audio { display: block; width: 100%; }
+.docp-audio { width: 100%; max-width: 640px; margin: 24px auto; display: block; }
 .ml-expand {
   position: absolute; top: 6px; right: 6px; z-index: 9; width: 24px; height: 24px; border-radius: 6px; border: 0;
   background: rgba(15, 20, 28, .66); color: #fff; cursor: pointer; font-size: 13px; line-height: 1;

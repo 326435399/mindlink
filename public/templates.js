@@ -1,0 +1,189 @@
+// 个人场景内置模板：纯数据 + 纯函数（浏览器与 node 单测共用）
+// 每个模板是一棵树（topic / children），buildTemplateData 生成 MindElixir 的 data 结构（每次新 id，避免冲突）
+let idSeq = 0;
+function rid(prefix = 'n') {
+  idSeq += 1;
+  return `${prefix}${Date.now().toString(36)}${idSeq.toString(36)}${Math.random().toString(36).slice(2, 6)}`;
+}
+
+function toNode(spec, prefix) {
+  const node = { id: rid(prefix), topic: spec.topic };
+  if (spec.note) node.note = spec.note;
+  if (Array.isArray(spec.children) && spec.children.length) node.children = spec.children.map((c) => toNode(c, prefix));
+  return node;
+}
+
+export function buildTemplateData(tpl) {
+  const root = toNode({ topic: tpl.root || tpl.name, children: tpl.children || [] }, 'tpl');
+  return { nodeData: root, direction: 1 };
+}
+
+/** 内置个人模板（只放「结构 + 提示问题」，创建后随便改） */
+export const PERSONAL_TEMPLATES = [
+  {
+    id: 'book-note',
+    icon: '📚',
+    name: '读书笔记',
+    desc: '书名 / 核心观点 / 摘录 / 行动启发，适合拆书与书摘',
+    children: [
+      { topic: '书籍信息', children: [{ topic: '书名 / 作者' }, { topic: '为什么读这本书' }] },
+      { topic: '一句话总结' },
+      { topic: '核心观点', children: [{ topic: '观点 1', children: [{ topic: '论据 / 例子' }] }, { topic: '观点 2' }] },
+      { topic: '印象深刻的摘录', children: [{ topic: '原文：…（附页码）' }] },
+      { topic: '我的思考 / 反驳' },
+      { topic: '行动启发', children: [{ topic: '准备用到哪件事上' }] },
+      { topic: '延伸阅读' },
+    ],
+  },
+  {
+    id: 'course-note',
+    icon: '🎓',
+    name: '课程 / 讲座笔记',
+    desc: '课程目标 / 章节知识点 / 疑问 / 作业，可挂截图与视频',
+    children: [
+      { topic: '课程信息', children: [{ topic: '课程 / 讲师 / 日期' }, { topic: '学习目标' }] },
+      { topic: '章节 1：…', children: [{ topic: '知识点' }, { topic: '截图 / 素材' }] },
+      { topic: '章节 2：…' },
+      { topic: '疑问待查' },
+      { topic: '练习 / 作业' },
+      { topic: '学完后的总结' },
+    ],
+  },
+  {
+    id: 'exam-review',
+    icon: '📝',
+    name: '考试复习计划',
+    desc: '考纲 / 知识框架 / 错题 / 复习进度，适合考试与考证',
+    children: [
+      { topic: '考试信息', children: [{ topic: '考试时间 / 科目' }, { topic: '目标分数' }] },
+      { topic: '考纲范围', children: [{ topic: '科目 / 章节 → 重点 / 难点' }] },
+      { topic: '知识框架', children: [{ topic: '模块 1', children: [{ topic: '掌握程度' }, { topic: '易错点' }] }] },
+      { topic: '错题本', children: [{ topic: '题目 / 错因 / 正确思路' }] },
+      { topic: '复习计划', children: [{ topic: '第 1 轮：过一遍' }, { topic: '第 2 轮：刷题查漏' }, { topic: '第 3 轮：冲刺记忆' }] },
+    ],
+  },
+  {
+    id: 'skill-roadmap',
+    icon: '🧭',
+    name: '学习路线 / 技能树',
+    desc: '目标 → 阶段 → 资源 → 作品，适合学软件、转行、长期自学',
+    children: [
+      { topic: '目标', children: [{ topic: '想达到什么水平 / 用来做什么' }] },
+      { topic: '阶段 1：基础', children: [{ topic: '要掌握的知识点' }, { topic: '推荐资源（书 / 课 / 教程）' }, { topic: '练习作品' }] },
+      { topic: '阶段 2：进阶', children: [{ topic: '知识点 / 资源 / 作品' }] },
+      { topic: '阶段 3：实战', children: [{ topic: '项目 / 输出 / 复盘' }] },
+      { topic: '卡点与记录' },
+    ],
+  },
+  {
+    id: 'weekly-report',
+    icon: '🗒',
+    name: '周报 / 月报',
+    desc: '本周完成 / 进行中 / 问题风险 / 下周计划',
+    children: [
+      { topic: '本周完成', children: [{ topic: '事项 —— 结果 / 产出链接' }] },
+      { topic: '进行中', children: [{ topic: '事项 —— 进度 / 卡点' }] },
+      { topic: '问题与风险', children: [{ topic: '问题 —— 需要谁支持' }] },
+      { topic: '下周计划', children: [{ topic: '重点 1' }, { topic: '重点 2' }] },
+      { topic: '收获与复盘' },
+    ],
+  },
+  {
+    id: 'retro',
+    icon: '🔁',
+    name: '项目复盘',
+    desc: '目标 / 结果 / 做得好的 / 待改进 / 下次行动（SOP 化）',
+    children: [
+      { topic: '背景与目标', children: [{ topic: '原本想达成什么 / 衡量标准' }] },
+      { topic: '实际结果', children: [{ topic: '数据 / 结果与预期差距' }] },
+      { topic: '做得好的（保持）', children: [{ topic: '为什么有效 / 如何复用' }] },
+      { topic: '没做好的（原因）', children: [{ topic: '直接原因 / 根本原因' }] },
+      { topic: '下次怎么做', children: [{ topic: '可固化成清单 / SOP 的条目' }] },
+    ],
+  },
+  {
+    id: 'meeting',
+    icon: '🗣',
+    name: '会议纪要',
+    desc: '议题 / 结论 / 待办（谁·何时·交付） / 遗留问题',
+    children: [
+      { topic: '会议信息', children: [{ topic: '时间 / 参与人 / 主题' }] },
+      { topic: '议程与讨论', children: [{ topic: '议题 1 —— 要点 / 分歧' }] },
+      { topic: '结论 / 决定', children: [{ topic: '决定 —— 依据 / 影响范围' }] },
+      { topic: '待办事项', children: [{ topic: '谁 —— 做什么 —— 截止时间' }] },
+      { topic: '遗留问题 / 下次议程' },
+    ],
+  },
+  {
+    id: 'sop',
+    icon: '📋',
+    name: 'SOP / 工作清单',
+    desc: '适用场景 / 前置准备 / 操作步骤 / 检查项，重复的事照着做',
+    children: [
+      { topic: '适用范围与目标', children: [{ topic: '什么时候用 / 做到什么算完成' }] },
+      { topic: '前置准备', children: [{ topic: '工具 / 文件 / 权限' }] },
+      { topic: '操作步骤', children: [{ topic: '步骤 1', children: [{ topic: '要点 / 常见错误' }] }, { topic: '步骤 2' }] },
+      { topic: '完成检查清单（Checklist）' },
+      { topic: '异常处理', children: [{ topic: '遇到…怎么办' }] },
+    ],
+  },
+  {
+    id: 'decision',
+    icon: '⚖️',
+    name: '决策对比',
+    desc: '目标 / 方案优缺点 / 评分 / 最终决定与理由',
+    children: [
+      { topic: '要决定什么', children: [{ topic: '目标 / 约束条件（预算、时间、底线）' }] },
+      { topic: '方案 A', children: [{ topic: '优点' }, { topic: '缺点' }, { topic: '成本 / 风险' }] },
+      { topic: '方案 B', children: [{ topic: '优点' }, { topic: '缺点' }, { topic: '成本 / 风险' }] },
+      { topic: '评分对比', children: [{ topic: '维度 → 权重 → 得分' }] },
+      { topic: '决定与理由', children: [{ topic: '最终选哪个 / 什么情况下推翻' }] },
+    ],
+  },
+  {
+    id: 'travel',
+    icon: '✈️',
+    name: '旅行规划',
+    desc: '行程 / 交通住宿 / 预算 / 行李清单 / 回顾',
+    children: [
+      { topic: '行程概览', children: [{ topic: '目的地 / 天数 / 同行人 / 预算' }] },
+      { topic: '每日行程', children: [{ topic: 'Day 1', children: [{ topic: '景点 / 交通 / 餐饮' }] }] },
+      { topic: '交通与住宿', children: [{ topic: '机票 / 火车 / 酒店预订信息' }] },
+      { topic: '行前清单', children: [{ topic: '证件 / 衣物 / 药品 / 装备' }] },
+      { topic: '花费记录' },
+      { topic: '回来后的回顾 / 照片' },
+    ],
+  },
+  {
+    id: 'home-project',
+    icon: '🏠',
+    name: '装修 / 采购 / 生活项目',
+    desc: '需求 / 预算 / 清单 / 对比 / 进度 / 保修，装修、搬家、大件采购都能用',
+    children: [
+      { topic: '需求与约束', children: [{ topic: '想要什么 / 预算 / 截止时间' }] },
+      { topic: '清单与费用', children: [{ topic: '项目 —— 数量 / 预算 / 实际花费 / 购买链接' }] },
+      { topic: '方案 / 商家对比', children: [{ topic: '商家 A / B 报价、优缺点' }] },
+      { topic: '进度与联系人', children: [{ topic: '阶段 —— 负责人 / 电话 / 完成日期' }] },
+      { topic: '合同 / 保修 / 售后', children: [{ topic: '合同与发票存放位置 / 保修期' }] },
+      { topic: '踩坑记录' },
+    ],
+  },
+  {
+    id: 'year-goals',
+    icon: '🎯',
+    name: '年度目标 / 计划',
+    desc: '愿景 / 年度目标 / 季度拆解 / 每月行动 / 复盘',
+    children: [
+      { topic: '我的愿景（3 年后）' },
+      { topic: '年度目标', children: [{ topic: '目标 1 —— 衡量标准 / 截止日期' }, { topic: '目标 2' }] },
+      { topic: '季度拆解', children: [{ topic: 'Q1 关键任务' }, { topic: 'Q2' }, { topic: 'Q3' }, { topic: 'Q4' }] },
+      { topic: '每月行动 / 复盘', children: [{ topic: '1 月：做了什么 / 卡在哪里 / 下月调整' }] },
+      { topic: '年度总结' },
+    ],
+  },
+];
+
+/** 模板名（唯一 id）→ 模板 */
+export function findTemplate(id) {
+  return PERSONAL_TEMPLATES.find((t) => t.id === id) || null;
+}

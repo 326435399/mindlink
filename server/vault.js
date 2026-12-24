@@ -71,6 +71,18 @@ const ASSET_EXT_BY_MIME = {
   'video/x-ms-wmv': 'wmv',
   'video/x-flv': 'flv',
   'video/x-m4v': 'm4v',
+  'audio/mpeg': 'mp3',
+  'audio/mp3': 'mp3',
+  'audio/wav': 'wav',
+  'audio/x-wav': 'wav',
+  'audio/wave': 'wav',
+  'audio/mp4': 'm4a',
+  'audio/x-m4a': 'm4a',
+  'audio/aac': 'aac',
+  'audio/ogg': 'ogg',
+  'audio/flac': 'flac',
+  'audio/x-flac': 'flac',
+  'audio/opus': 'opus',
   'text/markdown': 'md',
   'text/x-markdown': 'md',
   'text/plain': 'txt',
@@ -89,6 +101,12 @@ const ASSET_MIME_BY_EXT = {
   mp4: 'video/mp4',
   webm: 'video/webm',
   m4v: 'video/x-m4v',
+  mp3: 'audio/mpeg',
+  wav: 'audio/wav',
+  m4a: 'audio/mp4',
+  aac: 'audio/aac',
+  flac: 'audio/flac',
+  opus: 'audio/opus',
   mov: 'video/quicktime',
   mkv: 'video/x-matroska',
   ts: 'video/mp2t',
@@ -98,7 +116,7 @@ const ASSET_MIME_BY_EXT = {
   wmv: 'video/x-ms-wmv',
   flv: 'video/x-flv',
   ogv: 'video/ogg',
-  ogg: 'video/ogg',
+  ogg: 'audio/ogg',
   '3gp': 'video/3gpp',
   mpg: 'video/mpeg',
   mpeg: 'video/mpeg',
@@ -119,10 +137,12 @@ const DOC_KIND_BY_EXT = {
 };
 const VIDEO_EXTS = new Set([
   'mp4', 'webm', 'm4v', 'mov', 'mkv', 'ts', 'm2ts', 'mts', 'avi',
-  'wmv', 'flv', 'ogv', 'ogg', '3gp', 'mpg', 'mpeg',
+  'wmv', 'flv', 'ogv', '3gp', 'mpg', 'mpeg',
 ]);
 // 浏览器 <video> 原生可播放的容器：其它视频在服务端用 ffmpeg 转成 mp4（H.264 + AAC）
-const BROWSER_VIDEO_EXTS = new Set(['mp4', 'webm', 'ogv', 'ogg', 'm4v', '3gp']);
+const BROWSER_VIDEO_EXTS = new Set(['mp4', 'webm', 'ogv', 'm4v', '3gp']);
+// 音频素材（学习/听课录音等）：浏览器 <audio> 直接播放，不转码
+const AUDIO_EXTS = new Set(['mp3', 'wav', 'm4a', 'aac', 'ogg', 'flac', 'opus']);
 const IMAGE_MAX_W = 280;
 const IMAGE_MAX_H = 240;
 
@@ -774,7 +794,7 @@ export class Vault {
     if (!ASSET_MIME_BY_EXT[ext]) ext = normalizeExt(ASSET_EXT_BY_MIME[String(mime).toLowerCase()] || '');
     if (!ASSET_MIME_BY_EXT[ext]) {
       throw new Error(
-        `不支持的文件类型：${mime || ext || '未知'}（支持 png / jpg / gif / webp / svg / bmp / mp4 / webm / mkv / ts / avi / mov / flv / wmv 等常见视频 / md / txt / pdf / docx / doc）`
+        `不支持的文件类型：${mime || ext || '未知'}（支持 png / jpg / gif / webp / svg / bmp / mp4 / webm / mkv / ts / avi / mov / flv / wmv 等常见视频 / mp3 / wav / m4a / aac / ogg / flac 音频 / md / txt / pdf / docx / doc）`
       );
     }
     const hash = crypto.createHash('sha256').update(buffer).digest('hex').slice(0, 20);
@@ -785,6 +805,7 @@ export class Vault {
       atomicWriteFileSync(full, buffer);
     }
     const isVideo = VIDEO_EXTS.has(ext);
+    const isAudio = AUDIO_EXTS.has(ext);
     const docKind = DOC_KIND_BY_EXT[ext] || '';
     const result = {
       url: `/assets/${fileName}`,
@@ -792,11 +813,12 @@ export class Vault {
       size: buffer.length,
       mime: ASSET_MIME_BY_EXT[ext],
       fileName,
-      kind: isVideo ? 'video' : docKind ? 'document' : 'image',
+      kind: isVideo ? 'video' : isAudio ? 'audio' : docKind ? 'document' : 'image',
     };
     if (isVideo) result.playable = BROWSER_VIDEO_EXTS.has(ext);
+    if (isAudio) result.playable = true;
     if (docKind) result.docKind = docKind;
-    if (!isVideo && !docKind) {
+    if (!isVideo && !isAudio && !docKind) {
       const dims = imageDimensions(buffer, ext) || { width: 240, height: 160 };
       const display = fitImageSize(dims.width, dims.height) || { width: 240, height: 160 };
       result.naturalWidth = dims.width;
@@ -823,6 +845,7 @@ export class Vault {
       );
     }
     const isVideo = VIDEO_EXTS.has(ext);
+    const isAudio = AUDIO_EXTS.has(ext);
     const needsTranscode = isVideo && !BROWSER_VIDEO_EXTS.has(ext);
     if (needsTranscode) {
       const buf = fs.readFileSync(tempPath);
@@ -851,11 +874,12 @@ export class Vault {
       size: fileSize,
       mime: ASSET_MIME_BY_EXT[ext],
       fileName,
-      kind: isVideo ? 'video' : docKind ? 'document' : 'image',
+      kind: isVideo ? 'video' : isAudio ? 'audio' : docKind ? 'document' : 'image',
     };
     if (isVideo) result.playable = BROWSER_VIDEO_EXTS.has(ext);
+    if (isAudio) result.playable = true;
     if (docKind) result.docKind = docKind;
-    if (!isVideo && !docKind) {
+    if (!isVideo && !isAudio && !docKind) {
       const buf = fs.readFileSync(full);
       const dims = imageDimensions(buf, ext) || { width: 240, height: 160 };
       const display = fitImageSize(dims.width, dims.height) || { width: 240, height: 160 };

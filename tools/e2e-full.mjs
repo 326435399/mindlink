@@ -2278,7 +2278,7 @@ async function main() {
         sep: document.querySelectorAll('.file-menu .dm-sep').length,
         text: document.querySelector('.file-menu')?.textContent || '',
       }));
-      assert(fm.open && fm.items.map((i) => i.id).join(',') === 'new,open,import,save,saveas,history,trash' && fm.sep >= 2 && fm.items.every((i) => i.desc), 'File 菜单项不完整（应为 新建 / 打开 / 导入 XMind / 保存 / 另存为 / 历史版本 / 回收站）：' + JSON.stringify(fm));
+      assert(fm.open && fm.items.map((i) => i.id).join(',') === 'new,template,open,import,save,saveas,history,trash' && fm.sep >= 2 && fm.items.every((i) => i.desc), 'File 菜单项不完整（应为 新建 / 从模板新建 / 打开 / 导入 XMind / 保存 / 另存为 / 历史版本 / 回收站）：' + JSON.stringify(fm));
       assert(!/导出全部|export/i.test(fm.text) && !fm.items.some((i) => i.id === 'export'), '「导出全部」已移除，不应出现在 File 菜单：' + fm.text);
       assert(fm.items.find((i) => i.id === 'open').key === 'Ctrl+O' && fm.items.find((i) => i.id === 'save').key === 'Ctrl+S' && fm.items.find((i) => i.id === 'saveas').key === 'Ctrl+Shift+S', 'File 菜单快捷键标注缺失：' + JSON.stringify(fm.items.map((i) => [i.id, i.key])));
       // Esc 关闭菜单；点外面关闭菜单

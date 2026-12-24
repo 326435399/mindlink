@@ -69,7 +69,7 @@ const MATERIAL_DEFS = [
     activation: { click: MATERIAL_ACTIONS.INLINE },
     file: {
       mimePrefix: 'video/',
-      exts: ['mp4', 'webm', 'm4v', 'mov', 'mkv', 'ts', 'm2ts', 'mts', 'avi', 'wmv', 'flv', 'ogv', 'ogg', '3gp', 'mpg', 'mpeg'],
+      exts: ['mp4', 'webm', 'm4v', 'mov', 'mkv', 'ts', 'm2ts', 'mts', 'avi', 'wmv', 'flv', 'ogv', '3gp', 'mpg', 'mpeg'],
     },
     docTitle: (item) => item.name || '视频',
     buildDocSpec(item, extra = {}) {
@@ -77,6 +77,25 @@ const MATERIAL_DEFS = [
         docKind: 'video',
         title: item.name || '视频',
         item: { kind: 'video', url: item.url, name: item.name || '', size: item.size || 0 },
+        ...extra,
+      };
+    },
+  },
+  {
+    kind: 'audio',
+    label: '音频',
+    icon: '🎵',
+    docKind: 'audio',
+    group: 'media',
+    // 音频单击在节点内嵌 <audio controls> 播放；Shift+单击 / ⤢ / 右键「在资料窗口播放」进资料窗口
+    activation: { click: MATERIAL_ACTIONS.INLINE },
+    file: { mimePrefix: 'audio/', exts: ['mp3', 'wav', 'm4a', 'aac', 'ogg', 'flac', 'opus'] },
+    docTitle: (item) => item.name || '音频',
+    buildDocSpec(item, extra = {}) {
+      return {
+        docKind: 'audio',
+        title: item.name || '音频',
+        item: { kind: 'audio', url: item.url, name: item.name || '', size: item.size || 0 },
         ...extra,
       };
     },

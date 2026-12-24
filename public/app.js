@@ -11,6 +11,7 @@ import {
   diffRuns,
 } from '/static/rich-runs.js';
 import { assetPathOf, openWithSystemApp } from '/static/open-utils.js';
+import { PERSONAL_TEMPLATES, buildTemplateData } from '/static/templates.js';
 import { createDock } from '/static/dock.js';
 import {
   MATERIAL_ACTIONS,
@@ -93,9 +94,11 @@ const els = {
   // 视频与文档附件
   mediaList: $('mediaList'),
   btnPickVideo: $('btnPickVideo'),
+  btnPickAudio: $('btnPickAudio'),
   btnPickDoc: $('btnPickDoc'),
   btnAddUrl: $('btnAddUrl'),
   videoFileInput: $('videoFileInput'),
+  audioFileInput: $('audioFileInput'),
   docFileInput: $('docFileInput'),
   // 富文本右键菜单
   richMenu: $('richMenu'),
@@ -2048,6 +2051,25 @@ function isVideoFile(file) {
   return classifyMaterialFile(file)?.kind === 'video';
 }
 
+function isAudioFile(file) {
+  return classifyMaterialFile(file)?.kind === 'audio';
+}
+
+async function attachAudioToNode(nodeId, file) {
+  if (!file) return;
+  if (!isAudioFile(file)) {
+    toast('请选择音频文件（支持 mp3 / wav / m4a / aac / ogg / flac / opus）');
+    return;
+  }
+  try {
+    const saved = await uploadAssetFile(file);
+    const item = { kind: 'audio', url: saved.url, name: saved.name || file.name || 'audio.mp3', size: saved.size || file.size || 0 };
+    await addMediaAndSave(nodeId, item, '已添加音频：单击节点内播放 · Shift+单击 / ⤢ 在资料窗口播放 · 右键可用默认程序打开');
+  } catch (err) {
+    toast('音频添加失败：' + (err.message || err));
+  }
+}
+
 function makeVideoFallback(item) {
   const fb = make('div', 'ml-video-fallback');
   fb.appendChild(document.createTextNode(`浏览器无法直接解码这个视频${item.name ? '（' + item.name + '）' : ''}。`));
@@ -2386,6 +2408,28 @@ function renderDocPanel(panel, body) {
     video.addEventListener('error', () => { wrap.classList.add('video-failed'); fb.classList.remove('hidden'); });
     root.appendChild(wrap);
     root.appendChild(make('div', 'docp-hint', '可拖标题栏移动 / 拖边框缩放 / 拖到主窗口边缘分屏 · 右键：更多'));
+    wrap.addEventListener('contextmenu', (e) => {
+      e.preventDefault();
+      e.stopPropagation();
+      openAssetMenu({ item, fromModal: true }, e.clientX, e.clientY);
+    });
+    return;
+  }
+
+  if (p.docKind === 'audio') {
+    const item = p.item || { kind: 'audio', url: p.src || '', name: title };
+    const audio = document.createElement('audio');
+    audio.className = 'docp-audio';
+    audio.controls = true;
+    audio.autoplay = true;
+    audio.src = item.url;
+    docToolbar(root, panel, [
+      { label: '↗ 用系统默认程序打开', title: '用系统默认程序打开原音频（右键菜单也可）', onClick: () => openExternally(item.url, title) },
+    ]);
+    const wrap = make('div', 'docp-stage docp-video-stage');
+    wrap.appendChild(audio);
+    root.appendChild(wrap);
+    root.appendChild(make('div', 'docp-hint', '音频 · 内嵌播放 · 右键：更多'));
     wrap.addEventListener('contextmenu', (e) => {
       e.preventDefault();
       e.stopPropagation();
@@ -3166,6 +3210,34 @@ function renderNodeMedia(el, node) {
         openMaterialInDoc(item);
       });
       wrap.appendChild(expand);
+      box.appendChild(wrap);
+    } else if (def.docKind === 'audio') {
+      const wrap = make('div', 'ml-video-wrap ml-audio-wrap');
+      wrap.__mlItem = item;
+      wrap.title = materialInteractionHint(item) + ' · 右键：资料窗口播放 / 默认程序打开';
+      const audio = document.createElement('audio');
+      audio.src = item.url;
+      audio.controls = true;
+      audio.preload = 'metadata';
+      audio.title = item.name || '音频';
+      wrap.appendChild(audio);
+      const expand = make('button', 'ml-expand', '⤢');
+      expand.type = 'button';
+      expand.title = '在资料窗口里播放（Shift+单击音频同效）';
+      expand.addEventListener('click', (e) => {
+        e.preventDefault();
+        e.stopPropagation();
+        try { audio.pause(); } catch { /* ignore */ }
+        openMaterialInDoc(item);
+      });
+      wrap.appendChild(expand);
+      wrap.addEventListener('click', (e) => {
+        if (!e.shiftKey || e.target.closest?.('.ml-expand')) return;
+        e.preventDefault();
+        e.stopPropagation();
+        try { audio.pause(); } catch { /* ignore */ }
+        openMaterialInDoc(item);
+      }, true);
       box.appendChild(wrap);
     } else if (def.docKind === 'url') {
       const card = make('div', 'ml-link-card');
@@ -4115,6 +4187,45 @@ async function createNewMap() {
   }
 }
 
+// ---------------- 从模板新建（个人场景模板库，见 /static/templates.js） ----------------
+async function createMapFromTemplate(tpl) {
+  try {
+    await flushSave();
+    const meta = await api('/api/maps', jsonOptions('POST', { title: tpl.name }));
+    const data = buildTemplateData(tpl);
+    await api(`/api/maps/${meta.id}`, jsonOptions('PUT', { title: tpl.name, data, links: {} }));
+    closeListDialog();
+    await loadMaps();
+    await openMap(meta.id, { pushHistory: true });
+    toast(`已从模板创建：${tpl.icon || ''} ${tpl.name}`.trim());
+  } catch (err) {
+    toast('创建失败：' + (err?.message || err));
+  }
+}
+
+function openTemplateDialog() {
+  closeListDialog();
+  const list = openListDialog({
+    id: 'templateModal',
+    ariaLabel: '从模板新建',
+    heading: `从模板新建 Neuron（${PERSONAL_TEMPLATES.length} 个）`,
+    hint: '选一个个人场景模板，会新建并打开一张脑图（当前打开的 Neuron 不受影响）；模板里的提示文字都可以直接改。',
+  });
+  for (const tpl of PERSONAL_TEMPLATES) {
+    const row = make('div', 'trash-row');
+    const info = make('div', 'trash-info');
+    info.appendChild(make('div', 'trash-title', `${tpl.icon || '🧩'} ${tpl.name}`));
+    info.appendChild(make('div', 'trash-meta', tpl.desc));
+    row.appendChild(info);
+    const btn = make('button', 'btn trash-restore', '使用');
+    btn.type = 'button';
+    btn.dataset.template = tpl.id;
+    btn.addEventListener('click', () => { btn.disabled = true; createMapFromTemplate(tpl).finally(() => { btn.disabled = false; }); });
+    row.appendChild(btn);
+    list.appendChild(row);
+  }
+}
+
 async function importXmindFile(file) {
   try {
     await flushSave();
@@ -4680,6 +4791,7 @@ let fileMenuEl = null;
 function fileMenuItems() {
   return [
     { id: 'new', icon: '🆕', label: '新建脑图', desc: '新建一张空白 Neuron（应用内对话框，默认取库）', run: () => createNewMap() },
+    { id: 'template', icon: '🧩', label: '从模板新建…', desc: '用现成模板快速开始（读书笔记 / 周报 / 复盘 / 会议纪要 / 旅行规划 等）', run: () => openTemplateDialog() },
     { id: 'open', icon: '📂', label: '打开 .lcyx / 备份…', desc: '打开单文件 .lcyx（兼容旧 .neuron / .mlpack 备份）', key: 'Ctrl+O', run: () => openNeuronFile() },
     { id: 'import', icon: '📥', label: '导入 XMind…', desc: '导入 .xmind 文件（每张画布变成一张脑图）', run: () => pickXmindFile() },
     { sep: true },
@@ -6849,6 +6961,20 @@ function bindEvents() {
     els.videoFileInput.value = '';
     if (file && target) attachVideoToNode(target, file);
   });
+  let audioTargetId = null;
+  els.btnPickAudio.addEventListener('click', () => {
+    if (!state.selectedNodeId) return;
+    audioTargetId = state.selectedNodeId;
+    els.audioFileInput.value = '';
+    els.audioFileInput.click();
+  });
+  els.audioFileInput.addEventListener('change', () => {
+    const file = els.audioFileInput.files?.[0];
+    const target = audioTargetId;
+    audioTargetId = null;
+    els.audioFileInput.value = '';
+    if (file && target) attachAudioToNode(target, file);
+  });
   let docTargetId = null;
   els.btnPickDoc.addEventListener('click', () => {
     if (!state.selectedNodeId) return;
@@ -7087,6 +7213,7 @@ function bindEvents() {
     for (const file of all.slice(0, 6)) {
       if (isImageFile(file)) attachImageToNode(nodeId, file);
       else if (isVideoFile(file)) attachVideoToNode(nodeId, file);
+      else if (isAudioFile(file)) attachAudioToNode(nodeId, file);
       else if (isDocFile(file)) attachDocToNode(nodeId, file);
       else toast(`不支持的文件：${file.name}`);
     }

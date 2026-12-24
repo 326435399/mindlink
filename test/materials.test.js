@@ -138,35 +138,35 @@ test('拖拽载荷与资料窗口规格：所有类型均可拖入资料窗口�
 
 test('扩展新资料类型：注册后自动获得识别 / 策略 / 拖拽 / 资料窗口规格', () => {
   registerMaterial({
-    kind: 'audio',
-    label: '音频',
-    icon: '🎵',
+    kind: 'archive',
+    label: '压缩包',
+    icon: '🗜',
     docKind: 'doc',
     group: 'media',
-    file: { mimePrefix: 'audio/', exts: ['mp3', 'wav', 'm4a', 'flac', 'aac', 'ogg'] },
+    file: { mimePrefix: 'application/x-archive', exts: ['arc'] },
   });
   try {
-    assert(materialKinds().includes('audio'));
-    assert.equal(classifyMaterialFile({ name: '录音.m4a' })?.kind, 'audio');
-    assert.equal(classifyMaterialFile({ name: 'x.bin', type: 'audio/mpeg' })?.kind, 'audio');
-    assert.equal(materialLabel('audio'), '音频');
-    assert.equal(materialIcon({ kind: 'audio' }), '🎵');
-    assert.equal(resolveMaterialAction('audio', 'click'), 'doc');
-    assert.equal(resolveMaterialAction('audio', 'modified'), 'doc');
-    assert.equal(resolveMaterialAction('audio', 'drop'), 'none');
-    const spec = materialDocSpec({ kind: 'audio', url: '/assets/录音.m4a', name: '录音.m4a' });
+    assert(materialKinds().includes('archive'));
+    assert.equal(classifyMaterialFile({ name: 'test.arc' })?.kind, 'archive');
+    assert.equal(classifyMaterialFile({ name: 'x.bin', type: 'application/x-archive' })?.kind, 'archive');
+    assert.equal(materialLabel('archive'), '压缩包');
+    assert.equal(materialIcon({ kind: 'archive' }), '🗜');
+    assert.equal(resolveMaterialAction('archive', 'click'), 'doc');
+    assert.equal(resolveMaterialAction('archive', 'modified'), 'doc');
+    assert.equal(resolveMaterialAction('archive', 'drop'), 'none');
+    const spec = materialDocSpec({ kind: 'archive', url: '/assets/test.arc', name: 'test.arc' });
     assert.equal(spec.docKind, 'doc');
-    assert.equal(spec.item.kind, 'audio');
+    assert.equal(spec.item.kind, 'archive');
     assert(spec.title);
     // 同名注册覆盖（例如给新类型自定义「点击内嵌播放」）
     registerMaterial({
-      kind: 'audio', label: '音频', icon: '🎵', docKind: 'doc',
+      kind: 'archive', label: '压缩包', icon: '🗜', docKind: 'doc',
       activation: { click: 'inline' },
     });
-    assert.equal(resolveMaterialAction('audio', 'click'), 'inline');
+    assert.equal(resolveMaterialAction('archive', 'click'), 'inline');
   } finally {
     registerMaterial({
-      kind: 'audio', label: '音频(停用)', icon: '🎵', docKind: 'doc',
+      kind: 'archive', label: '压缩包(停用)', icon: '🗜', docKind: 'doc',
       file: { exts: [] }, // 清空匹配规则，避免影响其它测试
     });
   }
