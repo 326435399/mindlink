@@ -739,10 +739,15 @@ async function main() {
     assert(ctx.nodeId === targetNodeId, `跳转目标不对 ${ctx.nodeId} vs ${target}`);
     assert(ctx.mapTitle !== '测试主视图', '未跳到目标知识图谱：' + ctx.mapTitle);
     const jumpedTitle = ctx.mapTitle;
+    // 跨图跳转记录来源文件（jumpFrom）：星空图谱据此把来源文件当父星图
+    const jf = await page.evaluate(() => window.__mindlink?.state?.jumpFrom || null);
+    assert(jf === ids.mainTest, '跨图跳转应把来源文件记为 jumpFrom：' + jf + ' 应为 ' + ids.mainTest);
     await page.click('#btnBack');
     await page.waitForFunction((id) => window.MindLinkHost?.getContext?.()?.mapId === id, { timeout: 10000 }, ids.mainTest);
     await sleep(500);
-    return `目标 ${jumpedTitle} · 跳转与后退正常`;
+    const jfBack = await page.evaluate(() => window.__mindlink?.state?.jumpFrom || null);
+    assert(jfBack === null, '后退回来源文件后应清掉 jumpFrom：' + jfBack);
+    return `目标 ${jumpedTitle} · 跳转与后退正常（jumpFrom 记录并清除）`;
   });
   await step('C9', 'XMind 粘贴带图片（真实 IndexedDB 缓存格式）', async () => {
     await page.waitForFunction(() => {
@@ -4561,7 +4566,7 @@ async function main() {
           hasVisibleDesc: Boolean(m.querySelector('.fm-desc')),
         };
       });
-      assert(menu && menu.builtin.length === 15, '内置模板条目数不对（应为 15 个，含视频/音频/文档三个媒体模板）：' + JSON.stringify(menu));
+      assert(menu && menu.builtin.length === 13, '内置模板条目数不对（应为 13 个 = 原有 12 个 + 视频学习模板；音频 / 文档模板已移除）：' + JSON.stringify(menu));
       assert(menu.hasEmpty && menu.hasSave && menu.del === 0, '自定义模板空态 / 保存入口不对：' + JSON.stringify(menu));
       assert(/ui-[a-z-]+\.png/.test(menu.firstIcon || ''), '模板菜单行缺少 soft-clay 图标：' + menu.firstIcon);
       assert(menu.firstTitle.length > 4 && !menu.hasVisibleDesc, '模板行说明应只在鼠标悬停时显示（data-tip，不常驻 fm-desc）：' + JSON.stringify(menu));
@@ -4579,36 +4584,45 @@ async function main() {
       const madeBook = (list1.maps || []).find((m) => m.title === '读书笔记');
       assert(madeBook && madeBook.nodeCount >= 10, '内置模板新图未落盘：' + JSON.stringify(madeBook));
 
-      // 3b) 媒体资源模板：文档精读（自带示例 MD + 视频 + 音频）→ 新图直接渲染出文档卡片 / 视频 / 音频，且资源可访问
-      await p.click('#btnTemplate'); await sleep(300);
-      await p.click('#tm-builtin-doc-reading');
-      await p.waitForFunction(() => document.getElementById('mapTitle')?.textContent === '文档精读（MD / PDF）', { timeout: 15000 });
-      await sleep(900);
-      const mediaTpl = await p.evaluate(() => ({
-        docs: document.querySelectorAll('#map .ml-doc-chip').length,
-        videos: document.querySelectorAll('#map .ml-video-wrap video').length,
-        audios: document.querySelectorAll('#map .ml-audio-wrap audio').length,
-        nodes: document.querySelectorAll('#map .me-tpc').length,
-        title: document.getElementById('mapTitle')?.textContent || '',
-      }));
-      assert(mediaTpl.title === '文档精读（MD / PDF）' && mediaTpl.docs >= 1 && mediaTpl.videos >= 1 && mediaTpl.audios >= 1, '媒体模板应自带并渲染 文档 / 视频 / 音频 三类资源：' + JSON.stringify(mediaTpl));
+      // 3b) 视频学习模板（新增模板里唯一保留的）：示例视频拆成 0–1 秒 / 1–2 秒两个片段子节点，两段各有视频感受
+      await p.click('#btnTemplate'); await sleep(350);
+      const tplBuiltinIds = await p.evaluate(() => [...document.querySelectorAll('.template-menu .fm-row')].map((r) => r.id));
+      assert(tplBuiltinIds.includes('tm-builtin-video-note') && !tplBuiltinIds.includes('tm-builtin-audio-note') && !tplBuiltinIds.includes('tm-builtin-doc-reading'), '模板菜单应只保留视频学习（去掉音频 / 文档精读）：' + JSON.stringify(tplBuiltinIds));
+      await p.click('#tm-builtin-video-note');
+      await p.waitForFunction(() => document.getElementById('mapTitle')?.textContent === '视频学习笔记', { timeout: 15000 });
+      await sleep(1300);
+      const videoTpl = await p.evaluate(() => {
+        const chips = [...document.querySelectorAll('#map .vclip-chip')].map((c) => c.textContent.replace(/\s+/g, ' ').trim());
+        const texts = [...document.querySelectorAll('#map .me-tpc')].map((t) => t.textContent.replace(/\s+/g, ' ').trim());
+        return {
+          title: document.getElementById('mapTitle')?.textContent || '',
+          videos: document.querySelectorAll('#map .ml-video-wrap video').length,
+          clips: chips.length,
+          chips,
+          hasClip1Node: texts.some((t) => /片段 1（0:00–0:01）/.test(t)),
+          hasClip2Node: texts.some((t) => /片段 2（0:01–0:02）/.test(t)),
+          feel1: texts.some((t) => /视频感受：0–1 秒/.test(t)),
+          feel2: texts.some((t) => /视频感受：1–2 秒/.test(t)),
+          docs: document.querySelectorAll('#map .ml-doc-chip').length,
+          audios: document.querySelectorAll('#map .ml-audio-wrap audio').length,
+        };
+      });
+      assert(videoTpl.title === '视频学习笔记' && videoTpl.videos === 3, '视频学习模板应渲染 1 个原视频 + 2 个片段视频：' + JSON.stringify(videoTpl));
+      assert(videoTpl.clips === 2 && videoTpl.chips.some((c) => /0:00–0:01/.test(c)) && videoTpl.chips.some((c) => /0:01–0:02/.test(c)), '应有两个片段卡片（0:00–0:01 / 0:01–0:02）：' + JSON.stringify(videoTpl));
+      assert(videoTpl.hasClip1Node && videoTpl.hasClip2Node && videoTpl.feel1 && videoTpl.feel2 && videoTpl.docs === 0 && videoTpl.audios === 0, '片段子节点与视频感受不完整 / 不应出现文档或音频：' + JSON.stringify(videoTpl));
       const listMedia = await mutApi('/api/maps');
-      const madeMedia = (listMedia.maps || []).find((m) => m.title === '文档精读（MD / PDF）');
-      const mediaRec = madeMedia ? await apiMap(mutApi, madeMedia.id) : null;
-      const mediaUrls = [];
-      JSON.stringify(mediaRec?.data || '').replace(/"url":"(\/assets\/[^"]+)"/g, (_, u) => { if (!mediaUrls.includes(u)) mediaUrls.push(u); return _; });
-      assert(mediaUrls.length >= 3, '媒体模板新图应自带 3 个示例资源（视频 / 音频 / MD）：' + JSON.stringify(mediaUrls));
-      const mediaTypes = [];
-      for (const u of mediaUrls) { const r = await fetch(mutBase + u); mediaTypes.push((r.headers.get('content-type') || '').split(';')[0]); assert(r.status === 200, '示例资源打不开：' + u + ' ' + r.status); }
-      assert(mediaTypes.some((t) => /^video\//.test(t)) && mediaTypes.some((t) => /^audio\//.test(t)) && mediaTypes.some((t) => /markdown|text\//.test(t)), '示例资源 MIME 不完整：' + JSON.stringify(mediaTypes));
-
-      // 3c) 音频 / 视频 模板也能建：音视频模板的示例资源一并可用
-      await p.click('#btnTemplate'); await sleep(300);
-      await p.click('#tm-builtin-audio-note');
-      await p.waitForFunction(() => document.getElementById('mapTitle')?.textContent === '音频课程 / 播客笔记', { timeout: 15000 });
-      await sleep(900);
-      const audioTpl = await p.evaluate(() => ({ audio: document.querySelectorAll('#map .ml-audio-wrap audio').length, doc: document.querySelectorAll('#map .ml-doc-chip').length }));
-      assert(audioTpl.audio >= 1 && audioTpl.doc >= 1, '音频模板应带示例音频与文字稿 MD：' + JSON.stringify(audioTpl));
+      const madeVideo = (listMedia.maps || []).find((m) => m.title === '视频学习笔记');
+      const videoRec = madeVideo ? await apiMap(mutApi, madeVideo.id) : null;
+      const vNode = (videoRec?.data?.nodeData?.children || []).find((n) => (n.media || []).some((m) => m.kind === 'video' && !m.clip));
+      const vClips = (vNode?.children || []).filter((n) => (n.media || []).some((m) => m.clip));
+      assert(vNode && vClips.length === 2, '新图数据里视频素材下应有 2 个片段子节点：' + JSON.stringify(vNode?.children?.map((n) => n.topic)));
+      assert(JSON.stringify(vClips.map((n) => n.media[0].clip)) === JSON.stringify([{ start: 0, end: 1 }, { start: 1, end: 2 }]), '片段区间应为 0–1 / 1–2 秒：' + JSON.stringify(vClips.map((n) => n.media[0].clip)));
+      assert(vClips.every((n) => n.media[0].url === vNode.media[0].url), '两个片段应共用同一份原视频（不复制视频）');
+      assert(vClips.every((n) => (n.children || []).some((c) => /视频感受/.test(c.topic))), '每个片段下都应写视频感受：' + JSON.stringify(vClips.map((n) => n.children?.map((c) => c.topic))));
+      const videoUrl = vNode.media[0].url;
+      const videoRes = await fetch(mutBase + videoUrl);
+      assert(videoRes.status === 200 && /^video\//.test(videoRes.headers.get('content-type') || ''), '示例视频资源不可访问：' + videoRes.status + ' ' + videoUrl);
+      const mediaTypes = ['video/mp4'];
 
       // 4) 回到源图 → 模板 ▾ → 保存当前为自定义模板… → 输入名称 → 落盘（4 节点、去附件/学习进度、保留标签/重要程度/备注）
       await p.goto(`${mutBase}/?mapId=${seeded.id}`, { waitUntil: 'domcontentloaded' });
@@ -4682,12 +4696,12 @@ async function main() {
       assert(stillThere && stillThere.nodeCount === 4, '删除模板误伤已创建的新图');
       await p.keyboard.press('Escape'); await sleep(150);
       assert(await p.evaluate(() => !document.querySelector('.template-menu')), 'Esc 未关闭模板菜单');
-      return `界面图标全换 soft-clay ✓ · 模板 ▾ 内置 15 个（含视频/音频/MD 文档三个带示例资源的模板，从文件菜单也能开）· 内置「读书笔记」新建 ${built.nodes} 节点 · 媒体模板实渲染 文档${mediaTpl.docs}/视频${mediaTpl.videos}/音频${mediaTpl.audios} + 资源可访问 ${mediaTypes.join('/')} · 保存自定义模板「${tplName}」（4 节点，保留 priority/iconTags/note/links，去掉 study）· 自定义新建换新 ID + 内部链接 ${newMeta.id.slice(0, 6)}…:${nSub.id.slice(0, 6)}… 重映射 + 外部链接保留 · 删除模板回空态`;
+      return `界面图标全换 soft-clay ✓ · 模板 ▾ 内置 13 个（新增模板只保留视频学习）· 内置「读书笔记」新建 ${built.nodes} 节点 · 视频学习模板实渲染 ${videoTpl.videos} 个视频（原视频 + 片段 0–1 秒 / 1–2 秒，${videoTpl.clips} 个片段卡片，两段各有视频感受）+ 示例视频可访问 ${mediaTypes.join('/')} · 保存自定义模板「${tplName}」（4 节点，保留 priority/iconTags/note/links，去掉 study）· 自定义新建换新 ID + 内部链接 ${newMeta.id.slice(0, 6)}…:${nSub.id.slice(0, 6)}… 重映射 + 外部链接保留 · 删除模板回空态`;
     } finally {
       await p.close().catch(() => {});
       await mutApi('/api/templates').then((r) => { for (const t of r.templates || []) mutApi('/api/templates/' + encodeURIComponent(t.id), { method: 'DELETE' }).catch(() => {}); }).catch(() => {});
       const list = await mutApi('/api/maps').catch(() => ({ maps: [] }));
-      const titles = new Set(['读书笔记', '文档精读（MD / PDF）', '音频课程 / 播客笔记', '视频学习笔记', srcTitle]);
+      const titles = new Set(['读书笔记', '视频学习笔记', srcTitle]);
       for (const m of list.maps || []) {
         if (titles.has(m.title) || m.title.startsWith('验收自定义模板-')) await mutApi('/api/maps/' + m.id, { method: 'DELETE' }).catch(() => {});
       }
@@ -4804,6 +4818,53 @@ async function main() {
       return { color: core?.color || '', r: core?.r || 0, maxKidR: Math.max(...kids.map((n) => n.r)), anyKidSame: kids.some((n) => n.color === '#e8792b'), stats: document.getElementById('gStats').textContent };
     });
     assert(fileParent.color === '#e8792b' && fileParent.maxKidR < fileParent.r && fileParent.maxKidR <= 12 && !fileParent.anyKidSame && /父星图/.test(fileParent.stats), '当前文件星系父星图应为橘黄色且关联文件星更小：' + JSON.stringify(fileParent));
+
+    // 2b) 带跳转来源 from：来源文件当父星图（橙色大星居中），当前文件当子星图，其余关联文件当孙星图
+    const originMeta = await p2.evaluate(() => {
+      const ms = window.__neuronGraph.state.data.maps.slice().sort((a, b) => (b.weight - a.weight) || String(a.title).localeCompare(String(b.title), 'zh'));
+      return { id: ms[0].id, title: ms[0].title };
+    });
+    const po = await newPage(`${realBase}/graph?mapId=${maya.id}&from=${originMeta.id}`);
+    await po.waitForFunction(() => window.__neuronGraph?.data?.scope === 'file' && window.__neuronGraph.state.fromMapId === new URLSearchParams(location.search).get('from'), { timeout: 20000 });
+    await sleep(900);
+    const orig = await po.evaluate((mayaId) => {
+      const g = window.__neuronGraph;
+      const ns = g.state.nodes;
+      const origin = ns.find((n) => n.isOrigin);
+      const cur = ns.find((n) => n.isCurrent);
+      const kids = ns.filter((n) => n.isGrandchild);
+      const dist = (a, b) => Math.round(Math.hypot(a.x - b.x, a.y - b.y));
+      return {
+        from: g.state.fromMapId,
+        origin: origin ? { id: origin.id, mapId: origin.mapId, color: origin.color, r: origin.r, isCenter: Boolean(origin.isCenter), x: origin.x, y: origin.y, sub: document.getElementById('gStats').textContent } : null,
+        cur: cur ? { id: cur.id, mapId: cur.mapId, color: cur.color, r: cur.r, isCenter: Boolean(cur.isCenter), x: cur.x, y: cur.y, isCurrent: Boolean(cur.isCurrent) } : null,
+        kids: kids.map((n) => ({ id: n.id, r: n.r, color: n.color, parentId: n.parentId, dCur: dist(n, cur || { x: 0, y: 0 }), mapId: n.mapId })),
+        rel: g.state.data.maps.length,
+        edges: g.state.edges.length,
+        sel: g.state.selectedKey,
+        stats: document.getElementById('gStats').textContent,
+        detail: document.getElementById('gDetail').textContent.slice(0, 120),
+        crumbs: g.crumbKinds(),
+        url: location.search,
+      };
+    }, maya.id);
+    assert(orig.from === originMeta.id && orig.origin && orig.cur, 'from 模式未建立父星图 / 当前文件节点：' + JSON.stringify(orig));
+    assert(orig.origin.mapId === originMeta.id && orig.origin.isCenter && orig.origin.color === '#e8792b' && orig.origin.r >= 30 && orig.origin.x === 0 && orig.origin.y === 0, '跳转来源文件应作橙色父星图并居中：' + JSON.stringify(orig.origin));
+    assert(orig.cur.mapId === maya.id && orig.cur.isCurrent && !orig.cur.isCenter && orig.cur.color !== '#e8792b' && orig.cur.r < orig.origin.r && orig.cur.r >= 17 && orig.cur.r <= 23 && orig.cur.y > orig.origin.y, '当前文件应作子星图（更小、非橙色、位于父星图下方）：' + JSON.stringify(orig.cur));
+    assert(orig.kids.length === orig.rel - 1 && orig.kids.every((n) => n.r <= 12 && n.r < orig.cur.r && n.color !== '#e8792b' && n.parentId === 'map:' + maya.id && n.dCur >= 100), '其余关联文件应为更小的孙星图并挂在当前文件下：' + JSON.stringify(orig.kids.slice(0, 5)));
+    assert(orig.edges === orig.rel, '边数应保持 关联文件数：' + orig.edges + '/' + orig.rel);
+    assert(/父星图《/.test(orig.stats) && /子星图/.test(orig.stats) && /孙星图/.test(orig.stats) && /橙色大星 = 父星图/.test(orig.stats), '统计栏应说明 父星图 / 子星图 / 孙星图 与图例：' + orig.stats);
+    assert(orig.sel === 'map:' + maya.id && /当前文件 · 子星图/.test(orig.detail) && /父星图：《/.test(orig.detail), '右侧应默认选中当前文件（子星图）并写明父星图：' + orig.detail);
+    assert(orig.crumbs[orig.crumbs.length - 1] === 'file' && /from=/.test(orig.url), '面包屑 / URL 应保留来源参数：' + JSON.stringify({ crumbs: orig.crumbs, url: orig.url }));
+    // 单击橙色父星图 → 右侧显示「父星图 · 来源文件」
+    await po.bringToFront();
+    await po.waitForFunction(() => window.__neuronGraph && !window.__neuronGraph.isAnimating(), { timeout: 5000 }).catch(() => {});
+    const op = await po.evaluate((id) => window.__neuronGraph.screenPos('map:' + id), originMeta.id);
+    await po.mouse.click(op.x, op.y);
+    await po.waitForFunction((id) => window.__neuronGraph.state.selectedKey === 'map:' + id, { timeout: 4000 }, originMeta.id);
+    const originDetail = await po.evaluate(() => ({ detail: document.getElementById('gDetail').textContent.slice(0, 140), sel: window.__neuronGraph.state.selectedKey }));
+    assert(/父星图 · 来源文件/.test(originDetail.detail) && /子星图（当前文件）/.test(originDetail.detail), '选中父星图后详情应标明来源文件 / 子星图：' + JSON.stringify(originDetail));
+    await po.close();
     assert(finfo.kinds[0] === 'all' && finfo.kinds.includes('domain') && finfo.kinds[finfo.kinds.length - 1] === 'file' && finfo.kinds.length >= 3, '真实文件层级路径不完整：' + JSON.stringify(finfo.kinds));
     await p2.bringToFront();
     await p2.waitForFunction(() => window.__neuronGraph && !window.__neuronGraph.isAnimating(), { timeout: 5000 }).catch(() => {});

@@ -158,36 +158,41 @@ test('自定义模板服务端：保存 / 列表 / 读取 / 删除往返，模�
   fs.rmSync(dir, { recursive: true, force: true });
 });
 
-test('媒体资源模板：视频 / 音频 / MD 文档三个模板自带示例资源声明，示例文件真实存在，传入 assets 后节点 media 带 kind/url/name', () => {
+test('视频学习模板：唯一带示例资源的模板，示例视频拆成 0–1 秒 / 1–2 秒两个片段子节点并各带视频感受；音频 / 文档模板已移除', () => {
   const demoDir = path.join(import.meta.dirname || path.dirname(new URL(import.meta.url).pathname.replace(/^\/([A-Za-z]:)/, '$1')), '..', 'public', 'demo');
-  const cases = [['video-note', 'video'], ['audio-note', 'audio'], ['doc-reading', 'md']];
-  const allKinds = new Set();
-  for (const [id, want] of cases) {
-    const tpl = findTemplate(id);
-    assert.ok(tpl, '缺少媒体资源模板：' + id);
-    const keys = templateDemoKeys(tpl);
-    assert.ok(keys.includes(want), `${id} 应包含示例资源 ${want}：` + JSON.stringify(keys));
-    // 不传 assets 时不产生无 url 的无效 media 项（纯结构也能用）
-    const plain = buildTemplateData(tpl);
-    const hasMedia = (n) => Boolean(n.media) || (n.children || []).some(hasMedia);
-    assert.equal(hasMedia(plain.nodeData), false, id + ' 未提供示例资源时不应带 media');
-    // 示例文件真实存在且非空，assets 传入后生成可用 media（kind/url/name 齐全）
-    const assets = {};
-    for (const k of keys) {
-      const spec = TEMPLATE_DEMOS[k];
-      assert.ok(spec && spec.file && spec.mime && spec.kind, '示例资源声明不完整：' + k);
-      const full = path.join(demoDir, spec.file);
-      assert.ok(fs.existsSync(full) && fs.statSync(full).size > 100, '示例资源文件不存在或为空：' + full);
-      assets[spec.file] = { url: `/assets/${'a'.repeat(16)}.${spec.file.split('.').pop()}`, name: spec.name };
-    }
-    const data = buildTemplateData(tpl, { assets });
-    const medias = [];
-    const walk = (n) => { if (Array.isArray(n.media)) medias.push(...n.media); for (const c of n.children || []) walk(c); };
-    walk(data.nodeData);
-    assert.ok(medias.length >= 1, id + ' 应生成至少 1 个媒体附件');
-    assert.ok(medias.every((m) => /^\/assets\//.test(m.url) && m.kind && m.name), id + ' media 项缺少 kind/url/name：' + JSON.stringify(medias));
-    assert.ok(medias.some((m) => m.kind === (want === 'md' ? 'markdown' : want)), `${id} 应包含 ${want} 类型媒体：` + JSON.stringify(medias));
-    for (const m of medias) allKinds.add(m.kind);
+  assert.equal(findTemplate('audio-note'), null, '音频模板应已移除');
+  assert.equal(findTemplate('doc-reading'), null, '文档精读模板应已移除');
+  assert.deepEqual(Object.keys(TEMPLATE_DEMOS), ['video'], '示例资源只保留视频');
+  const tpl = findTemplate('video-note');
+  assert.ok(tpl, '缺少视频学习模板');
+  assert.equal(templateDemoKeys(tpl).join(','), 'video', '视频模板应声明示例视频');
+  // 不传 assets 时不产生无 url 的无效 media 项（纯结构也能用）
+  const plain = buildTemplateData(tpl);
+  const hasMedia = (n) => Boolean(n.media) || (n.children || []).some(hasMedia);
+  assert.equal(hasMedia(plain.nodeData), false, '未提供示例资源时不应带 media');
+  // 示例文件真实存在且非空
+  const spec = TEMPLATE_DEMOS.video;
+  assert.ok(spec && spec.file && spec.mime && spec.kind, '示例视频声明不完整');
+  const full = path.join(demoDir, spec.file);
+  assert.ok(fs.existsSync(full) && fs.statSync(full).size > 100, '示例视频文件不存在或为空：' + full);
+  const assets = { [spec.file]: { url: '/assets/' + 'a'.repeat(16) + '.mp4', name: spec.name } };
+  const data = buildTemplateData(tpl, { assets });
+  const medias = [];
+  const walk = (n) => { if (Array.isArray(n.media)) medias.push(...n.media); for (const c of n.children || []) walk(c); };
+  walk(data.nodeData);
+  // 父节点 1 个原视频 + 2 个片段子节点各 1 个（共用同一 url，带各自 clip 区间）
+  assert.equal(medias.length, 3, '应为 1 个原视频 + 2 个片段附件：' + JSON.stringify(medias));
+  assert.ok(medias.every((m) => m.kind === 'video' && m.url === assets[spec.file].url && m.name), 'media 项缺少 kind/url/name：' + JSON.stringify(medias));
+  assert.equal(medias[0].clip, undefined, '原视频节点不应带 clip');
+  assert.deepEqual(medias.slice(1).map((m) => m.clip), [{ start: 0, end: 1 }, { start: 1, end: 2 }], '两个片段子节点应分别切 0–1 秒 / 1–2 秒');
+  // 根节点的第一个子节点（视频素材）下有两个片段子节点，每个片段下都写了视频感受
+  const root = data.nodeData;
+  const videoNode = (root.children || []).find((c) => (c.media || []).some((m) => m.kind === 'video' && !m.clip));
+  assert.ok(videoNode && videoNode.topic.includes('示例视频'), '缺少视频素材根节点：' + JSON.stringify(root.children?.map((c) => c.topic)));
+  const clips = (videoNode.children || []).filter((c) => (c.media || []).some((m) => m.clip));
+  assert.equal(clips.length, 2, '视频素材下应有 2 个片段子节点');
+  assert.ok(/0:00–0:01/.test(clips[0].topic) && /0:01–0:02/.test(clips[1].topic), '片段子节点标题应标明区间：' + clips.map((c) => c.topic).join(' / '));
+  for (const c of clips) {
+    assert.ok((c.children || []).some((k) => /视频感受/.test(k.topic)), '片段「' + c.topic + '」下应写视频感受：' + JSON.stringify(c.children?.map((k) => k.topic)));
   }
-  assert.deepEqual([...allKinds].sort(), ['audio', 'markdown', 'video'], '三个媒体模板合起来应覆盖 视频 / 音频 / Markdown 三类资源');
 });

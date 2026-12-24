@@ -6,12 +6,10 @@ function rid(prefix = 'n') {
   return `${prefix}${Date.now().toString(36)}${idSeq.toString(36)}${Math.random().toString(36).slice(2, 6)}`;
 }
 
-// 内置模板可挂「示例资源」（真实视频 / 音频 / Markdown 文档）：新建图谱时先把示例上传成 vault 资源再填进节点 media，
-// 让模板不只是 XMind 式的纯文字树，创建后就能直接点开视频、听音频、读 Markdown 文档（这些示例可随时右键 / 拖自己的文件替换）。
+// 内置模板可挂「示例资源」（真实视频）：新建图谱时先把示例上传成 vault 资源再填进节点 media，
+// 让模板不只是 XMind 式的纯文字树，创建后就能直接播放示例视频（可随时右键 / 拖自己的视频替换）。
 export const TEMPLATE_DEMOS = {
   video: { file: 'guide-video.mp4', mime: 'video/mp4', kind: 'video', name: '示例视频.mp4' },
-  audio: { file: 'guide-audio.wav', mime: 'audio/wav', kind: 'audio', name: '示例音频.wav' },
-  md: { file: 'guide-note.md', mime: 'text/markdown', kind: 'markdown', name: '示例文档.md' },
 };
 
 /** 模板里用到的示例资源 keys（去重，按出现顺序） */
@@ -46,7 +44,18 @@ function toNode(spec, prefix, assets = {}) {
       const demo = m.demo ? TEMPLATE_DEMOS[m.demo] : null;
       if (demo) {
         const saved = assets[demo.file];
-        if (saved && saved.url) media.push({ kind: demo.kind, url: saved.url, name: m.name || demo.name });
+        if (saved && saved.url) {
+          const item = { kind: demo.kind, url: saved.url, name: m.name || demo.name };
+          // 视频片段子节点：同一份示例视频 + clip 区间（只播这一段，不复制视频）
+          if (m.clip && typeof m.clip === 'object') {
+            const start = Number(m.clip.start);
+            const end = Number(m.clip.end);
+            if (Number.isFinite(start) && Number.isFinite(end) && start >= 0 && end > start) {
+              item.clip = { start: Math.round(start * 100) / 100, end: Math.round(end * 100) / 100 };
+            }
+          }
+          media.push(item);
+        }
       } else if (typeof m.url === 'string' && m.url) {
         media.push({ kind: m.kind || 'doc', url: m.url, name: m.name || '' });
       }
@@ -220,70 +229,39 @@ export const PERSONAL_TEMPLATES = [
       { topic: '年度总结' },
     ],
   },
-  // ---- 以下三个模板不只是纯文字结构：自带真实「视频 / 音频 / Markdown 文档」示例资源（可右键或拖自己的文件替换）----
+  // ---- 唯一带示例资源的媒体模板：把示例视频拆成 0–1 秒 / 1–2 秒两个片段子节点，分别写视频感受 ----
   {
     id: 'video-note',
     icon: '🎬',
     name: '视频学习笔记',
-    desc: '围绕一段视频做笔记：视频素材 + 时间轴要点 + 关键画面 + MD 摘要（自带示例视频，可直接播放）',
+    desc: '把视频拆成小片段做笔记：示例视频 0–1 秒 / 1–2 秒两个片段子节点，分别写视频感受（自带示例视频，可直接播放）',
     children: [
       {
-        topic: '视频素材（示例视频 · 右键可替换）',
+        topic: '示例视频（右键可替换 · 可继续拆分片段）',
         media: [{ demo: 'video' }],
-        note: '单击节点里的视频直接播放；Shift+单击在资料窗口播放；右键可打开所在位置 / 用系统默认程序打开。把自己的视频文件拖到节点上即可替换示例。',
+        note: '单击节点里的视频直接播放；Shift+单击在资料窗口播放。用视频工具条的「设起点」「设终点」可把任意区间存成片段子节点——下面两个子节点就是同一段示例视频切出来的 0–1 秒和 1–2 秒片段（共用一份原视频，只播各自区间）。把自己的视频拖到本节点即可替换示例。',
         children: [
-          { topic: '视频信息：标题 / 来源 / 时长 / 作者' },
-          { topic: '时间轴笔记', children: [{ topic: '00:00 开场 —— 主题是什么' }, { topic: '00:00 重点 1 —— 复述 + 我的理解' }, { topic: '00:00 重点 2' }] },
+          {
+            topic: '片段 1（0:00–0:01）',
+            media: [{ demo: 'video', clip: { start: 0, end: 1 } }],
+            note: '片段子节点：只播放原视频的 0:00–0:01 这一段（不复制视频）。选中它还能继续「设起点」「设终点」切出更小的孙片段。',
+            children: [
+              { topic: '视频感受：0–1 秒 —— 画面 / 声音 / 节奏给我的第一感觉，哪个细节最值得记下来？' },
+            ],
+          },
+          {
+            topic: '片段 2（0:01–0:02）',
+            media: [{ demo: 'video', clip: { start: 1, end: 2 } }],
+            note: '片段子节点：只播放原视频的 0:01–0:02 这一段（和上一段共用同一个示例视频）。把右栏「备注」或下面的子节点换成你自己的这一段的感受。',
+            children: [
+              { topic: '视频感受：1–2 秒 —— 和上一段相比变了什么？我想到了什么 / 准备用在哪里？' },
+            ],
+          },
         ],
       },
-      { topic: '关键画面 / 截图', note: '把视频截图拖到节点上，或 Ctrl+V 粘贴图片；Shift+单击图片可在资料窗口看大图。' },
-      { topic: '配套文档（示例 Markdown · 可替换）', media: [{ demo: 'md' }], note: '单击文档卡片在资料窗口阅读 Markdown / TXT / PDF / Word；右键用系统默认程序打开。' },
       { topic: '一句话总结' },
       { topic: '疑问与待查' },
       { topic: '行动 / 用在哪里' },
-    ],
-  },
-  {
-    id: 'audio-note',
-    icon: '🎧',
-    name: '音频课程 / 播客笔记',
-    desc: '听课程、播客、录音时用：音频素材 + 分段笔记 + 文字稿 MD + 行动清单（自带示例音频，可直接播放）',
-    children: [
-      {
-        topic: '音频素材（示例音频 · 右键可替换）',
-        media: [{ demo: 'audio' }],
-        note: '单击节点里的音频卡片播放；Shift+单击在资料窗口播放。把自己的 mp3 / wav / m4a / 录音等文件拖到节点上即可替换示例。',
-        children: [
-          { topic: '音频信息：节目 / 讲师 / 时长 / 期数' },
-          { topic: '音频分段', children: [{ topic: '00:00 开场 / 本期主题' }, { topic: '00:00 核心观点' }, { topic: '00:00 例子 / 故事' }] },
-        ],
-      },
-      { topic: '金句摘录' },
-      { topic: '文字稿 / 讲义（示例 Markdown）', media: [{ demo: 'md' }], note: '把音频的文字稿、讲义或自己转写的 Markdown / TXT / PDF 文档挂在这里，单击即可在资料窗口阅读。' },
-      { topic: '我的思考 / 反驳' },
-      { topic: '行动清单（听完做什么）' },
-    ],
-  },
-  {
-    id: 'doc-reading',
-    icon: '📖',
-    name: '文档精读（MD / PDF）',
-    desc: '精读 Markdown / TXT / PDF / Word：原文文档 + 摘录 + 结构脉络 + 延伸视频 / 音频资源（自带示例文档）',
-    children: [
-      { topic: '原文文档（示例 Markdown · 可替换）', media: [{ demo: 'md' }], note: '单击在资料窗口阅读；右键用系统默认程序打开；可替换为 Markdown / TXT / PDF / Word 文档。' },
-      { topic: '文档信息：标题 / 作者 / 出处 / 为什么读' },
-      { topic: '核心论点' },
-      { topic: '结构脉络', children: [{ topic: '第一部分 —— 讲了什么' }, { topic: '第二部分' }] },
-      { topic: '摘录（原文 + 页码 / 位置）' },
-      {
-        topic: '关联资源：图文 / 视频 / 音频',
-        note: '把相关的图片、视频、音频拖到这一支的节点上，单击即可在资料窗口查看 / 播放。',
-        children: [
-          { topic: '延伸视频（示例视频 · 可替换）', media: [{ demo: 'video' }], note: '示例视频，可直接播放；换成你手头的讲解视频。' },
-          { topic: '延伸音频（示例音频 · 可替换）', media: [{ demo: 'audio' }], note: '示例音频，可直接播放；换成访谈 / 播客片段。' },
-        ],
-      },
-      { topic: '我的评价与待验证' },
     ],
   },
 ];

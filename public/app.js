@@ -209,6 +209,7 @@ const state = {
   resolvedLinks: {},
   incomingLinks: {},
   selectedNodeId: null,
+  jumpFrom: null, // 最近一次跨文件跳转的来源文件 ID（星空图谱据此把来源文件当父星图）
   history: [],
   histIndex: -1,
   saveTimer: null,
@@ -2213,7 +2214,7 @@ function expandPath(node, targetId) {
 }
 
 // ---------------- 打开 / 跳转 / 历史 ----------------
-async function openMap(mapId, { nodeId = null, pushHistory = true, focus = false, syncLibFolder = true } = {}) {
+async function openMap(mapId, { nodeId = null, pushHistory = true, focus = false, syncLibFolder = true, fromMapId = null } = {}) {
   try {
     const flushed = await flushSave();
     if (!flushed.ok) {
@@ -2234,6 +2235,7 @@ async function openMap(mapId, { nodeId = null, pushHistory = true, focus = false
     }
     const rec = await api(`/api/maps/${mapId}`);
     state.currentMapId = rec.id;
+    state.jumpFrom = fromMapId && fromMapId !== rec.id ? fromMapId : null;
     state.title = rec.title;
     state.links = rec.links || {};
     state.resolvedLinks = rec.resolvedLinks || {};
@@ -2278,7 +2280,7 @@ async function openMap(mapId, { nodeId = null, pushHistory = true, focus = false
     setSaveStatus('已保存');
     // 停靠工作区联动：知识图谱标签标题、跟随当前文件的星空图谱面板、底部书签栏
     try { dock?.setTitle('map', state.title ? '知识图谱 · ' + state.title : '知识图谱'); } catch { /* ignore */ }
-    syncDockedGraphs(rec.id);
+    syncDockedGraphs(rec.id, state.jumpFrom);
     renderBookmarks();
     return true;
   } catch (err) {
@@ -2341,7 +2343,7 @@ async function jumpTo(mapId, nodeId) {
   if (!mapId || !nodeId) return false;
   syncHistoryCurrent();
   if (mapId !== state.currentMapId) {
-    const ok = await openMap(mapId, { nodeId, pushHistory: true, focus: true });
+    const ok = await openMap(mapId, { nodeId, pushHistory: true, focus: true, fromMapId: state.currentMapId });
     return ok !== false;
   }
   // 同一张图：目标可能在折叠的分支里，先展开路径再定位；DOM 里找不到就带上展开后的数据重新挂载
@@ -7168,6 +7170,7 @@ function buildRefUrl(target) {
 function buildGraphUrl(focusKey = null, mapId = state.currentMapId) {
   const p = new URLSearchParams();
   if (mapId) p.set('mapId', mapId);
+  if (mapId && state.jumpFrom && state.jumpFrom !== mapId) p.set('from', state.jumpFrom);
   if (focusKey) p.set('focus', focusKey);
   const q = p.toString();
   return '/graph' + (q ? '?' + q : '');
@@ -7178,6 +7181,7 @@ function buildGraphUrl(focusKey = null, mapId = state.currentMapId) {
 function openNodeInStarGraph(nodeId) {
   if (!state.currentMapId || !nodeId) return null;
   const p = new URLSearchParams({ scope: 'outline', mapId: state.currentMapId, node: nodeId });
+  if (state.jumpFrom && state.jumpFrom !== state.currentMapId) p.set('from', state.jumpFrom);
   const url = '/graph?' + p.toString();
   let win = null;
   try {
@@ -7975,7 +7979,7 @@ const TEMPLATE_WI = {
   'book-note': 'bookmark', 'course-note': 'doc', 'exam-review': 'md', 'skill-roadmap': 'sparkle',
   'weekly-report': 'doc', 'retro': 'refresh', 'meeting': 'doc', 'sop': 'doc',
   'decision': 'swap', 'travel': 'globe', 'home-project': 'home', 'year-goals': 'target',
-  'video-note': 'video', 'audio-note': 'audio', 'doc-reading': 'md',
+  'video-note': 'video',
 };
 function templateWi(tpl) { return TEMPLATE_WI[tpl?.id] || 'bookmark'; }
 
@@ -8783,6 +8787,8 @@ function graphPanelUrl(panel) {
   const q = new URLSearchParams({ embed: '1' });
   const mapId = params.follow !== false ? (state.currentMapId || params.mapId || '') : (params.mapId || '');
   if (mapId) q.set('mapId', mapId);
+  const from = params.from && params.from !== mapId ? params.from : '';
+  if (from) q.set('from', from);
   if (params.scope) q.set('scope', params.scope);
   return '/graph?' + q.toString();
 }
@@ -8795,15 +8801,17 @@ function refPanelUrl(panel) {
   return '/?' + q.toString();
 }
 
-/** 当前文件切换 / 改名后，让所有「跟随当前文件」的停靠星空图谱面板同步刷新 */
-function syncDockedGraphs(mapId) {
+/** 当前文件切换 / 改名后，让所有「跟随当前文件」的停靠星空图谱面板同步刷新（附带跳转来源 from：来源文件作父星图） */
+function syncDockedGraphs(mapId, from = null) {
   if (!dock || !mapId) return;
+  const nextFrom = from && from !== mapId ? from : '';
   for (const p of dock.panels.values()) {
     if (p.kind !== 'graph') continue;
     if (p.params?.follow === false) continue;
+    p.params = { ...(p.params || {}), from: nextFrom };
     try {
-      if (p.api?.setMap) p.api.setMap(mapId);
-      else if (p.frame) p.frame.contentWindow?.__neuronGraph?.setMap?.(mapId);
+      if (p.api?.setMap) p.api.setMap(mapId, { from: nextFrom });
+      else if (p.frame) p.frame.contentWindow?.__neuronGraph?.setMap?.(mapId, { from: nextFrom });
     } catch { /* ignore */ }
   }
 }
@@ -8835,19 +8843,20 @@ function registerDockKinds() {
       frame.src = graphPanelUrl(panel);
       body.appendChild(frame);
       panel.frame = frame;
-      const applyMap = (mapId) => {
+      const applyMap = (mapId, opts = {}) => {
         if (!mapId || panel.params?.follow === false) return;
-        panel.params = { ...(panel.params || {}), mapId };
+        const nextFrom = opts?.from && opts.from !== mapId ? opts.from : '';
+        panel.params = { ...(panel.params || {}), mapId, from: nextFrom };
         try {
           const g = frame.contentWindow?.__neuronGraph;
-          if (g && typeof g.setMap === 'function') { g.setMap(mapId); return; }
+          if (g && typeof g.setMap === 'function') { g.setMap(mapId, { from: nextFrom }); return; }
         } catch { /* ignore */ }
         frame.src = graphPanelUrl(panel);
       };
       frame.addEventListener('load', () => {
         try {
           const target = panel.params?.follow === false ? panel.params?.mapId : (state.currentMapId || panel.params?.mapId);
-          if (target) frame.contentWindow?.__neuronGraph?.setMap?.(target);
+          if (target) frame.contentWindow?.__neuronGraph?.setMap?.(target, { from: panel.params?.from || '' });
         } catch { /* ignore */ }
       });
       return {
@@ -8865,6 +8874,10 @@ function registerDockKinds() {
       const q = new URLSearchParams();
       const mapId = params.follow === false ? (params.mapId || '') : (state.currentMapId || params.mapId || '');
       if (mapId) q.set('mapId', mapId);
+      if (mapId) {
+        const from = params.follow === false ? (params.from || '') : (state.jumpFrom || '');
+        if (from && from !== mapId) q.set('from', from);
+      }
       if (params.scope) q.set('scope', params.scope);
       return { url: '/graph' + (q.toString() ? '?' + q.toString() : '') };
     },
@@ -9102,7 +9115,7 @@ function applyLayoutTemplate(id) {
   }
   dock.restore(built);
   dock.saveNow();
-  syncDockedGraphs(state.currentMapId);
+  syncDockedGraphs(state.currentMapId, state.jumpFrom);
   toast(toastText);
   return true;
 }
