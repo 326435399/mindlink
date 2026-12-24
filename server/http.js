@@ -758,23 +758,6 @@ export function createHttpServer(vault) {
         return;
       }
 
-      // 随机抽卡复习：当前图 / 全库 / 指定文件夹（含子文件夹）
-      if (method === 'POST' && pathname === '/api/review/cards') {
-        try {
-          const body = await readJson(req).catch(() => ({}));
-          const result = vault.randomCards({
-            scope: body?.scope || 'all',
-            mapId: body?.mapId || '',
-            folders: Array.isArray(body?.folders) ? body.folders : [],
-            count: body?.count || 1,
-            exclude: Array.isArray(body?.exclude) ? body.exclude : [],
-          });
-          return sendJson(res, 200, result);
-        } catch (err) {
-          return sendJson(res, err.status || 400, { error: err.message || '抽卡失败' });
-        }
-      }
-
       // 导出 Markdown（整张脑图 / 指定节点子树）
       if (method === 'GET' && pathname === '/api/export/markdown') {
         try {
