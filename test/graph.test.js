@@ -27,7 +27,7 @@ function seedNetwork(vault) {
     { id: 'b2', topic: '孤立' },
   ];
   vault.save(b.id, { data: mb.data, links: {} });
-  // a2 的行内链接 + links 里也登记同一条，网络图里只能算一条知识链接
+  // a2 的行内链接 + links 里也登记同一条，星空图谱里只能算一条知识链接
   ma.data.nodeData.children[1].rich = [{ t: '终点' }, { t: '→目标', l: `mindlink://${b.id}:b1` }];
   vault.save(a.id, {
     data: ma.data,
@@ -178,7 +178,7 @@ test('SSE 多窗口同步：广播保存/创建/删除，并跳过发起改动�
     await sleep(300);
     assert.equal(events.some((e) => e.type === 'map-saved' && e.id === a.id), false);
 
-    // 网络图里建链接（发起方 winB / 客户端 winA）→ 其它窗口 winA 应收到 map-saved
+    // 星空图谱里建链接（发起方 winB / 客户端 winA）→ 其它窗口 winA 应收到 map-saved
     const linkRes = await fetch(`${base}/api/links`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json', 'X-MindLink-Client': 'winB' },
@@ -211,7 +211,7 @@ test('SSE 多窗口同步：广播保存/创建/删除，并跳过发起改动�
   }
 });
 
-test('网络图范围：单文件从根限深（默认 6 层），文件星图只显示文件之间的链接', () => {
+test('星空图谱范围：单文件从根限深（默认 6 层），文件星图只显示文件之间的链接', () => {
   const vault = tempVault();
   const a = vault.create('深图');
   const b = vault.create('另一张');
@@ -253,12 +253,12 @@ test('网络图范围：单文件从根限深（默认 6 层），文件星图�
   assert.equal(gStars.counts.mapLinks, 1);
 });
 
-test('新版网络图：领域总览 / 当前文件关联网络 / 章节折叠与标记 / 节点对应', async () => {
+test('新版星空图谱：领域总览 / 当前文件关联网络 / 章节折叠与标记 / 节点对应', async () => {
   const vault = tempVault();
-  const a = vault.create('甲的脑图', '思维导图/5_学习文件/1_code/子目录');
-  const b = vault.create('乙的脑图', '思维导图/5_学习文件/5_Max相关');
-  const c = vault.create('丙的脑图', '知识体系/核心概念');
-  const d = vault.create('丁的脑图', '记录汇总/计划跟踪');
+  const a = vault.create('甲的知识图谱', '思维导图/5_学习文件/1_code/子目录');
+  const b = vault.create('乙的知识图谱', '思维导图/5_学习文件/5_Max相关');
+  const c = vault.create('丙的知识图谱', '知识体系/核心概念');
+  const d = vault.create('丁的知识图谱', '记录汇总/计划跟踪');
   const ma = vault.get(a.id);
   ma.data.nodeData = {
     id: 'root', topic: '甲根',
@@ -323,7 +323,7 @@ test('新版网络图：领域总览 / 当前文件关联网络 / 章节折叠�
   const fa = vault.graph({ scope: 'file', mapId: a.id });
   assert.equal(fa.scope, 'file');
   assert.equal(fa.map.id, a.id);
-  assert.equal(fa.map.title, '甲的脑图');
+  assert.equal(fa.map.title, '甲的知识图谱');
   assert.equal(fa.map.outEntries, 3);
   assert.equal(fa.map.inEntries, 1);
   assert.equal(fa.maps.length, 2);
@@ -343,7 +343,7 @@ test('新版网络图：领域总览 / 当前文件关联网络 / 章节折叠�
   const ol = vault.graph({ scope: 'outline', mapId: a.id });
   assert.equal(ol.scope, 'outline');
   assert.equal(ol.map.id, a.id);
-  assert.equal(ol.outline, undefined); // 不再输出脑图父子树
+  assert.equal(ol.outline, undefined); // 不再输出知识图谱父子树
   assert.equal(ol.counts.neurons, 8);
   assert.equal(ol.counts.marked, 1);
   assert.equal(ol.counts.treeLinks, 0);
@@ -372,6 +372,16 @@ test('新版网络图：领域总览 / 当前文件关联网络 / 章节折叠�
   assert.equal(lAC.bidirectional, true);
   assert.equal(lAC.count, 2);
   assert.ok(ol.links.every((l) => !('weight' in l) || typeof l.weight === 'number'));
+
+  // 定向直达（右键「在星空图谱中显示」）：未参与双链的节点也能作为孤立节点返回并定位；未知节点忽略
+  const rootId = vault.get(a.id).data.nodeData.id;
+  assert.ok(!ol.nodes.some((n) => n.nodeId === rootId), '根节点默认不参与双链图谱');
+  const olFocus = vault.graph({ scope: 'outline', mapId: a.id, node: rootId });
+  const focusNode = olFocus.nodes.find((n) => n.nodeId === rootId && !n.external);
+  assert.ok(focusNode && focusNode.degree === 0 && focusNode.out === 0 && focusNode.in === 0, '定向节点应以孤立节点返回：' + JSON.stringify(focusNode));
+  assert.equal(olFocus.links.length, ol.links.length);
+  assert.equal(olFocus.nodes.length, olFocus.counts.linkedNodes);
+  assert.equal(vault.graph({ scope: 'outline', mapId: a.id, node: 'nope' }).nodes.length, ol.nodes.length);
 
   // ---------- 两个文件之间的节点对应 ----------
   const pairsAB = vault.graphPairs(a.id, b.id, 8);

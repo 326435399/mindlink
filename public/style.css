@@ -1,4 +1,4 @@
-/* XMind 风格浅绿护眼主题：全窗口统一配色（主窗口 / 参考窗 / 网络图 / 说明 / 播放器） */
+/* 逻辑图风格浅绿护眼主题：全窗口统一配色（主窗口 / 参考窗 / 星空图谱 / 说明 / 播放器） */
 :root {
   --bg: #edf3ee;
   --panel: #ffffff;
@@ -564,7 +564,7 @@ body.shift-held .map-container .ml-video-wrap::after {
 .map-container .me-tpc > .ml-link-badge .lb-count { font-size: 10px; }
 .map-container .me-tpc.selected > .ml-link-badge { background: var(--accent-strong); box-shadow: 0 0 0 2px rgba(63, 143, 99, .22), 0 2px 6px rgba(15, 25, 45, .28); }
 
-/* 网络图分组标记角标：打了标记的节点（左上角琥珀色 🏷 名称） */
+/* 星空图谱分组标记角标：打了标记的节点（左上角琥珀色 🏷 名称） */
 .map-container .me-tpc > .ml-mark-badge {
   position: absolute; top: -10px; left: -10px; z-index: 8;
   height: 21px; max-width: 170px; padding: 0 7px; box-sizing: border-box;
@@ -623,7 +623,7 @@ body.insp-collapsed #inspector > * { display: none; }
 .modal-video-wrap.video-failed video { display: none; }
 .modal-video-wrap .ml-video-fallback { width: 100%; box-sizing: border-box; }
 
-/* ---------- 主窗口：按住鼠标中键平移画布（与网络图统一）；右键只弹节点菜单 ---------- */
+/* ---------- 主窗口：按住鼠标中键平移画布（与星空图谱统一）；右键只弹节点菜单 ---------- */
 body.map-panning #map, body.map-panning #map * { cursor: grabbing !important; user-select: none !important; }
 
 /* ---------- 悬浮播放器：边看视频边浏览资料 / 记笔记 ---------- */
@@ -808,7 +808,7 @@ body.fp-dragging { user-select: none; cursor: move; }
 .edge-toggle.is-collapsed:hover { width: 24px; background: var(--accent-strong); color: #fff; border-color: var(--accent-strong); }
 .edge-toggle:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
 
-/* ---------- 图片 / GIF：单击在脑图原位放大（不离开画布） ---------- */
+/* ---------- 图片 / GIF：单击在知识图谱原位放大（不离开画布） ---------- */
 .inline-img-zoom { position: fixed; inset: 0; z-index: 66; display: none; }
 .inline-img-zoom.open { display: block; }
 .inline-img-zoom::before { content: ''; position: absolute; inset: 0; background: rgba(15, 25, 20, .08); }
@@ -851,7 +851,7 @@ body.fp-dragging { user-select: none; cursor: move; }
 .mention-row .lr-link:hover { border-color: var(--accent); background: var(--accent-soft); }
 .mention-more { font-size: 11px; color: var(--muted); padding: 2px 2px 0; }
 
-/* 知识整理弹窗（标签聚合 / 孤立脑图 / 孤立节点） */
+/* 知识整理弹窗（标签聚合 / 孤立知识图谱 / 孤立节点） */
 .organize-box { width: min(760px, 94vw); }
 .org-tabs { display: flex; gap: 6px; padding: 10px 16px 0; flex-wrap: wrap; }
 .org-tab { border: 1px solid var(--border); background: var(--panel-2); color: var(--text); border-radius: 8px; padding: 6px 12px; font-size: 13px; cursor: pointer; }
@@ -879,3 +879,51 @@ body.fp-dragging { user-select: none; cursor: move; }
 .org-row-meta { font-size: 11.5px; color: var(--muted); margin-top: 2px; }
 .org-row-note { font-size: 11.5px; color: #4b5f53; margin-top: 3px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 
+
+/* ---------- 视频学习：区域标签（片段）与字幕 ---------- */
+.ml-vregions { display: flex; flex-wrap: wrap; align-items: center; gap: 4px; margin-top: 5px; }
+.vreg-chip, .vreg-add {
+  display: inline-flex; align-items: center; gap: 3px; max-width: 100%; height: 22px; padding: 0 7px;
+  border: 1px solid #b9d8c4; border-radius: 11px; background: #f2faf5; color: #24533a;
+  font-size: 11px; cursor: pointer; white-space: nowrap;
+}
+.vreg-chip:hover, .vreg-add:hover { background: #e3f2e8; border-color: var(--accent); }
+.vreg-chip.active { background: var(--accent); border-color: var(--accent); color: #fff; }
+.vreg-chip.active .vreg-time { color: #eaf8ef; }
+.vreg-play { font-size: 9px; }
+.vreg-label { overflow: hidden; text-overflow: ellipsis; max-width: 120px; }
+.vreg-time { color: #5f7d6a; font-size: 10px; }
+.vreg-add { border-style: dashed; background: #fff; color: #4f7d63; }
+.vsub-chip {
+  display: inline-flex; align-items: center; gap: 3px; height: 22px; padding: 0 4px 0 7px;
+  border-radius: 11px; background: #eef3fb; border: 1px solid #c8d7ef; color: #34557d; font-size: 11px; max-width: 100%;
+}
+.vsub-name { overflow: hidden; text-overflow: ellipsis; max-width: 140px; white-space: nowrap; }
+.vsub-x { border: 0; background: transparent; color: #6d85a5; cursor: pointer; font-size: 13px; line-height: 1; padding: 0 2px; }
+.vsub-x:hover { color: #c9483d; }
+.docp .ml-vregions { margin: 8px 14px 0; justify-content: center; }
+
+/* 视频区域标签编辑器 */
+.vr-overlay {
+  position: fixed; inset: 0; z-index: 12000; background: rgba(18, 35, 26, .38);
+  display: flex; align-items: center; justify-content: center; padding: 16px;
+}
+.vr-box {
+  width: min(660px, 96vw); max-height: 86vh; overflow: auto; background: #fff;
+  border: 1px solid #cfe2d5; border-radius: 12px; box-shadow: 0 18px 48px rgba(15, 40, 26, .28); padding: 14px 16px;
+}
+.vr-head { display: flex; align-items: baseline; gap: 8px; margin-bottom: 6px; }
+.vr-title { font-size: 15px; font-weight: 700; color: #22372b; }
+.vr-sub { font-size: 12px; color: #6b7f72; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.vr-tip { font-size: 12px; color: #6b7f72; line-height: 1.6; margin-bottom: 10px; }
+.vr-rows { display: flex; flex-direction: column; gap: 6px; }
+.vr-row { display: grid; grid-template-columns: minmax(120px, 1fr) 84px 14px 84px 28px 28px; align-items: center; gap: 6px; }
+.vr-input { height: 30px; border: 1px solid #cfdcd3; border-radius: 6px; padding: 0 8px; font-size: 12.5px; background: #fff; min-width: 0; }
+.vr-input:focus { outline: 2px solid rgba(63, 143, 99, .25); border-color: var(--accent); }
+.vr-dash { text-align: center; color: #809387; }
+.vr-ic { height: 28px; width: 28px; border: 1px solid #d5e2d9; border-radius: 6px; background: #f7fbf8; color: #3f6a52; cursor: pointer; }
+.vr-ic:hover { border-color: var(--accent); background: var(--accent-soft); }
+.vr-del:hover { color: #c9483d; border-color: #e3b6b6; background: #fdf3f3; }
+.vr-err { margin-top: 8px; color: #b23b31; font-size: 12px; }
+.vr-foot { display: flex; justify-content: flex-end; gap: 8px; margin-top: 12px; }
+.vr-foot .btn:first-child { margin-right: auto; }

@@ -1,7 +1,7 @@
 {
   "name": "mindlink",
-  "version": "0.3.8",
-  "description": "Neuron（MindLink）：Windows 桌面版本地优先脑图知识库，XMind 式布局 + 双向链接 + 跨文件全局搜索",
+  "version": "0.3.9",
+  "description": "Neuron（MindLink）：Windows 桌面版本地优先知识库，逻辑图式布局 + 双向链接 + 跨文件全局搜索",
   "type": "module",
   "private": true,
   "scripts": {

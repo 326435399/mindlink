@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 // Neuron 全功能端到端验收：
-// - 只读实例：直接打开真实 vault（792 张真实脑图 / 487 个文件夹 / 23 万+ 节点），验证读取、搜索、网络图、附件；
-// - 写入实例：克隆真实库中的代表脑图（含真实图片附件）+ 测试夹具，验证全部写操作与浏览器交互；
+// - 只读实例：直接打开真实 vault（792 张真实知识图谱 / 487 个文件夹 / 23 万+ 节点），验证读取、搜索、星空图谱、附件；
+// - 写入实例：克隆真实库中的代表知识图谱（含真实图片附件）+ 测试夹具，验证全部写操作与浏览器交互；
 // - 不修改真实 vault；在隔离的临时库里测试新建/编辑/删除/导入/导出/粘贴等。
 // 运行：node tools/e2e-full.mjs [--out <Markdown 报告路径，默认 kb/e2e-full-report.md>]
 // - 默认写到 kb/（不进 git），避免每次跑验收都把已跟踪的 docs/功能测试报告.md 改脏；
@@ -117,9 +117,9 @@ async function main() {
   realSrv = await startServer(realPort, REAL_VAULT);
   const realApi = apiFn(realBase);
   const realList = await realApi('/api/maps');
-  console.log(`真实库：${realList.maps.length} 张脑图，${realList.folders.length} 个文件夹`);
+  console.log(`真实库：${realList.maps.length} 张知识图谱，${realList.folders.length} 个文件夹`);
 
-  // ---------- 准备：克隆代表真实脑图到临时库（复制 JSON + 硬链接所引用附件） ----------
+  // ---------- 准备：克隆代表真实知识图谱到临时库（复制 JSON + 硬链接所引用附件） ----------
   const wanted = [
     ['知识库', '00 知识总纲'],
     ['知识库/Maya', 'Maya · 绑定与骨骼'],
@@ -128,7 +128,7 @@ async function main() {
   ];
   const pick = (folder, title) => {
     const m = realList.maps.find((x) => x.title === title && (x.folder || '') === folder);
-    if (!m) throw new Error(`真实库缺少代表脑图：${folder}/${title}`);
+    if (!m) throw new Error(`真实库缺少代表知识图谱：${folder}/${title}`);
     return m;
   };
   const chosen = wanted.map(([f, t]) => pick(f, t));
@@ -212,7 +212,7 @@ async function main() {
   const tmpList = await mutApi('/api/maps');
 
   // ============================================================
-  beginGroup(`A. 真实库只读（${realList.maps.length} 张真实脑图 / ${realList.folders.length} 个文件夹）`);
+  beginGroup(`A. 真实库只读（${realList.maps.length} 张真实知识图谱 / ${realList.folders.length} 个文件夹）`);
   await step('A1', '服务健康检查与库规模', async () => {
     const h = await realApi('/api/health');
     assert(h.ok && h.maps >= 780, `maps=${h.maps}`);
@@ -220,7 +220,7 @@ async function main() {
     for (const f of ['知识库', '知识库/Maya', '记录汇总', '知识体系', '思维导图']) {
       assert(realList.folders.includes(f), '缺少真实文件夹 ' + f);
     }
-    return `${h.maps} 张脑图 · ${realList.folders.length} 个文件夹`;
+    return `${h.maps} 张知识图谱 · ${realList.folders.length} 个文件夹`;
   });
   await step('A2', '打开真实大图：2025 年度记录汇总（16,380 节点 / 5,964 图）', async () => {
     const meta = pick('记录汇总/计划跟踪', '2025年度计划跟踪 · 记录汇总');
@@ -241,7 +241,7 @@ async function main() {
     assert(rec.resolvedLinks && Object.keys(rec.resolvedLinks).length > 0, '缺少解析后的跳转链接');
     return `${meta.nodeCount} 节点 · 图片${(text.match(/"image":/g) || []).length} 张 · 出链节点 ${Object.keys(rec.resolvedLinks || {}).length}`;
   });
-  await step('A4', '真实脑图全局搜索（自然语言 / 知识点 / 空查询）', async () => {
+  await step('A4', '真实知识图谱全局搜索（自然语言 / 知识点 / 空查询）', async () => {
     const q1 = await realApi('/api/search?q=' + encodeURIComponent('Maya的全部吸附的方式'));
     assert(Array.isArray(q1.results) && q1.results.length > 0, '自然语言查询无结果');
     const q2 = await realApi('/api/search?q=' + encodeURIComponent('插入骨骼'));
@@ -252,7 +252,7 @@ async function main() {
     assert(Array.isArray(empty.results) && empty.results.length === 0, '空查询应无结果');
     return `吸附=${q1.results.length} · 插入骨骼=${q2.results.length} · 骨骼创建=${q3.results.length}`;
   });
-  await step('A5', '真实库网络图：文件星图（792 个文件秒开）', async () => {
+  await step('A5', '真实库星空图谱：文件星图（792 个文件秒开）', async () => {
     const t = Date.now();
     const g = await realApi('/api/graph?scope=maps');
     const ms = Date.now() - t;
@@ -261,7 +261,7 @@ async function main() {
     assert(g.links.length > 0, '星图缺少跨文件链接');
     return `${g.nodes.length} 文件 · ${g.links.length} 组跨文件链接 · ${ms}ms`;
   });
-  await step('A6', '真实库网络图：单文件从根限深 6 层', async () => {
+  await step('A6', '真实库星空图谱：单文件从根限深 6 层', async () => {
     const meta = pick('知识库/Maya', 'Maya · 绑定与骨骼');
     const t = Date.now();
     const g = await realApi(`/api/graph?scope=map&mapId=${meta.id}&depth=6`);
@@ -271,7 +271,7 @@ async function main() {
     assert(g.depth === 6 && typeof g.truncated === 'boolean', 'depth/truncated 字段异常');
     return `${g.nodes.length}/${g.totalNodes} 节点 · 截断=${g.truncated} · ${ms}ms`;
   });
-  await step('A5b', '真实库网络图：领域总览 / 当前文件关联网络 / 文件双链图谱 / 节点对应', async () => {
+  await step('A5b', '真实库星空图谱：领域总览 / 当前文件关联网络 / 文件双链图谱 / 节点对应', async () => {
     const t = Date.now();
     const dom = await realApi('/api/graph?scope=domains');
     assert(dom.scope === 'domains' && dom.domains.length === 17 && dom.maps.length === realList.maps.length, `domains=${dom.domains?.length} maps=${dom.maps?.length}`);
@@ -320,7 +320,7 @@ async function main() {
     assert(ap.ok && fs.existsSync(ap.path), 'asset-path 路径不存在');
     return `图片 ${ib.length}B · 视频 Range 206 · 文档预览 ${mdName}`;
   });
-  await step('A8', '真实脑图另存 .lcyx 单文件（含附件）', async () => {
+  await step('A8', '真实知识图谱另存 .lcyx 单文件（含附件）', async () => {
     const meta = pick('知识库/Maya', 'Maya · 绑定与骨骼');
     const r = await fetch(`${realBase}/api/export?mapId=${meta.id}`);
     const cd = r.headers.get('content-disposition') || '';
@@ -334,12 +334,12 @@ async function main() {
   await step('A9', '使用说明页面（/help）可访问', async () => {
     const r = await fetch(realBase + '/help');
     const html = await r.text();
-    assert(r.status === 200 && /Neuron 使用说明/.test(html) && /网络图/.test(html) && /双链图谱/.test(html), `status=${r.status} len=${html.length}`);
+    assert(r.status === 200 && /Neuron 使用说明/.test(html) && /星空图谱/.test(html) && /双链图谱/.test(html), `status=${r.status} len=${html.length}`);
     return `/help 200 · ${Math.round(html.length / 1024)}KB`;
   });
 
   // ============================================================
-  beginGroup('B. 真实数据写入 / 接口（临时库：4 张真实脑图 + 真实图片附件）');
+  beginGroup('B. 真实数据写入 / 接口（临时库：4 张真实知识图谱 + 真实图片附件）');
   const ids = {
     zhishi: tempRealMaps.find((m) => m.title === '00 知识总纲')?.id,
     zongmu: tempRealMaps.find((m) => m.title === 'Maya · 绑定与骨骼')?.id,
@@ -347,13 +347,13 @@ async function main() {
     zonglan: tempRealMaps.find((m) => m.title === '00 知识库总目录')?.id,
   };
   const assets = {};
-  await step('B1', '临时库启动与真实脑图/附件克隆完整', async () => {
+  await step('B1', '临时库启动与真实知识图谱/附件克隆完整', async () => {
     assert(tmpList.maps.length === 4, `maps=${tmpList.maps.length}`);
-    assert(ids.zhishi && ids.zongmu && ids.jianmo && ids.zonglan, '代表脑图 id 缺失');
+    assert(ids.zhishi && ids.zongmu && ids.jianmo && ids.zonglan, '代表知识图谱 id 缺失');
     const rec = await apiMap(mutApi, ids.zongmu);
-    assert(rec.data?.nodeData?.topic, '真实脑图读取失败');
+    assert(rec.data?.nodeData?.topic, '真实知识图谱读取失败');
     const zongmuMeta = tmpList.maps.find((m) => m.id === ids.zongmu);
-    return `${tmpList.maps.length} 张真实脑图副本 · 硬链接附件 ${linkedAssets.size} 个`;
+    return `${tmpList.maps.length} 张真实知识图谱副本 · 硬链接附件 ${linkedAssets.size} 个`;
   });
   await step('B2', '上传图片 / 视频 / Markdown / 文本附件', async () => {
     assets.pic = await uploadFixture(mutBase, PIC, 'image/png', 'pic.png');
@@ -365,7 +365,7 @@ async function main() {
     assert(assets.md.docKind === 'markdown' && assets.txt.docKind === 'text', '文档类型识别异常：' + assets.txt.docKind);
     return `png=${assets.pic.width}x${assets.pic.height} · video=${assets.video.mime} · md/txt ok`;
   });
-  await step('B3', '新建 / 保存 / 重命名 / 删除脑图', async () => {
+  await step('B3', '新建 / 保存 / 重命名 / 删除知识图谱', async () => {
     const m = await mutApi('/api/maps', jsonOpt('POST', { title: '接口生命周期测试', folder: '' }));
     assert(m.id, '新建未返回 id');
     await mutApi('/api/maps/' + m.id, jsonOpt('PUT', { title: '接口生命周期测试', data: { nodeData: { id: 'r1', topic: '根', children: [{ id: 'c1', topic: '子' }] }, direction: 1 }, links: {} }));
@@ -380,14 +380,14 @@ async function main() {
     assert(gone, '删除后仍能读取');
     return `${m.id} 新建→保存→改名→删除`;
   });
-  await step('B4', '分类文件夹：新建多级 / 移动脑图 / 重命名 / 非空 409 / 删除', async () => {
+  await step('B4', '分类文件夹：新建多级 / 移动知识图谱 / 重命名 / 非空 409 / 删除', async () => {
     await mutApi('/api/folders', jsonOpt('POST', { path: '测试根/子A' }));
     await mutApi('/api/maps/' + ids.zhishi + '/move', jsonOpt('POST', { folder: '测试根/子A' }));
     let moved = await apiMap(mutApi, ids.zhishi);
-    assert(moved.folder === '测试根/子A', '移动脑图失败');
+    assert(moved.folder === '测试根/子A', '移动知识图谱失败');
     await mutApi('/api/folders', jsonOpt('PUT', { from: '测试根/子A', to: '测试根/子B' }));
     moved = await apiMap(mutApi, ids.zhishi);
-    assert(moved.folder === '测试根/子B', '重命名文件夹未带动脑图');
+    assert(moved.folder === '测试根/子B', '重命名文件夹未带动知识图谱');
     const nonEmpty = await fetch(mutBase + '/api/folders?path=' + encodeURIComponent('测试根'), { method: 'DELETE' });
     assert(nonEmpty.status === 409 || nonEmpty.status === 400, '非空文件夹应拒绝删除 ' + nonEmpty.status);
     await mutApi('/api/maps/' + ids.zhishi + '/move', jsonOpt('POST', { folder: '知识库' }));
@@ -407,7 +407,7 @@ async function main() {
     ids.imported = map.id;
     return `《${map.title}》· ${map.nodeCount} 节点 · ${imgCount} 张图`;
   });
-  await step('B6', '建立 / 移除双向知识链接（跨真实脑图）', async () => {
+  await step('B6', '建立 / 移除双向知识链接（跨真实知识图谱）', async () => {
     const aMap = await apiMap(mutApi, ids.zongmu);
     const aId = aMap.data.nodeData.children?.[0]?.id || aMap.data.nodeData.id;
     const bMap = await apiMap(mutApi, ids.zhishi);
@@ -458,10 +458,10 @@ async function main() {
     assert(imp.restored >= 4, `restored=${imp.restored}`);
     const list = await bApi('/api/maps');
     const zongmu = list.maps.find((m) => m.title === 'Maya · 绑定与骨骼');
-    assert(zongmu && zongmu.nodeCount > 0, '备份恢复后缺少真实脑图');
+    assert(zongmu && zongmu.nodeCount > 0, '备份恢复后缺少真实知识图谱');
     const rec = await apiMap(bApi, zongmu.id);
     assert(rec.data.nodeData.topic, '恢复数据为空');
-    return `${Math.round(buf.length / 1024)}KB · 恢复 ${imp.restored} 张脑图`;
+    return `${Math.round(buf.length / 1024)}KB · 恢复 ${imp.restored} 张知识图谱`;
   });
   await step('B10', '库信息 / 附件路径 / 打开与定位接口（不真正拉起外部程序）', async () => {
     const info = await mutApi('/api/vault-info');
@@ -502,7 +502,7 @@ async function main() {
       folders: [...document.querySelectorAll('#mapList .folder-item')].map((e) => e.dataset.folder),
       maps: [...document.querySelectorAll('#mapList .map-item .mi-title')].map((e) => e.textContent),
     }));
-    assert(info.title === '00 知识总纲', '初始打开脑图不对：' + info.title);
+    assert(info.title === '00 知识总纲', '初始打开知识图谱不对：' + info.title);
     assert(/vault$/.test(info.vault.replace(/\\/g, '/')), 'vault 路径未显示');
     assert(info.folders.length > 0, '根目录没有文件夹');
     // 回到根目录
@@ -515,7 +515,7 @@ async function main() {
     assert(root.folders.includes('知识库') && root.folders.includes('记录汇总') && root.folders.includes('思维导图'), '根目录文件夹缺失');
     return `${root.folders.length} 个根文件夹 · 路径=${info.vault}`;
   });
-  await step('C2', '文件夹进入 / 面包屑返回 / 打开真实 Maya 脑图', async () => {
+  await step('C2', '文件夹进入 / 面包屑返回 / 打开真实 Maya 知识图谱', async () => {
     await page.click('#mapList .folder-item[data-folder="知识库"]');
     await page.waitForFunction(() => [...document.querySelectorAll('#mapList .folder-item')].some((e) => e.dataset.folder === '知识库/Maya'), { timeout: 5000 });
     await page.click('#mapList .folder-item[data-folder="知识库/Maya"]');
@@ -603,14 +603,14 @@ async function main() {
     await page.keyboard.press('Escape');
     return `数量「${info1.count}」· 高亮 ${info1.hl} 处 · 方向键选中「${activeText.slice(0, 18)}」→ ${ctx2.mapTitle}`;
   });
-  await step('C4', '新建脑图（应用内对话框；Electron 无 prompt 兼容）', async () => {
+  await step('C4', '新建知识图谱（应用内对话框；Electron 无 prompt 兼容）', async () => {
     const before = (await mutApi('/api/maps')).maps.length;
     await page.click('#btnFile'); await sleep(200);
     await page.click('#fm-new');
     await page.waitForFunction(() => !document.getElementById('libModal').classList.contains('hidden'), { timeout: 3000 });
-    await page.evaluate(() => { document.querySelector('#libModalBody input').value = '测试主脑图'; });
+    await page.evaluate(() => { document.querySelector('#libModalBody input').value = '测试主视图'; });
     await page.click('#libModalOk');
-    await page.waitForFunction(() => document.getElementById('mapTitle').textContent === '测试主脑图', { timeout: 8000 });
+    await page.waitForFunction(() => document.getElementById('mapTitle').textContent === '测试主视图', { timeout: 8000 });
     const after = (await mutApi('/api/maps')).maps.length;
     assert(after === before + 1, '新建未落库');
     // 取消不应新增
@@ -619,9 +619,9 @@ async function main() {
     await page.waitForFunction(() => !document.getElementById('libModal').classList.contains('hidden'), { timeout: 3000 });
     await page.click('#libModalCancel');
     await sleep(300);
-    assert((await mutApi('/api/maps')).maps.length === after, '取消仍然创建了脑图');
+    assert((await mutApi('/api/maps')).maps.length === after, '取消仍然创建了知识图谱');
     const list = await mutApi('/api/maps');
-    ids.mainTest = list.maps.find((m) => m.title === '测试主脑图').id;
+    ids.mainTest = list.maps.find((m) => m.title === '测试主视图').id;
     return `${ids.mainTest} · 取消不生成`;
   });
   await step('C5', '节点编辑：Tab 新增子节点 / Enter 新增同级 / F2 重命名', async () => {
@@ -732,7 +732,7 @@ async function main() {
     await page.waitForFunction((nid) => window.MindLinkHost?.getContext?.()?.nodeId === nid, { timeout: 12000 }).catch(() => {});
     const ctx = await page.evaluate(() => window.MindLinkHost.getContext());
     assert(ctx.nodeId === targetNodeId, `跳转目标不对 ${ctx.nodeId} vs ${target}`);
-    assert(ctx.mapTitle !== '测试主脑图', '未跳到目标脑图：' + ctx.mapTitle);
+    assert(ctx.mapTitle !== '测试主视图', '未跳到目标知识图谱：' + ctx.mapTitle);
     const jumpedTitle = ctx.mapTitle;
     await page.click('#btnBack');
     await page.waitForFunction((id) => window.MindLinkHost?.getContext?.()?.mapId === id, { timeout: 10000 }, ids.mainTest);
@@ -826,7 +826,7 @@ async function main() {
     }
   });
   await step('C10', '图片 / 视频右键：编辑模式拖动缩放、删除图片、视频尺寸保存', async () => {
-    // 用两张真实副本之一创建媒体测试脑图
+    // 用两张真实副本之一创建媒体测试知识图谱
     const created = await mutApi('/api/maps', jsonOpt('POST', { title: '媒体编辑测试', folder: '' }));
     await mutApi('/api/maps/' + created.id, jsonOpt('PUT', {
       title: '媒体编辑测试',
@@ -917,22 +917,22 @@ async function main() {
     return `图片 200→${mm.image?.width || '已删'} · 视频 ${mm.media[0].width}x${mm.media[0].height} · 图片/文档/视频资料窗口 OK`;
   });
 
-  await step('C11', '库条目：重命名 / 移动到文件夹 / 删除脑图', async () => {
+  await step('C11', '库条目：重命名 / 移动到文件夹 / 删除知识图谱', async () => {
     await page.bringToFront();
     await page.evaluate(() => document.getElementById('btnRefresh')?.click());
     await sleep(500);
-    // 回到根目录找到「测试主脑图」
+    // 回到根目录找到「测试主视图」
     await page.evaluate(() => document.querySelector('#libCrumb .lc-home')?.click());
     await sleep(400);
-    const hasItem = await page.evaluate(() => [...document.querySelectorAll('#mapList .map-item')].some((e) => e.querySelector('.mi-title')?.textContent === '测试主脑图'));
-    assert(hasItem, '库列表找不到测试主脑图');
+    const hasItem = await page.evaluate(() => [...document.querySelectorAll('#mapList .map-item')].some((e) => e.querySelector('.mi-title')?.textContent === '测试主视图'));
+    assert(hasItem, '库列表找不到测试主视图');
     // 重命名
     await page.evaluate((id) => document.querySelector(`#mapList .map-item[data-map-id="${id}"] .mi-ren`)?.click(), ids.mainTest);
     await page.waitForFunction(() => !!document.querySelector('#mapList .mi-rename-input'), { timeout: 3000 });
     await page.evaluate(() => { const i = document.querySelector('#mapList .mi-rename-input'); i.focus(); i.select(); });
-    await page.keyboard.type('测试主脑图-改名');
+    await page.keyboard.type('测试主视图-改名');
     await page.keyboard.press('Enter');
-    await page.waitForFunction(() => [...document.querySelectorAll('#mapList .mi-title')].some((e) => e.textContent === '测试主脑图-改名'), { timeout: 6000 });
+    await page.waitForFunction(() => [...document.querySelectorAll('#mapList .mi-title')].some((e) => e.textContent === '测试主视图-改名'), { timeout: 6000 });
     // 移动到新文件夹（通过模型按钮 ⇄）
     await page.evaluate((id) => document.querySelector(`#mapList .map-item[data-map-id="${id}"] .mi-folder-btn`)?.click(), ids.mainTest);
     await page.waitForFunction(() => !document.getElementById('libModal').classList.contains('hidden'), { timeout: 3000 });
@@ -940,14 +940,14 @@ async function main() {
     await page.evaluate(() => document.getElementById('libModalOk')?.click());
     await sleep(700);
     const moved = (await mutApi('/api/maps')).maps.find((m) => m.id === ids.mainTest);
-    assert(moved.title === '测试主脑图-改名' && moved.folder === '测试移动/子目录', '移动或改名失败：' + JSON.stringify({t:moved?.title,f:moved?.folder}));
+    assert(moved.title === '测试主视图-改名' && moved.folder === '测试移动/子目录', '移动或改名失败：' + JSON.stringify({t:moved?.title,f:moved?.folder}));
     // 删除（确认对话框自动接受）
-    const created = await mutApi('/api/maps', jsonOpt('POST', { title: '待删除脑图', folder: '' }));
+    const created = await mutApi('/api/maps', jsonOpt('POST', { title: '待删除知识图谱', folder: '' }));
     await page.evaluate(() => document.getElementById('btnRefresh')?.click()); await sleep(500);
     await page.evaluate((id) => document.querySelector(`#mapList .map-item[data-map-id="${id}"] .mi-del`)?.click(), created.id);
     await sleep(900);
     const list = await mutApi('/api/maps');
-    assert(!list.maps.some((m) => m.id === created.id), '删除脑图未生效');
+    assert(!list.maps.some((m) => m.id === created.id), '删除知识图谱未生效');
     return '重命名 / 移动 / 删除 均在界面上完成';
   });
   await step('C12', '边缘箭头收起 / 展开侧栏与节点面板、Ctrl+K 搜索聚焦', async () => {
@@ -1065,7 +1065,7 @@ async function main() {
       if (imported) break;
       await sleep(250);
     }
-    assert(imported, '界面导入未生成新脑图');
+    assert(imported, '界面导入未生成新知识图谱');
     await page.waitForFunction((title) => document.getElementById('mapTitle')?.textContent === title, { timeout: 12000 }, imported.title);
     await sleep(600);
     const raw = JSON.stringify((await apiMap(mutApi, imported.id)).data.nodeData);
@@ -1104,14 +1104,14 @@ async function main() {
       if (imported) break;
       await sleep(250);
     }
-    assert(imported, '缺图 XMind 导入未生成脑图');
+    assert(imported, '缺图 XMind 导入未生成知识图谱');
     let toastText = '';
     for (let i = 0; i < 40; i++) {
       toastText = await page.evaluate(() => document.getElementById('toast')?.textContent || '');
       if (toastText.includes('已导入') && (toastText.includes('找不到') || toastText.includes('读取失败'))) break;
       await sleep(200);
     }
-    assert(toastText.includes('已导入 1 张脑图'), `toast 未提示导入成功：${toastText}`);
+    assert(toastText.includes('已导入 1 张知识图谱'), `toast 未提示导入成功：${toastText}`);
     assert(toastText.includes('1 张图片在 .xmind 包里找不到'), `toast 未提示缺失图片：${toastText}`);
     assert(toastText.includes('ghost.png'), `toast 未列出缺失图片文件名：${toastText}`);
     assert(toastText.includes('1 张图片读取失败'), `toast 未提示读取失败图片：${toastText}`);
@@ -1119,7 +1119,7 @@ async function main() {
     assert(JSON.stringify(rec.data.nodeData).includes('正常文字节点'), '缺图时文字节点未导入');
     return `toast：${toastText.slice(0, 90)}…`;
   });
-  await step('C15', '网络图：文件层级路径 / 中心星系进入双链图谱（只画双链、悬停预览、右侧出链入链）/ 领域逐级进入与方向化返回', async () => {
+  await step('C15', '星空图谱：文件层级路径 / 中心星系进入双链图谱（只画双链、悬停预览、右侧出链入链）/ 领域逐级进入与方向化返回', async () => {
     // 临时造一条跨文件链接：Maya · 绑定与骨骼（首个子节点）↔ 00 知识总纲（首个子节点）
     const aMap = await apiMap(mutApi, ids.zongmu);
     const bMap = await apiMap(mutApi, ids.zhishi);
@@ -1274,7 +1274,7 @@ async function main() {
     await mutApi('/api/links/remove', jsonOpt('POST', { from: { mapId: ids.zongmu, nodeId: aId }, to: { mapId: ids.zhishi, nodeId: bId } }));
     return `文件路径 ${finfo.kinds.join('>')}（↑ 方向标 ${finfo.upArrows}）· 对应 ${relInfo.pairs} 对 · 双链图谱 ${oinfo.nodes} 节点 / ${oinfo.linkEdges} 条双链（只 lnode、无父子边）· 悬停预览 + 节点详情出/入链 ${nd.rows} 行 + 搜索定位 OK · 领域 ${dinfo.domains} 个 → 进入 ${afterDom.n} 项 → 返回 ${backAll.n}`;
   });
-  await step('C15b', '网络图与主窗口联动 / 右侧信息预览 / 悬停预览 / 空态：主窗口「网络图」→ 关联神经元定位 + 在主视图打开', async () => {
+  await step('C15b', '星空图谱与主窗口联动 / 右侧信息预览 / 悬停预览 / 空态：主窗口「星空图谱」→ 关联神经元定位 + 在主视图打开', async () => {
     const created = await mutApi('/api/maps', jsonOpt('POST', { title: '空态双链测试', folder: '知识库/Maya' }));
     await mutApi('/api/maps/' + created.id, jsonOpt('PUT', { title: '空态双链测试', data: { nodeData: { id: 'r', topic: '空态', children: [{ id: 'c1', topic: '子一' }] }, direction: 1 }, links: {} }));
     try {
@@ -1286,7 +1286,7 @@ async function main() {
       assert(einfo.nodes === 0 && einfo.edges === 0 && einfo.hasOutline === false, '空态仍应无父子节点 / 边：' + JSON.stringify(einfo));
       assert(/还没有任何跳转双链/.test(einfo.stats) && /还没有建立任何「跳转双链」/.test(einfo.detail), '空态提示缺失：' + JSON.stringify(einfo));
       await ep.close();
-      // 主窗口切到 00 知识总纲 → 点顶栏「网络图」→ 新窗口自动选中当前文件（右侧信息预览）
+      // 主窗口切到 00 知识总纲 → 点顶栏「星空图谱」→ 新窗口自动选中当前文件（右侧信息预览）
       await page.bringToFront();
       await page.evaluate((id) => window.MindLinkHost.openMap(id), ids.zongmu);
       await page.waitForFunction((id) => window.MindLinkHost.getContext().mapId === id, { timeout: 10000 }, ids.zongmu);
@@ -1300,7 +1300,7 @@ async function main() {
         if (gw) break;
         await sleep(200);
       }
-      assert(gw, '主窗口点击网络图未打开网络图窗口');
+      assert(gw, '主窗口点击星空图谱未打开星空图谱窗口');
       const gerrs = [];
       gw.on('pageerror', (e) => gerrs.push(e.message));
       await gw.waitForFunction(() => window.__neuronGraph?.data?.scope === 'file' && window.__neuronGraph?.data?.map?.id === window.__neuronGraph?.state?.mapId, { timeout: 15000 });
@@ -1343,8 +1343,8 @@ async function main() {
       await page.evaluate((id) => window.MindLinkHost.openMap(id), ids.zongmu);
       await page.waitForFunction((id) => window.MindLinkHost.getContext().mapId === id, { timeout: 10000 }, ids.zongmu);
       await gw.close();
-      assert(!gerrs.length, '网络图页面 JS 错误：' + gerrs.join(' | '));
-      return `主窗口「网络图」→ 当前文件自动信息预览 → 悬停/单击关联文件 → 关联神经元联动主视图（${afterMain.nodeId}）→ 在主视图打开 ${relMapId}；空态文件提示 OK`;
+      assert(!gerrs.length, '星空图谱页面 JS 错误：' + gerrs.join(' | '));
+      return `主窗口「星空图谱」→ 当前文件自动信息预览 → 悬停/单击关联文件 → 关联神经元联动主视图（${afterMain.nodeId}）→ 在主视图打开 ${relMapId}；空态文件提示 OK`;
     } finally {
       await mutApi('/api/maps/' + created.id, { method: 'DELETE' }).catch(() => {});
     }
@@ -1689,7 +1689,7 @@ async function main() {
       // 随文件保存：等待自动保存后从服务端读取书签，再刷新页面确认恢复
       await sleep(900);
       const rec = await apiMap(mutApi, created.id);
-      assert(rec.bookmarks?.length === 22 && rec.bookmarks.some((b) => b.name === '改名后的书签'), '书签未随脑图保存到服务端：' + JSON.stringify(rec.bookmarks?.map((b) => b.name)));
+      assert(rec.bookmarks?.length === 22 && rec.bookmarks.some((b) => b.name === '改名后的书签'), '书签未随知识图谱保存到服务端：' + JSON.stringify(rec.bookmarks?.map((b) => b.name)));
       const savedBk = rec.bookmarks.find((b) => b.name === '改名后的书签');
       await p.reload({ waitUntil: 'domcontentloaded' });
       await p.waitForFunction(() => window.__mindlink && document.querySelectorAll('#map .me-tpc').length >= 3, { timeout: 15000 });
@@ -1856,13 +1856,13 @@ async function main() {
       // 布局菜单 + 快捷分屏
       await p.evaluate(() => document.getElementById('btnDock').click()); await sleep(250);
       const menuItems = await p.evaluate(() => [...document.querySelectorAll('.dock-menu .dm-item')].map((b) => b.textContent));
-      assert(menuItems.some((t) => /保存当前布局/.test(t)) && menuItems.some((t) => /左脑图 · 右网络图/.test(t)) && menuItems.some((t) => /重置为默认布局/.test(t)), '布局菜单项缺失：' + JSON.stringify(menuItems));
-      await p.evaluate(() => [...document.querySelectorAll('.dock-menu .dm-item')].find((b) => /左脑图 · 右网络图/.test(b.textContent))?.click());
+      assert(menuItems.some((t) => /保存当前布局/.test(t)) && menuItems.some((t) => /左知识图谱 · 右星空图谱/.test(t)) && menuItems.some((t) => /重置为默认布局/.test(t)), '布局菜单项缺失：' + JSON.stringify(menuItems));
+      await p.evaluate(() => [...document.querySelectorAll('.dock-menu .dm-item')].find((b) => /左知识图谱 · 右星空图谱/.test(b.textContent))?.click());
       await sleep(1500);
       let sum = await p.evaluate(() => window.__dock.summary());
-      assert(sum.groups.length === 2 && sum.panels.some((x) => x.kind === 'graph'), '快捷分屏（左脑图·右网络图）未生效：' + JSON.stringify(sum));
+      assert(sum.groups.length === 2 && sum.panels.some((x) => x.kind === 'graph'), '快捷分屏（左知识图谱·右星空图谱）未生效：' + JSON.stringify(sum));
       const gf = p.frames().find((f) => f !== p.mainFrame() && f.url().includes('/graph?'));
-      assert(gf, '停靠网络图 iframe 未加载');
+      assert(gf, '停靠星空图谱 iframe 未加载');
       await gf.waitForFunction(() => window.__neuronGraph?.data?.scope === 'file' && window.__neuronGraph?.state?.mapId === window.__neuronGraph?.state?.lastFileMapId, { timeout: 12000 });
       // 拖分隔条调整两个视口宽度，并自动保存尺寸
       const beforeW = await p.evaluate(() => [...document.querySelectorAll('.dock-cell')].map((c) => Math.round(c.getBoundingClientRect().width)));
@@ -1873,7 +1873,7 @@ async function main() {
       await sleep(300);
       const savedSizes = await p.evaluate(() => JSON.parse(localStorage.getItem('mindlink.dockLayout.v1') || '{}')?.layout?.sizes);
       assert(Array.isArray(savedSizes) && savedSizes.length === 2 && Math.abs(savedSizes[0] - savedSizes[1]) > 0.05, '布局尺寸未自动保存：' + JSON.stringify(savedSizes));
-      // 标签页拖拽：先拖到脑图组中间合并成两标签，再拖到左边缘重新左右分屏（网络图在左）
+      // 标签页拖拽：先拖到知识图谱组中间合并成两标签，再拖到左边缘重新左右分屏（星空图谱在左）
       const dragTab = async (labelRe, tx, ty) => {
         const pt = await p.evaluate((src) => { const re = new RegExp(src); const t = [...document.querySelectorAll('.dock-tab')].find((x) => re.test(x.textContent)); const r = t.getBoundingClientRect(); return { x: r.x + r.width / 2 - 12, y: r.y + r.height / 2 }; }, labelRe);
         await p.mouse.move(pt.x, pt.y); await p.mouse.down();
@@ -1885,12 +1885,12 @@ async function main() {
         return mark;
       };
       const mapRect = await p.evaluate(() => { const g = document.querySelector('.dock-group'); const r = g.getBoundingClientRect(); return { cx: r.x + r.width / 2, cy: r.y + r.height / 2, left: r.x + 36 }; });
-      let mk = await dragTab('网络图', mapRect.cx, mapRect.cy);
+      let mk = await dragTab('星空图谱', mapRect.cx, mapRect.cy);
       assert(mk.hidden === false && mk.side === 'center', '拖标签到组中间未出现合并提示：' + JSON.stringify(mk));
       sum = await p.evaluate(() => window.__dock.summary());
       assert(sum.groups.length === 1 && sum.groups[0].tabs.length === 2, '拖标签合并成同组标签页失败：' + JSON.stringify(sum));
       const mapRect2 = await p.evaluate(() => { const g = document.querySelector('.dock-group'); const r = g.getBoundingClientRect(); return { cx: r.x + r.width / 2, cy: r.y + r.height / 2, left: r.x + 36 }; });
-      mk = await dragTab('网络图', mapRect2.left, mapRect2.cy);
+      mk = await dragTab('星空图谱', mapRect2.left, mapRect2.cy);
       assert(mk.hidden === false && mk.side === 'left', '拖标签到左边缘未出现左右分屏提示：' + JSON.stringify(mk));
       sum = await p.evaluate(() => window.__dock.summary());
       assert(sum.groups.length === 2 && sum.groups[0].tabs.some((t) => sum.panels.find((x) => x.id === t)?.kind === 'graph'), '拖标签到左边缘分屏失败：' + JSON.stringify(sum));
@@ -1930,14 +1930,14 @@ async function main() {
       await p.evaluate(() => document.getElementById('btnDock').click()); await sleep(250);
       await p.evaluate(() => [...document.querySelectorAll('.dock-menu .dm-item')].find((b) => /重置为默认布局/.test(b.textContent))?.click()); await sleep(700);
       sum = await p.evaluate(() => window.__dock.summary());
-      assert(sum.groups.length === 1 && sum.groups[0].tabs.length === 1 && sum.groups[0].tabs[0] === 'map' && sum.floats.length === 0 && sum.panels.length === 1, '重置布局未恢复默认（只留脑图）：' + JSON.stringify(sum));
+      assert(sum.groups.length === 1 && sum.groups[0].tabs.length === 1 && sum.groups[0].tabs[0] === 'map' && sum.floats.length === 0 && sum.panels.length === 1, '重置布局未恢复默认（只留知识图谱）：' + JSON.stringify(sum));
       await p.evaluate(() => document.getElementById('btnDock').click()); await sleep(250);
       const presetNames = await p.evaluate(() => [...document.querySelectorAll('.dock-menu .dm-preset .dm-item')].map((b) => b.textContent));
       assert(presetNames.some((t) => /带鱼屏布局/.test(t)), '布局菜单中没有已保存方案：' + JSON.stringify(presetNames));
       await p.evaluate(() => [...document.querySelectorAll('.dock-menu .dm-preset .dm-item')].find((b) => /带鱼屏布局/.test(b.textContent))?.click()); await sleep(1100);
       sum = await p.evaluate(() => window.__dock.summary());
       assert(sum.panels.some((x) => x.kind === 'help') && sum.groups.length >= 2, '读取布局方案未恢复分屏：' + JSON.stringify(sum));
-      // 拼入参考视图（内嵌 iframe）：不得恢复 / 嵌套主窗口的停靠布局（防止「参考视图里再套参考视图 / 网络图」）
+      // 拼入参考视图（内嵌 iframe）：不得恢复 / 嵌套主窗口的停靠布局（防止「参考视图里再套参考视图 / 星空图谱」）
       await p.evaluate(() => window.__mindlink.openDockPanel('ref', {}));
       let rf = null;
       for (let i = 0; i < 40; i++) {
@@ -1958,7 +1958,7 @@ async function main() {
         btnOpenWin: getComputedStyle(document.getElementById('btnOpenWin')).display,
       }));
       assert(innerSum.embed && innerSum.panels.length === 1 && innerSum.panels[0] === 'map' && innerSum.frames === 0 && innerSum.tabsVisible === 0 && innerSum.bookmarkBarHidden && innerSum.btnDock === 'none' && innerSum.btnOpenWin === 'none',
-        '停靠参考视图内不应嵌套主窗口的停靠面板（应只显示脑图并进入嵌入模式）：' + JSON.stringify(innerSum));
+        '停靠参考视图内不应嵌套主窗口的停靠面板（应只显示知识图谱并进入嵌入模式）：' + JSON.stringify(innerSum));
       const nestedGuard = await rf.evaluate(() => { const r = window.__mindlink.openDockPanel('ref', {}); return { blocked: r === null, panels: window.__dock.summary().panels.map((x) => x.kind) }; });
       assert(nestedGuard.blocked && nestedGuard.panels.length === 1, '参考视图内应禁止再嵌套参考视图：' + JSON.stringify(nestedGuard));
       await p.evaluate(() => window.__dock.reset());
@@ -2069,7 +2069,7 @@ async function main() {
     }
   });
 
-  await step('C24', '内置布局模板：左脑图·右上资料窗口·右下网络图 / 右上资料窗口·右下参考视图 / 三栏带鱼屏 / 只脑图；资料窗口自动接住单击的资料（同窗替换 / 切模板保留 / 刷新恢复）', async () => {
+  await step('C24', '内置布局模板：左知识图谱·右上资料窗口·右下星空图谱 / 右上资料窗口·右下参考视图 / 三栏带鱼屏 / 只知识图谱；资料窗口自动接住单击的资料（同窗替换 / 切模板保留 / 刷新恢复）', async () => {
     const created = await mutApi('/api/maps', jsonOpt('POST', { title: '布局模板测试', folder: '' }));
     const data = { nodeData: { id: 'lr', topic: '布局根', children: [
       { id: 'lim', topic: '资料节点', image: { url: assets.pic.url, width: 200, height: 125 }, media: [
@@ -2085,11 +2085,11 @@ async function main() {
       await sleep(500);
       await p.evaluate(() => document.getElementById('btnDock').click()); await sleep(250);
       const menuTexts = await p.evaluate(() => [...document.querySelectorAll('.dock-menu .dm-item')].map((b) => b.textContent));
-      const must = ['只脑图（默认铺满）', '左脑图 · 右网络图', '左脑图 · 右参考视图', '左脑图 · 右上资料窗口 · 右下网络图', '左脑图 · 右上资料窗口 · 右下参考视图', '左脑图 · 右上网络图 · 右下参考视图', '三栏（带鱼屏）：左脑图 · 中参考视图 · 右网络图', '资料窗口（内嵌查看窗口）'];
+      const must = ['只知识图谱（默认铺满）', '左知识图谱 · 右星空图谱', '左知识图谱 · 右参考视图', '左知识图谱 · 右上资料窗口 · 右下星空图谱', '左知识图谱 · 右上资料窗口 · 右下参考视图', '左知识图谱 · 右上星空图谱 · 右下参考视图', '三栏（带鱼屏）：左知识图谱 · 中参考视图 · 右星空图谱', '资料窗口（内嵌查看窗口）'];
       const missing = must.filter((m) => !menuTexts.some((t) => t.includes(m)));
       assert(!missing.length, '布局菜单缺少内置模板 / 资料窗口项：' + JSON.stringify({ missing, menuTexts }));
-      // 一键模板：左脑图 · 右上资料窗口 · 右下网络图
-      await p.evaluate(() => [...document.querySelectorAll('.dock-menu .dm-item')].find((b) => /右上资料窗口 · 右下网络图/.test(b.textContent))?.click());
+      // 一键模板：左知识图谱 · 右上资料窗口 · 右下星空图谱
+      await p.evaluate(() => [...document.querySelectorAll('.dock-menu .dm-item')].find((b) => /右上资料窗口 · 右下星空图谱/.test(b.textContent))?.click());
       await sleep(1300);
       const tpl1 = await p.evaluate(() => {
         const s = window.__dock.summary(); const lay = window.__dock.layout;
@@ -2099,7 +2099,7 @@ async function main() {
           right: lay.children?.[1] ? { dir: lay.children[1].dir, sizes: lay.children[1].sizes?.map((v) => +v.toFixed(2)) } : null,
           slot: !!document.querySelector('.dock-panel .docp-slot'), slotStage: !!document.querySelector('.dock-panel .docp-slot-stage'),
           slotText: document.querySelector('.docp-slot-h')?.textContent || '', chips: [...document.querySelectorAll('.docp-slot-chip')].map((e) => e.textContent.trim()),
-          groups, graphFrame: !!document.querySelector('.dock-panel iframe.dock-frame[title="Neuron 网络图"]'), floats: s.floats.length,
+          groups, graphFrame: !!document.querySelector('.dock-panel iframe.dock-frame[title="Neuron 星空图谱"]'), floats: s.floats.length,
           inspCollapsed: document.body.classList.contains('insp-collapsed'),
           inspBodyHidden: getComputedStyle(document.getElementById('inspector')).width === '0px',
           inspArrow: document.getElementById('edgeInspToggle')?.textContent || '',
@@ -2107,19 +2107,19 @@ async function main() {
           mapCanvasW: Math.round(document.getElementById('map').getBoundingClientRect().width),
         };
       });
-      assert(tpl1.inspCollapsed && tpl1.inspBodyHidden && tpl1.inspArrow === '‹' && tpl1.inspArrowCollapsed, '应用多面板模板后应自动收起左侧画布旁的「节点」面板（最右边缘箭头变 ‹，点它或顶栏外可展开），让左脑图占满整列：' + JSON.stringify({ c: tpl1.inspCollapsed, h: tpl1.inspBodyHidden, a: tpl1.inspArrow }));
-      assert(tpl1.root.dir === 'row' && Math.abs(tpl1.root.sizes[0] - 0.58) < 0.02 && Math.abs(tpl1.root.sizes[1] - 0.42) < 0.02, '模板「左脑图 · 右列」比例不对：' + JSON.stringify(tpl1.root));
-      assert(tpl1.right?.dir === 'col' && tpl1.right.sizes?.length === 2 && Math.abs(tpl1.right.sizes[0] - 0.52) < 0.03, '模板右列应上下分屏（上资料窗口 / 下网络图）：' + JSON.stringify(tpl1.right));
+      assert(tpl1.inspCollapsed && tpl1.inspBodyHidden && tpl1.inspArrow === '‹' && tpl1.inspArrowCollapsed, '应用多面板模板后应自动收起左侧画布旁的「节点」面板（最右边缘箭头变 ‹，点它或顶栏外可展开），让左知识图谱占满整列：' + JSON.stringify({ c: tpl1.inspCollapsed, h: tpl1.inspBodyHidden, a: tpl1.inspArrow }));
+      assert(tpl1.root.dir === 'row' && Math.abs(tpl1.root.sizes[0] - 0.58) < 0.02 && Math.abs(tpl1.root.sizes[1] - 0.42) < 0.02, '模板「左知识图谱 · 右列」比例不对：' + JSON.stringify(tpl1.root));
+      assert(tpl1.right?.dir === 'col' && tpl1.right.sizes?.length === 2 && Math.abs(tpl1.right.sizes[0] - 0.52) < 0.03, '模板右列应上下分屏（上资料窗口 / 下星空图谱）：' + JSON.stringify(tpl1.right));
       assert(tpl1.s.panels.length === 3 && tpl1.s.panels.some((x) => x.kind === 'doc') && tpl1.s.panels.some((x) => x.kind === 'graph') && tpl1.floats === 0, '模板面板异常：' + JSON.stringify(tpl1.s));
       assert(tpl1.slot && tpl1.slotStage && /按住 Shift 单击/.test(tpl1.slotText) && tpl1.chips.length >= 4, '模板应带空「资料窗口」槽位（引导 Shift+单击）：' + JSON.stringify({ slot: tpl1.slot, stage: tpl1.slotStage, text: tpl1.slotText, chips: tpl1.chips }));
-      assert(tpl1.graphFrame, '模板右下网络图 iframe 未加载');
-      const gMap = tpl1.groups.find((g) => g.tabs.some((t) => /脑图/.test(t)));
+      assert(tpl1.graphFrame, '模板右下星空图谱 iframe 未加载');
+      const gMap = tpl1.groups.find((g) => g.tabs.some((t) => /知识图谱/.test(t)));
       const gDoc = tpl1.groups.find((g) => g.tabs.some((t) => /资料窗口/.test(t)));
-      const gGraph = tpl1.groups.find((g) => g.tabs.some((t) => /网络图/.test(t)));
-      assert(gMap && gDoc && gGraph, '模板缺少 脑图 / 资料窗口 / 网络图 分组：' + JSON.stringify(tpl1.groups));
-      assert(gMap.r.h > 500 && gDoc.r.x > gMap.r.x + gMap.r.w - 4, '布局应左脑图（整高）· 右列：' + JSON.stringify({ gMap: gMap.r, gDoc: gDoc.r }));
-      assert(Math.abs(gDoc.r.x - gGraph.r.x) <= 4 && Math.abs(gDoc.r.w - gGraph.r.w) <= 4 && gDoc.r.y + gDoc.r.h <= gGraph.r.y + 3 && gDoc.r.h > 120 && gGraph.r.h > 120, '右上应为资料窗口、右下为网络图：' + JSON.stringify({ gDoc: gDoc.r, gGraph: gGraph.r }));
-      // 单击脑图里的图片 → 直接在右上「资料窗口」打开（不弹浮窗）
+      const gGraph = tpl1.groups.find((g) => g.tabs.some((t) => /星空图谱/.test(t)));
+      assert(gMap && gDoc && gGraph, '模板缺少 知识图谱 / 资料窗口 / 星空图谱 分组：' + JSON.stringify(tpl1.groups));
+      assert(gMap.r.h > 500 && gDoc.r.x > gMap.r.x + gMap.r.w - 4, '布局应左知识图谱（整高）· 右列：' + JSON.stringify({ gMap: gMap.r, gDoc: gDoc.r }));
+      assert(Math.abs(gDoc.r.x - gGraph.r.x) <= 4 && Math.abs(gDoc.r.w - gGraph.r.w) <= 4 && gDoc.r.y + gDoc.r.h <= gGraph.r.y + 3 && gDoc.r.h > 120 && gGraph.r.h > 120, '右上应为资料窗口、右下为星空图谱：' + JSON.stringify({ gDoc: gDoc.r, gGraph: gGraph.r }));
+      // 单击知识图谱里的图片 → 直接在右上「资料窗口」打开（不弹浮窗）
       const clickImg = async () => { const n = await nodeBoxOf(p, '资料节点'); const img = await n.$('img'); const ib = await img.boundingBox(); await p.keyboard.down('Shift'); await p.mouse.click(ib.x + ib.width / 2, ib.y + ib.height / 2); await p.keyboard.up('Shift'); };
       await clickImg(); await sleep(900);
       const inSlot = await p.evaluate(() => {
@@ -2139,7 +2139,7 @@ async function main() {
         hasDocContent: !!document.querySelector('.dock-panel .docp-doc-stage') || !!document.querySelector('.dock-panel .docp-img'),
         slotEmpty: !!document.querySelector('.docp-slot'),
         docTitle: [...document.querySelectorAll('.dock-tab .dt-label')].map((t) => t.textContent).find((t) => /^资料窗口/.test(t)) || '',
-        graphFrames: document.querySelectorAll('.dock-panel iframe.dock-frame[title="Neuron 网络图"]').length,
+        graphFrames: document.querySelectorAll('.dock-panel iframe.dock-frame[title="Neuron 星空图谱"]').length,
         refFrames: [...document.querySelectorAll('.dock-panel iframe.dock-frame')].filter((f) => /embed=1/.test(f.src || '')).length,
       }));
       assert(!tpl2.kinds.includes('graph') && tpl2.kinds.includes('ref') && tpl2.graphFrames === 0 && tpl2.refFrames === 1, '切换模板后右下应变为参考视图：' + JSON.stringify(tpl2));
@@ -2148,7 +2148,7 @@ async function main() {
       await p.evaluate(() => window.__mindlink.applyLayoutTemplate('triple')); await sleep(1300);
       const tpl3 = await p.evaluate(() => { const lay = window.__dock.layout; const gs = [...document.querySelectorAll('.dock-group')].map((g) => { const r = g.getBoundingClientRect(); return { x: Math.round(r.x), w: Math.round(r.width), tabs: [...g.querySelectorAll('.dock-tab .dt-label')].map((t) => t.textContent) }; }); return { dir: lay.dir, sizes: lay.sizes.map((v) => +v.toFixed(2)), cols: lay.children?.length, gs, kinds: window.__dock.summary().panels.map((x) => x.kind) }; });
       assert(tpl3.dir === 'row' && tpl3.cols === 3 && tpl3.gs.length === 3 && Math.abs(tpl3.sizes[0] - 0.42) < 0.02 && tpl3.kinds.includes('ref') && tpl3.kinds.includes('graph') && tpl3.gs[0].x < tpl3.gs[1].x && tpl3.gs[1].x < tpl3.gs[2].x, '三栏（带鱼屏）模板异常：' + JSON.stringify(tpl3));
-      // 切回「左脑图 · 右上资料窗口 · 右下网络图」并放入图片 → 自动保存后刷新：模板布局 + 资料窗口内容都恢复
+      // 切回「左知识图谱 · 右上资料窗口 · 右下星空图谱」并放入图片 → 自动保存后刷新：模板布局 + 资料窗口内容都恢复
       await p.evaluate(() => window.__mindlink.applyLayoutTemplate('doc-graph')); await sleep(1300);
       await clickImg(); await sleep(900);
       assert(await p.evaluate(() => !!document.querySelector('.dock-panel .docp-img') && !document.querySelector('.dock-float')), '切回模板后单击图片未进入资料窗口');
@@ -2158,10 +2158,10 @@ async function main() {
       await sleep(1100);
       const restoredTpl = await p.evaluate(() => ({ kinds: window.__dock.summary().panels.map((x) => x.kind), hasImg: !!document.querySelector('.dock-panel .docp-img'), slot: !!document.querySelector('.docp-slot'), layDir: window.__dock.layout?.dir, rightDir: window.__dock.layout?.children?.[1]?.dir }));
       assert(restoredTpl.kinds.includes('doc') && restoredTpl.kinds.includes('graph') && restoredTpl.hasImg && !restoredTpl.slot && restoredTpl.layDir === 'row' && restoredTpl.rightDir === 'col', '刷新后模板布局 / 资料窗口内容未恢复：' + JSON.stringify(restoredTpl));
-      // 只脑图（铺满）
+      // 只知识图谱（铺满）
       await p.evaluate(() => window.__mindlink.applyLayoutTemplate('solo')); await sleep(800);
       const solo = await p.evaluate(() => window.__dock.summary());
-      assert(solo.groups.length === 1 && solo.groups[0].tabs.length === 1 && solo.groups[0].tabs[0] === 'map' && solo.panels.length === 1 && solo.floats.length === 0, '只脑图模板未清空附加面板：' + JSON.stringify(solo));
+      assert(solo.groups.length === 1 && solo.groups[0].tabs.length === 1 && solo.groups[0].tabs[0] === 'map' && solo.panels.length === 1 && solo.floats.length === 0, '只知识图谱模板未清空附加面板：' + JSON.stringify(solo));
       // 菜单「资料窗口（内嵌查看窗口）」：直接多出一个停靠的资料窗口槽位，Shift+单击图片进它
       await p.evaluate(() => document.getElementById('btnDock').click()); await sleep(250);
       await p.evaluate(() => [...document.querySelectorAll('.dock-menu .dm-item')].find((b) => /资料窗口（内嵌查看窗口）/.test(b.textContent))?.click());
@@ -2178,14 +2178,14 @@ async function main() {
       assert(afterClose.floatImg && afterClose.floatCount === 1 && !afterClose.dockedDoc && !afterClose.slot && afterClose.groups === 1, '关掉资料窗口槽位后单击图片应恢复浮动资料窗：' + JSON.stringify(afterClose));
       await p.evaluate(() => window.__dock.reset());
       await mutApi('/api/maps/' + created.id, { method: 'DELETE' }).catch(() => {});
-      return '菜单 8 项模板 / 左脑图·右上资料窗口·右下网络图（几何 + 槽位 + 自动接住图片·文档同窗替换）/ 切模板保留资料 / 三栏带鱼屏 / 刷新恢复模板与内容 / 只脑图 / 手动资料窗口槽位 / 关掉后恢复浮动 OK';
+      return '菜单 8 项模板 / 左知识图谱·右上资料窗口·右下星空图谱（几何 + 槽位 + 自动接住图片·文档同窗替换）/ 切模板保留资料 / 三栏带鱼屏 / 刷新恢复模板与内容 / 只知识图谱 / 手动资料窗口槽位 / 关掉后恢复浮动 OK';
     } finally {
       await mutApi('/api/maps/' + created.id, { method: 'DELETE' }).catch(() => {});
       for (const q of await browser.pages()) if (q !== page && q.url().includes('127.0.0.1:5241')) await q.close().catch(() => {});
     }
   });
 
-  await step('C25', '顶栏统一「窗口 ▾」下拉菜单：参考窗 / 网络图 / 资料窗口（资料视口）三种；单击新窗口 / 浮动，Shift+单击或「⧉ 拼入」拼进主窗口；开关与嵌入隐藏', async () => {
+  await step('C25', '顶栏统一「窗口 ▾」下拉菜单：参考窗 / 星空图谱 / 资料窗口（资料视口）三种；单击新窗口 / 浮动，Shift+单击或「⧉ 拼入」拼进主窗口；开关与嵌入隐藏', async () => {
     const p = await newPage(`${mutBase}/?mapId=${ids.zhishi}`);
     await p.waitForFunction(() => window.__mindlink && window.__dock && document.querySelectorAll('#map .me-tpc').length > 0, { timeout: 15000 });
     await p.evaluate(() => window.__dock.reset()); await sleep(500);
@@ -2197,7 +2197,7 @@ async function main() {
       assert(top.hasMenuBtn && /窗口/.test(top.label) && top.old.length === 0, '顶栏未合并为「窗口 ▾」下拉菜单（旧按钮应移除）：' + JSON.stringify(top));
       await p.click('#btnOpenWin'); await sleep(250);
       const menu = await p.evaluate(() => [...document.querySelectorAll('.win-menu .wm-row')].map((r) => ({ kind: r.dataset.kind, label: r.querySelector('.wm-label')?.textContent || '', desc: r.querySelector('.wm-desc')?.textContent || '', dock: r.querySelector('.wm-dock')?.textContent || '' })));
-      assert(menu.length === 3 && menu.map((m) => m.label).join('/') === '参考窗/网络图/资料窗口' && menu.every((m) => /拼入/.test(m.dock) && m.desc), '窗口菜单三种视口 / 拼入按钮 / 说明缺失：' + JSON.stringify(menu));
+      assert(menu.length === 3 && menu.map((m) => m.label).join('/') === '参考窗/星空图谱/资料窗口' && menu.every((m) => /拼入/.test(m.dock) && m.desc), '窗口菜单三种视口 / 拼入按钮 / 说明缺失：' + JSON.stringify(menu));
       // 资料窗口：单击 = 打开浮动资料窗口（等待查看资料）；Esc 关闭
       await p.click('.win-menu .wm-row[data-kind="doc"] .wm-main'); await sleep(800);
       const docFloat = await p.evaluate(() => ({ float: !!document.querySelector('.dock-float .docp-slot'), stage: !!document.querySelector('.dock-float .docp-slot-stage'), title: document.querySelector('.dock-float .df-title')?.textContent || '', kinds: window.__dock.summary().panels.map((x) => x.kind), floats: window.__dock.summary().floats.length }));
@@ -2210,14 +2210,14 @@ async function main() {
       const docDocked = await p.evaluate(() => ({ slot: !!document.querySelector('.dock-panel .docp-slot'), floats: document.querySelectorAll('.dock-float').length, kinds: window.__dock.summary().panels.map((x) => x.kind), groups: window.__dock.summary().groups.length }));
       assert(docDocked.slot && docDocked.floats === 0 && docDocked.kinds.filter((k) => k === 'doc').length === 1 && docDocked.groups >= 2, '窗口菜单「资料窗口 · ⧉ 拼入」未停靠成面板：' + JSON.stringify(docDocked));
       await p.evaluate(() => window.__dock.reset()); await sleep(450);
-      // Shift+单击「网络图」= 拼进主窗口作为网络图面板（不新开窗口）
+      // Shift+单击「星空图谱」= 拼进主窗口作为星空图谱面板（不新开窗口）
       const pagesBefore = (await browser.pages()).length;
       await p.click('#btnOpenWin'); await sleep(250);
       const gbox = await p.evaluate(() => { const r = document.querySelector('.win-menu .wm-row[data-kind="graph"] .wm-main').getBoundingClientRect(); return { x: r.left + r.width / 2, y: r.top + r.height / 2 }; });
       await p.keyboard.down('Shift'); await p.mouse.click(gbox.x, gbox.y); await p.keyboard.up('Shift');
       await sleep(1000);
-      const gDock = await p.evaluate(() => ({ kinds: window.__dock.summary().panels.map((x) => x.kind), frame: !!document.querySelector('.dock-panel iframe.dock-frame[title="Neuron 网络图"]') }));
-      assert(gDock.kinds.includes('graph') && gDock.frame && (await browser.pages()).length === pagesBefore, 'Shift+单击「网络图」未拼入主窗口（或误开新窗口）：' + JSON.stringify(gDock));
+      const gDock = await p.evaluate(() => ({ kinds: window.__dock.summary().panels.map((x) => x.kind), frame: !!document.querySelector('.dock-panel iframe.dock-frame[title="Neuron 星空图谱"]') }));
+      assert(gDock.kinds.includes('graph') && gDock.frame && (await browser.pages()).length === pagesBefore, 'Shift+单击「星空图谱」未拼入主窗口（或误开新窗口）：' + JSON.stringify(gDock));
       await p.evaluate(() => window.__dock.reset()); await sleep(450);
       // 参考窗「⧉ 拼入」= 停靠参考视图面板（不新开窗口）
       await p.click('#btnOpenWin'); await sleep(250);
@@ -2225,11 +2225,11 @@ async function main() {
       const rDock = await p.evaluate(() => ({ kinds: window.__dock.summary().panels.map((x) => x.kind), frame: [...document.querySelectorAll('.dock-panel iframe.dock-frame')].some((f) => /embed=1/.test(f.src || '')) }));
       assert(rDock.kinds.includes('ref') && rDock.frame && (await browser.pages()).length === pagesBefore, '窗口菜单「参考窗 · ⧉ 拼入」未停靠为参考视图：' + JSON.stringify(rDock));
       await p.evaluate(() => window.__dock.reset()); await sleep(450);
-      // 单击「网络图」= 新开独立网络图窗口
+      // 单击「星空图谱」= 新开独立星空图谱窗口
       await p.click('#btnOpenWin'); await sleep(250);
       await p.click('.win-menu .wm-row[data-kind="graph"] .wm-main'); await sleep(1300);
       const gwin = (await browser.pages()).find((q) => q !== p && q.url().includes('/graph?'));
-      assert(gwin && gwin.url().includes(ids.zhishi), '窗口菜单单击「网络图」未打开独立网络图窗口：' + (gwin?.url() || 'none'));
+      assert(gwin && gwin.url().includes(ids.zhishi), '窗口菜单单击「星空图谱」未打开独立星空图谱窗口：' + (gwin?.url() || 'none'));
       await gwin.close();
       // Esc / 点外面关闭菜单
       await p.bringToFront();
@@ -2249,7 +2249,7 @@ async function main() {
       const embedBtns = await rf.evaluate(() => ({ open: getComputedStyle(document.getElementById('btnOpenWin')).display, dock: getComputedStyle(document.getElementById('btnDock')).display }));
       assert(embedBtns.open === 'none' && embedBtns.dock === 'none', '嵌入视图应隐藏「窗口 ▾」「布局 ▾」按钮：' + JSON.stringify(embedBtns));
       await p.evaluate(() => window.__dock.reset());
-      return '窗口菜单 3 项（参考窗/网络图/资料窗口）· 说明+⧉拼入 · 资料窗口浮动/停靠 · Shift+单击拼入网络图 · 拼入参考视图 · 新窗口网络图 · Esc/点外关闭 · 嵌入隐藏 OK';
+      return '窗口菜单 3 项（参考窗/星空图谱/资料窗口）· 说明+⧉拼入 · 资料窗口浮动/停靠 · Shift+单击拼入星空图谱 · 拼入参考视图 · 新窗口星空图谱 · Esc/点外关闭 · 嵌入隐藏 OK';
     } finally {
       for (const q of await browser.pages()) if (q !== page && q.url().includes('127.0.0.1:5241')) await q.close().catch(() => {});
     }
@@ -2332,7 +2332,7 @@ async function main() {
       const recAfterEdit = await apiMap(mutApi, created.id);
       const savedData = JSON.stringify(recAfterEdit.data?.nodeData || {});
       assert(!savedAfterEdit.editing && !savedAfterEdit.dirty && savedAfterEdit.topics.includes('文件节点一改') && /文件节点一改/.test(savedData), '编辑中直接点「保存」未提交并保存新文字：' + JSON.stringify({ savedAfterEdit, toast: savedAfterEdit.toast }));
-      // File 菜单「新建脑图」：打开应用内新建对话框（取消）
+      // File 菜单「新建知识图谱」：打开应用内新建对话框（取消）
       await p.click('#btnFile'); await sleep(200);
       await p.click('#fm-new');
       await p.waitForFunction(() => !document.getElementById('libModal').classList.contains('hidden'), { timeout: 3000 });
@@ -2346,8 +2346,8 @@ async function main() {
     }
   });
 
-  await step('C27', '帮助 ▾ 菜单（新手指引 + 使用说明，可上窗口 / 拼入面板）+ 新手指引页 + 一键生成「新手指引 · 范例脑图」（图片 / 文档 / 视频 / 双链 / 书签 / 备注）+ F1', async () => {
-    const beforeMaps = (await mutApi('/api/maps')).maps.filter((m) => m.title === '新手指引 · 范例脑图').length;
+  await step('C27', '帮助 ▾ 菜单（新手指引 + 使用说明，可上窗口 / 拼入面板）+ 新手指引页 + 一键生成「新手指引 · 范例知识图谱」（图片 / 文档 / 视频 / 双链 / 书签 / 备注）+ F1', async () => {
+    const beforeMaps = (await mutApi('/api/maps')).maps.filter((m) => m.title === '新手指引 · 范例知识图谱').length;
     try {
       const p = await newPage(`${mutBase}/?mapId=${ids.zhishi}`);
       await p.waitForFunction(() => window.__mindlink && window.__dock && document.querySelectorAll('#map .me-tpc').length > 0, { timeout: 15000 });
@@ -2373,13 +2373,13 @@ async function main() {
       await gfr.waitForFunction(() => !!document.getElementById('btnOpenDemo'), { timeout: 12000 });
       const guide = await gfr.evaluate(() => ({
         cards: document.querySelectorAll('.grid .card').length, sections: document.querySelectorAll('.section-title').length,
-        hasDemo: /新手指引 · 范例/.test(document.body.innerText), hasAll: ['基本编辑', '双向链接', '网络图', '停靠布局', '资料窗口', '书签', '参考窗', '文件与保存', '帮助'].every((k) => document.body.innerText.includes(k)),
+        hasDemo: /新手指引 · 范例/.test(document.body.innerText), hasAll: ['基本编辑', '双向链接', '星空图谱', '停靠布局', '资料窗口', '书签', '参考窗', '文件与保存', '帮助'].every((k) => document.body.innerText.includes(k)),
         shortcuts: document.querySelectorAll('table.keys tbody tr').length, embed: document.body.classList.contains('embed'), demoBtn: document.getElementById('btnOpenDemo')?.textContent || '',
       }));
-      assert(guide.cards >= 10 && guide.hasDemo && guide.hasAll && guide.shortcuts >= 8 && guide.embed && /打开范例脑图/.test(guide.demoBtn), '新手指引页内容不完整：' + JSON.stringify(guide));
-      // 指引里点「打开范例脑图」→ 主窗口创建并打开范例脑图（图片 / 文档 / 视频 / 双链 / 书签 / 备注）
+      assert(guide.cards >= 10 && guide.hasDemo && guide.hasAll && guide.shortcuts >= 8 && guide.embed && /打开范例知识图谱/.test(guide.demoBtn), '新手指引页内容不完整：' + JSON.stringify(guide));
+      // 指引里点「打开范例知识图谱」→ 主窗口创建并打开范例知识图谱（图片 / 文档 / 视频 / 双链 / 书签 / 备注）
       await gfr.evaluate(() => document.getElementById('btnOpenDemo').click());
-      await p.waitForFunction(() => window.__mindlink.state.title === '新手指引 · 范例脑图' && window.__mindlink.state.bookmarks?.length === 1, { timeout: 20000 });
+      await p.waitForFunction(() => window.__mindlink.state.title === '新手指引 · 范例知识图谱' && window.__mindlink.state.bookmarks?.length === 1, { timeout: 20000 });
       await sleep(900);
       const demo = await p.evaluate(() => {
         const nodes = [...document.querySelectorAll('#map .me-tpc')];
@@ -2394,12 +2394,12 @@ async function main() {
           noteNode: !!find('备注：写一条备注'), markFocus: !!find('5️⃣ 文件与保存'),
         };
       });
-      assert(demo.nodes >= 20 && demo.image && demo.videoChip && demo.docChip, '范例脑图应包含图片 / 视频 / 文档演示节点：' + JSON.stringify(demo));
-      assert(/🔗/.test(demo.linkBadge) && demo.mark === '重点' && demo.bookmarkBadge === '🔖' && demo.bookmarks.includes('书签示例') && demo.noteNode, '范例脑图的双链 / 标记 / 书签 / 备注未生效：' + JSON.stringify(demo));
+      assert(demo.nodes >= 20 && demo.image && demo.videoChip && demo.docChip, '范例知识图谱应包含图片 / 视频 / 文档演示节点：' + JSON.stringify(demo));
+      assert(/🔗/.test(demo.linkBadge) && demo.mark === '重点' && demo.bookmarkBadge === '🔖' && demo.bookmarks.includes('书签示例') && demo.noteNode, '范例知识图谱的双链 / 标记 / 书签 / 备注未生效：' + JSON.stringify(demo));
       // 服务端记录：links / bookmarks / 图片与文档附件 URL 已落盘
       const rec = await apiMap(mutApi, demo.id);
       const recStr = JSON.stringify(rec.data?.nodeData || {});
-      assert(rec.bookmarks?.length === 1 && rec.links?.g2a?.some((l) => String(l.to || l.url || '').endsWith(':g2b')) && /\/assets\//.test(recStr), '范例脑图书签 / 双链 / 附件未保存到服务端：' + JSON.stringify({ bm: rec.bookmarks?.length, links: rec.links?.g2a }));
+      assert(rec.bookmarks?.length === 1 && rec.links?.g2a?.some((l) => String(l.to || l.url || '').endsWith(':g2b')) && /\/assets\//.test(recStr), '范例知识图谱书签 / 双链 / 附件未保存到服务端：' + JSON.stringify({ bm: rec.bookmarks?.length, links: rec.links?.g2a }));
       // 点范例里的 🔗 角标跳到终点；点底部书签跳回书签示例
       const lb = await p.evaluate(() => { const el = [...document.querySelectorAll('#map .me-tpc')].find((e) => (e.nodeObj?.topic || '').includes('起点：有跳转双链')); const b = el?.querySelector(':scope > .ml-link-badge'); if (!b) return null; const r = b.getBoundingClientRect(); return { x: r.left + r.width / 2, y: r.top + r.height / 2 }; });
       assert(lb, '范例「起点」节点缺少 🔗 角标');
@@ -2411,7 +2411,7 @@ async function main() {
       // 再次打开范例：复用同一份（不重复创建）
       const again = await p.evaluate(() => window.__mindlink.openGuideDemoMap());
       await sleep(600);
-      const list = (await mutApi('/api/maps')).maps.filter((m) => m.title === '新手指引 · 范例脑图');
+      const list = (await mutApi('/api/maps')).maps.filter((m) => m.title === '新手指引 · 范例知识图谱');
       assert(again === true && list.length === 1 && beforeMaps + 1 === list.length, '再次打开范例应复用同一份（不重复创建）：' + JSON.stringify({ beforeMaps, now: list.length, again }));
       // F1 → 打开新手指引面板（复用已有）；关闭指引标签
       await p.keyboard.press('F1'); await sleep(400);
@@ -2441,12 +2441,12 @@ async function main() {
       await hwin.close();
       await p.evaluate(() => window.__dock.reset());
       await p.close();
-      return '帮助 ▾ 菜单（新手指引·F1 / 使用说明，可窗口或拼入面板）+ 指引页 10 张功能卡 + 范例脑图（20+ 节点 · 图片/视频/文档 · 🔗 跳转 · 🔖 书签 · 备注 · 复用不重复）+ F1 OK';
+      return '帮助 ▾ 菜单（新手指引·F1 / 使用说明，可窗口或拼入面板）+ 指引页 10 张功能卡 + 范例知识图谱（20+ 节点 · 图片/视频/文档 · 🔗 跳转 · 🔖 书签 · 备注 · 复用不重复）+ F1 OK';
     } finally {
       for (const q of await browser.pages()) if (q !== page && q.url().includes('127.0.0.1:5241')) await q.close().catch(() => {});
-      // 清理本次测试创建的范例脑图（避免污染其它用例）
+      // 清理本次测试创建的范例知识图谱（避免污染其它用例）
       try {
-        const list = (await mutApi('/api/maps')).maps.filter((m) => m.title === '新手指引 · 范例脑图');
+        const list = (await mutApi('/api/maps')).maps.filter((m) => m.title === '新手指引 · 范例知识图谱');
         for (const m of list) await mutApi('/api/maps/' + m.id, { method: 'DELETE' }).catch(() => {});
       } catch { /* ignore */ }
     }
@@ -2540,7 +2540,7 @@ async function main() {
       });
       assert(playProbe.ok && (playProbe.t > 0 || playProbe.paused === false), '节点内嵌视频无法播放：' + JSON.stringify(playProbe));
 
-      // 2) 单击图片：在脑图原位放大（不离开画布、不弹资料窗口）；再点 / Esc 关闭
+      // 2) 单击图片：在知识图谱原位放大（不离开画布、不弹资料窗口）；再点 / Esc 关闭
       let img1 = await (await nodeBoxOf(p, '资料交互节点')).$('img');
       await p.evaluate((el) => el.dispatchEvent(new MouseEvent('click', { bubbles: true, cancelable: true })), img1);
       await sleep(450);
@@ -2552,7 +2552,7 @@ async function main() {
         return { open: !!layer?.classList.contains('open'), src: img?.getAttribute('src') || '', rect: r ? { x: Math.round(r.x), y: Math.round(r.y), w: Math.round(r.width), h: Math.round(r.height) } : null };
       });
       let d = await dockInfo();
-      assert(zoom.open && zoom.src.endsWith(assets.pic.url) && zoom.rect && zoom.rect.w > 200 && d.floats === 0 && d.docPanels === 0 && (await openCalls()).length === 0, '单击图片应在脑图原位放大且不打开资料窗口：' + JSON.stringify({ zoom, d }));
+      assert(zoom.open && zoom.src.endsWith(assets.pic.url) && zoom.rect && zoom.rect.w > 200 && d.floats === 0 && d.docPanels === 0 && (await openCalls()).length === 0, '单击图片应在知识图谱原位放大且不打开资料窗口：' + JSON.stringify({ zoom, d }));
       await p.keyboard.press('Escape'); await sleep(250);
       assert(await p.evaluate(() => !document.getElementById('inlineImgZoom')?.classList.contains('open')), 'Esc 未关闭原位放大图片');
 
@@ -2715,7 +2715,7 @@ async function main() {
       await p.waitForFunction(() => /已导出离线知识点/.test(document.getElementById('toast')?.textContent || ''), { timeout: 8000 });
       assert(/离线知识点/.test(await p.evaluate(() => document.getElementById('toast').textContent)), '未提示离线导出成功');
 
-      // 2) 左侧库文件右键 → 导出整张脑图（含兄弟节点）
+      // 2) 左侧库文件右键 → 导出整张知识图谱（含兄弟节点）
       const itemSel = `#mapList .map-item[data-map-id="${created.id}"]`;
       await p.waitForFunction((sel) => !!document.querySelector(sel), { timeout: 6000 }, itemSel);
       const mapItem = await p.$(itemSel);
@@ -2742,7 +2742,7 @@ async function main() {
     }
   });
 
-  await step('C30', '节点右键拆分为新脑图：子树（含多行/备注）进新文件、原位置留下跳转链接节点（双向互链）、书签迁移、外部/内部链接改指新图', async () => {
+  await step('C30', '节点右键拆分为新知识图谱：子树（含多行/备注）进新文件、原位置留下跳转链接节点（双向互链）、书签迁移、外部/内部链接改指新图', async () => {
     const srcMeta = await mutApi('/api/maps', jsonOpt('POST', { title: '拆分测试源', folder: '测试/Maya' }));
     const otherMeta = await mutApi('/api/maps', jsonOpt('POST', { title: '拆分外链图', folder: '测试' }));
     const otherRec0 = await apiMap(mutApi, otherMeta.id);
@@ -2766,7 +2766,7 @@ async function main() {
         { id: 'sb2', name: '保留书签', nodeId: 'keep', view: { x: 0, y: 0, scale: 1, dx: 0, dy: 0 } },
       ],
     }));
-    // 其它脑图的链接与节点 hyperLink 指向源图子树节点（源图节点已存在，保存不会被 prune）
+    // 其它知识图谱的链接与节点 hyperLink 指向源图子树节点（源图节点已存在，保存不会被 prune）
     await mutApi('/api/maps/' + otherMeta.id, jsonOpt('PUT', {
       title: '拆分外链图',
       data: { nodeData: { id: otherRootId, topic: '拆分外链图', hyperLink: `mindlink://${srcMeta.id}:t1` }, direction: 1 },
@@ -2777,14 +2777,14 @@ async function main() {
       const p = await newPage(`${mutBase}/?mapId=${srcMeta.id}`);
       await p.waitForFunction(() => window.MindLinkHost && document.querySelectorAll('#map .me-tpc').length >= 8, { timeout: 15000 });
       await sleep(500);
-      // 右键「思考/杂谈」→ 出现「拆分为新脑图（保留链接）」
+      // 右键「思考/杂谈」→ 出现「拆分为新知识图谱（保留链接）」
       const tbox = await (await nodeBoxOf(p, '思考/杂谈')).boundingBox();
       await p.mouse.click(tbox.x + Math.min(40, tbox.width / 2), tbox.y + 12, { button: 'right' });
       await p.waitForFunction(() => !!document.getElementById('ml-ctx-split'), { timeout: 6000 });
       const menuTxt = await p.$eval('#ml-ctx-split', (e) => e.textContent + ' | ' + (e.title || ''));
-      assert(/拆分为新脑图/.test(menuTxt) && /保留链接/.test(menuTxt), '节点右键菜单缺少拆分为新脑图：' + menuTxt);
+      assert(/拆分为新知识图谱/.test(menuTxt) && /保留链接/.test(menuTxt), '节点右键菜单缺少拆分为新知识图谱：' + menuTxt);
       await p.evaluate(() => document.getElementById('ml-ctx-split').click());
-      // 等待服务端出现新脑图 + 当前页刷新出链接占位节点
+      // 等待服务端出现新知识图谱 + 当前页刷新出链接占位节点
       let newMeta = null;
       for (let i = 0; i < 40; i++) {
         await sleep(250);
@@ -2792,13 +2792,13 @@ async function main() {
         newMeta = list.maps.find((m) => m.title === '思考/杂谈' && m.folder === '测试/Maya');
         if (newMeta) break;
       }
-      assert(newMeta, '未创建新脑图文件「思考/杂谈」（应放在同文件夹 测试/Maya）');
+      assert(newMeta, '未创建新知识图谱文件「思考/杂谈」（应放在同文件夹 测试/Maya）');
       newMapId = newMeta.id;
       await p.waitForFunction((mapId) => {
         const nodes = [...document.querySelectorAll('#map .me-tpc')];
         return nodes.some((el) => el.nodeObj?.hyperLink === mapId) || nodes.some((el) => String(el.nodeObj?.hyperLink || '').startsWith('mindlink://'));
       }, { timeout: 12000 }, newMeta.id).catch(() => {});
-      await p.waitForFunction(() => /已拆分为新脑图/.test(document.getElementById('toast')?.textContent || ''), { timeout: 12000 });
+      await p.waitForFunction(() => /已拆分为新知识图谱/.test(document.getElementById('toast')?.textContent || ''), { timeout: 12000 });
 
       // 源图：原位置变成链接节点（新 id、无子节点、hyperLink 指向新图根）
       const srcAfter = await apiMap(mutApi, srcMeta.id);
@@ -2807,7 +2807,7 @@ async function main() {
       const ph = sc[1];
       assert(ph.id !== 'target' && !ph.children?.length, '占位节点应为新 id 且不带子节点：' + JSON.stringify(ph));
       const newRootId = (await apiMap(mutApi, newMeta.id)).data.nodeData.id;
-      assert(ph.hyperLink === `mindlink://${newMeta.id}:${newRootId}`, '占位节点 hyperLink 未指向新脑图根节点：' + ph.hyperLink);
+      assert(ph.hyperLink === `mindlink://${newMeta.id}:${newRootId}`, '占位节点 hyperLink 未指向新知识图谱根节点：' + ph.hyperLink);
       assert(srcAfter.links[ph.id]?.[0]?.to === `${newMeta.id}:${newRootId}` && srcAfter.links[ph.id]?.[1]?.to === `${newMeta.id}:${newRootId}` ? true : srcAfter.links[ph.id]?.some((l) => l.to === `${newMeta.id}:${newRootId}`), '占位节点与目标之间缺少链接：' + JSON.stringify(srcAfter.links[ph.id]));
       assert(srcAfter.links.keep?.some((l) => l.to === `${newMeta.id}:t1`) && srcAfter.links.keep?.some((l) => l.to === `${otherMeta.id}:${otherRootId}`), '源图保留节点的链接未改指新图：' + JSON.stringify(srcAfter.links.keep));
       assert(sc[0].hyperLink === `mindlink://${newMeta.id}:t1`, '源图保留节点 hyperLink 未同步改指新图：' + sc[0].hyperLink);
@@ -2824,10 +2824,10 @@ async function main() {
       assert(moved.links.t11?.length === 1 && moved.links.t11[0].to === `${newMeta.id}:t2`, '子树内部链接未改指新图：' + JSON.stringify(moved.links.t11));
       assert(moved.bookmarks.length === 1 && moved.bookmarks[0].id === 'sb1' && moved.bookmarks[0].nodeId === 't1' && moved.bookmarks[0].view.scale === 1.1, '书签未随子树迁移：' + JSON.stringify(moved.bookmarks));
 
-      // 其它脑图指向子树节点的链接 / hyperLink 改指新图
+      // 其它知识图谱指向子树节点的链接 / hyperLink 改指新图
       const otherAfter = await apiMap(mutApi, otherMeta.id);
-      assert(otherAfter.links[otherRootId]?.[0]?.to === `${newMeta.id}:t1`, '其它脑图指向子树节点的链接未改指新图：' + JSON.stringify(otherAfter.links[otherRootId]));
-      assert(otherAfter.data.nodeData.hyperLink === `mindlink://${newMeta.id}:t1`, '其它脑图节点 hyperLink 未同步：' + otherAfter.data.nodeData.hyperLink);
+      assert(otherAfter.links[otherRootId]?.[0]?.to === `${newMeta.id}:t1`, '其它知识图谱指向子树节点的链接未改指新图：' + JSON.stringify(otherAfter.links[otherRootId]));
+      assert(otherAfter.data.nodeData.hyperLink === `mindlink://${newMeta.id}:t1`, '其它知识图谱节点 hyperLink 未同步：' + otherAfter.data.nodeData.hyperLink);
 
       // 页面：新图出现在左侧库；占位节点有 🔗 角标；点击角标跳到新图并聚焦根节点
       const domInfo = await p.evaluate((tit) => {
@@ -2841,7 +2841,7 @@ async function main() {
       }, '思考/杂谈');
       assert(domInfo.found && String(domInfo.hyperLink).startsWith('mindlink://') && domInfo.badge, '页面未渲染链接占位节点 / 🔗 角标：' + JSON.stringify(domInfo));
       assert(domInfo.selected && domInfo.selected !== 'target', '拆分后应选中新的链接占位节点：' + JSON.stringify(domInfo));
-      // 点击占位节点的 🔗 角标 → 跳到新脑图根节点
+      // 点击占位节点的 🔗 角标 → 跳到新知识图谱根节点
       await p.evaluate((tit) => {
         const el = [...document.querySelectorAll('#map .me-tpc')].find((n) => n.nodeObj?.topic === tit && n.nodeObj?.hyperLink);
         el.querySelector('.ml-link-badge')?.click();
@@ -2851,7 +2851,7 @@ async function main() {
         return c?.mapId === id && c?.nodeId === nodeId;
       }, { timeout: 10000 }, newMeta.id, newRootId);
       const ctx = await p.evaluate(() => window.MindLinkHost.getContext());
-      assert(ctx.mapId === newMeta.id && ctx.nodeId === newRootId && ctx.topic === '思考/杂谈', '点击占位节点链接未跳到新脑图根节点：' + JSON.stringify(ctx));
+      assert(ctx.mapId === newMeta.id && ctx.nodeId === newRootId && ctx.topic === '思考/杂谈', '点击占位节点链接未跳到新知识图谱根节点：' + JSON.stringify(ctx));
 
       // 根节点右键不应出现拆分项（根就是整个文件）
       const rootBox = await (await nodeBoxOf(p, '思考/杂谈')).boundingBox();
@@ -2859,7 +2859,7 @@ async function main() {
       await p.waitForFunction(() => document.querySelector('#map .context-menu, .context-menu'), { timeout: 5000 }).catch(() => {});
       await sleep(350);
       const rootHasSplit = await p.evaluate(() => !!document.getElementById('ml-ctx-split'));
-      assert(!rootHasSplit, '根节点右键不应出现「拆分为新脑图」');
+      assert(!rootHasSplit, '根节点右键不应出现「拆分为新知识图谱」');
       await p.keyboard.press('Escape');
 
       await p.close();
@@ -2881,7 +2881,7 @@ async function main() {
     try {
       await p.waitForFunction(() => window.__mindlink && document.querySelectorAll('#map .me-tpc').length > 0, { timeout: 15000 });
       await sleep(400);
-      // 库回到根目录并刷新，找到刚建的脑图条目
+      // 库回到根目录并刷新，找到刚建的知识图谱条目
       await p.evaluate(() => document.getElementById('libCrumb')?.querySelector('.lc-home')?.click());
       await p.click('#btnRefresh');
       await p.waitForFunction((id) => !!document.querySelector(`#mapList .map-item[data-map-id="${id}"]`), { timeout: 8000 }, meta.id);
@@ -2890,7 +2890,7 @@ async function main() {
       await p.waitForFunction((id) => !document.querySelector(`#mapList .map-item[data-map-id="${id}"]`), { timeout: 8000 }, meta.id);
       const trashAfterDel = await mutApi('/api/trash');
       const item = trashAfterDel.items.find((it) => it.id === meta.id);
-      assert(item && item.title === '回收站界面测试' && item.nodeCount === 2, '删除后回收站里应有该脑图：' + JSON.stringify(trashAfterDel.items.map((i) => [i.id, i.title, i.nodeCount])));
+      assert(item && item.title === '回收站界面测试' && item.nodeCount === 2, '删除后回收站里应有该知识图谱：' + JSON.stringify(trashAfterDel.items.map((i) => [i.id, i.title, i.nodeCount])));
       // 文件 ▾ 菜单 → 回收站… 打开弹窗
       await p.click('#btnFile'); await sleep(220);
       await p.waitForFunction(() => !!document.getElementById('fm-trash'), { timeout: 4000 });
@@ -2903,7 +2903,7 @@ async function main() {
       }));
       const row = modalInfo.rows.find((r) => r.title.startsWith('回收站界面测试'));
       assert(row && /2 个节点/.test(row.meta) && /删除于 \d{4}-\d{2}-\d{2}/.test(row.meta) && /\.trash/.test(modalInfo.hint), '回收站弹窗内容不对：' + JSON.stringify(modalInfo));
-      // 点「恢复」：弹窗关闭、库列表重新出现该脑图、节点与备注完整
+      // 点「恢复」：弹窗关闭、库列表重新出现该知识图谱、节点与备注完整
       await p.evaluate(() => {
         const rowEl = [...document.querySelectorAll('#trashModal .trash-row')].find((r) => (r.querySelector('.trash-title')?.textContent || '').startsWith('回收站界面测试'));
         rowEl?.querySelector('.trash-restore')?.click();
@@ -2913,13 +2913,13 @@ async function main() {
       const back = await apiMap(mutApi, meta.id);
       const child = back.data.nodeData.children?.find((c) => c.id === 'tr-c1');
       assert(child && child.topic === '回收站子节点' && child.note === '恢复后备注还在', '恢复后节点 / 备注丢失：' + JSON.stringify(back.data.nodeData));
-      assert(!(await mutApi('/api/trash')).items.some((it) => it.id === meta.id), '恢复后回收站里不应再有该脑图');
+      assert(!(await mutApi('/api/trash')).items.some((it) => it.id === meta.id), '恢复后回收站里不应再有该知识图谱');
       // 再打开：刚恢复的条目已不在列表里；Esc 关闭弹窗
       await p.click('#btnFile'); await sleep(220);
       await p.click('#fm-trash');
       await p.waitForFunction(() => !!document.getElementById('trashModal'), { timeout: 5000 });
       const stillListed = await p.evaluate(() => [...document.querySelectorAll('#trashModal .trash-title')].some((e) => (e.textContent || '').startsWith('回收站界面测试')));
-      assert(!stillListed, '已恢复的脑图不应再出现在回收站列表里');
+      assert(!stillListed, '已恢复的知识图谱不应再出现在回收站列表里');
       await p.keyboard.press('Escape'); await sleep(200);
       assert(await p.evaluate(() => !document.getElementById('trashModal')), 'Esc 未关闭回收站弹窗');
       return `删除 → .trash → 弹窗列出「${row.title}」（${row.meta}）→ 恢复后节点 / 备注完整、库列表刷新、条目从回收站消失、Esc 关闭 OK`;
@@ -2941,7 +2941,7 @@ async function main() {
     let p = null;
     try {
       const h = await apiFn(corruptBase)('/api/health');
-      assert(h.ok && h.maps === 0, '损坏文件不应进入脑图列表：' + JSON.stringify(h));
+      assert(h.ok && h.maps === 0, '损坏文件不应进入知识图谱列表：' + JSON.stringify(h));
       assert(h.corruptCount === 1 && h.corrupt.length === 1 && h.corrupt[0].file === brokenFile && !!h.corrupt[0].error, '健康检查应暴露损坏文件：' + JSON.stringify(h));
       p = await newPage(`${corruptBase}/`);
       await p.waitForFunction(() => /无法解析/.test(document.getElementById('toast')?.textContent || ''), { timeout: 10000 });
@@ -2951,7 +2951,7 @@ async function main() {
         maps: document.querySelectorAll('#mapList .map-item').length,
       }));
       assert(!info.hidden && info.maps === 0, '启动提示应可见且损坏文件不进列表：' + JSON.stringify(info));
-      assert(/有 1 个脑图文件无法解析/.test(info.toast) && info.toast.includes(brokenFile) && /原文件未改动/.test(info.toast), '启动提示文案不对：' + info.toast);
+      assert(/有 1 个知识图谱文件无法解析/.test(info.toast) && info.toast.includes(brokenFile) && /原文件未改动/.test(info.toast), '启动提示文案不对：' + info.toast);
       assert(fs.readFileSync(path.join(corruptVault, brokenFile), 'utf8') === brokenText, '损坏的原文件不应被改动');
       return `health corruptCount=${h.corruptCount}（${h.corrupt[0].file}）· 启动 toast 可见且含文件名 · 原文件原样保留`;
     } finally {
@@ -3311,7 +3311,7 @@ async function main() {
     }
   });
 
-  await step('C38', '知识整理（个人库）：节点面板编辑标签 / 别名并落盘 · 未链接提及一键建立链接 · 左栏 🏷 知识整理弹窗（标签聚合 / 孤立脑图 / 孤立节点）· 高级搜索语法（tag: / in: / -排除 / OR）', async () => {
+  await step('C38', '知识整理（个人库）：节点面板编辑标签 / 别名并落盘 · 未链接提及一键建立链接 · 左栏 🏷 知识整理弹窗（标签聚合 / 孤立知识图谱 / 孤立节点）· 高级搜索语法（tag: / in: / -排除 / OR）', async () => {
     const orgApi = apiFn(mutBase);
     const aMeta = await mutApi('/api/maps', jsonOpt('POST', { title: '整理测试甲', folder: '整理测试' }));
     await mutApi('/api/maps/' + aMeta.id, jsonOpt('PUT', {
@@ -3419,7 +3419,7 @@ async function main() {
       const outText = await p.evaluate(() => document.getElementById('outLinks')?.textContent || '');
       assert(/整理吸附提及/.test(outText), '出链列表未刷新：' + outText);
 
-      // 左栏 🏷 知识整理：标签聚合 → 点标签看节点；孤立脑图；当前图孤立节点
+      // 左栏 🏷 知识整理：标签聚合 → 点标签看节点；孤立知识图谱；当前图孤立节点
       await p.click('#btnOrganize');
       await p.waitForFunction(() => !!document.getElementById('organizeModal') && [...document.querySelectorAll('.org-tag-chip')].some((c) => c.dataset.orgTag === '整理标签甲'), { timeout: 6000 });
       const org = await p.evaluate(() => ({
@@ -3427,7 +3427,7 @@ async function main() {
         summary: document.querySelector('.org-summary')?.textContent || '',
         chips: [...document.querySelectorAll('.org-tag-chip')].map((c) => ({ tag: c.dataset.orgTag, count: c.querySelector('.org-tag-count')?.textContent })),
       }));
-      assert(org.tabs.length === 3 && /标签聚合/.test(org.tabs[0]) && /孤立脑图/.test(org.tabs[1]) && /孤立节点/.test(org.tabs[2]), '知识整理 tab 不对：' + JSON.stringify(org.tabs));
+      assert(org.tabs.length === 3 && /标签聚合/.test(org.tabs[0]) && /孤立知识图谱/.test(org.tabs[1]) && /孤立节点/.test(org.tabs[2]), '知识整理 tab 不对：' + JSON.stringify(org.tabs));
       const chipTop = org.chips.find((c) => c.tag === '整理标签甲');
       assert(chipTop && chipTop.count === '2' && /个标签/.test(org.summary), '标签聚合顶部不对：' + JSON.stringify(org));
       await p.evaluate(() => [...document.querySelectorAll('.org-tag-chip')].find((c) => c.dataset.orgTag === '整理标签甲')?.click());
@@ -3438,12 +3438,12 @@ async function main() {
       }));
       assert(tagNodes.rows.includes('整理吸附技巧') && tagNodes.rows.includes('整理吸附重绘'), '标签节点列表不对：' + JSON.stringify(tagNodes));
       await p.evaluate(() => document.querySelector('.org-tab[data-org-tab="maps"]')?.click());
-      await p.waitForFunction(() => /张脑图/.test(document.querySelector('.org-summary')?.textContent || ''), { timeout: 6000 });
+      await p.waitForFunction(() => /张知识图谱/.test(document.querySelector('.org-summary')?.textContent || ''), { timeout: 6000 });
       const orphanMaps = await p.evaluate(() => ({
         summary: document.querySelector('.org-summary')?.textContent || '',
         rows: [...document.querySelectorAll('.org-node-list .org-row')].map((r) => r.dataset.mapId),
       }));
-      assert(orphanMaps.rows.includes(cMeta.id) && !orphanMaps.rows.includes(aMeta.id) && !orphanMaps.rows.includes(bMeta.id), '孤立脑图列表不对：' + JSON.stringify(orphanMaps));
+      assert(orphanMaps.rows.includes(cMeta.id) && !orphanMaps.rows.includes(aMeta.id) && !orphanMaps.rows.includes(bMeta.id), '孤立知识图谱列表不对：' + JSON.stringify(orphanMaps));
       await p.evaluate(() => document.querySelector('.org-tab[data-org-tab="nodes"]')?.click());
       await p.waitForFunction(() => /孤立节点/.test(document.querySelector('.org-summary')?.textContent || '') || /先打开一张/.test(document.querySelector('.org-empty')?.textContent || ''), { timeout: 5000 });
       const orphanNodes = await p.evaluate(() => ({
@@ -3474,14 +3474,14 @@ async function main() {
       const sOr = await typeSearch('整理吸附技巧 OR 整理专属重绘词');
       assert(sOr.items.some((t) => t.includes('整理吸附技巧')) && sOr.items.some((t) => t.includes('整理吸附重绘')), '高级搜索 OR 不对：' + JSON.stringify(sOr));
       await p.evaluate(() => { const i = document.getElementById('searchInput'); i.value = ''; i.dispatchEvent(new Event('input', { bubbles: true })); });
-      return `标签 / 别名编辑落盘 OK · 未链接提及「${mention.meta}」→ 一键链接双向 OK · 知识整理：${org.chips.length} 个标签 / #整理标签甲 2 节点 / 孤立脑图含孤岛丙（共 ${orphanMaps.rows.length} 张）/ 孤立节点 ${orphanNodes.rows.join('、')} · 搜索语法 tag: in: -排除 OR 全部命中`;
+      return `标签 / 别名编辑落盘 OK · 未链接提及「${mention.meta}」→ 一键链接双向 OK · 知识整理：${org.chips.length} 个标签 / #整理标签甲 2 节点 / 孤立知识图谱含孤岛丙（共 ${orphanMaps.rows.length} 张）/ 孤立节点 ${orphanNodes.rows.join('、')} · 搜索语法 tag: in: -排除 OR 全部命中`;
     } finally {
       await p.close().catch(() => {});
       for (const meta of [aMeta, bMeta, cMeta]) await mutApi('/api/maps/' + meta.id, { method: 'DELETE' }).catch(() => {});
     }
   });
 
-  await step('C39', '节点面板 / 网络图详情栏精简：常驻说明改为悬停 data-tip 提示；画布科学计数法 transform 下缩放不再把画布甩飞', async () => {
+  await step('C39', '节点面板 / 星空图谱详情栏精简：常驻说明改为悬停 data-tip 提示；画布科学计数法 transform 下缩放不再把画布甩飞', async () => {
     const meta = pick('', 'Maya汇总');
     const pp = await newPage(`${realBase}/?mapId=${meta.id}`);
     try {
@@ -3538,7 +3538,7 @@ async function main() {
           hints: document.querySelectorAll('#gDetail .gd-hint').length,
           tips: document.querySelectorAll('#gDetail [data-tip]').length,
         }));
-        assert(gdom.hints === 0 && gdom.tips >= 1, '网络图详情栏精简不符合：' + JSON.stringify(gdom));
+        assert(gdom.hints === 0 && gdom.tips >= 1, '星空图谱详情栏精简不符合：' + JSON.stringify(gdom));
         gtip = await gp.evaluate(async () => {
           const el = document.querySelector('#gDetail [data-tip]');
           const r = el.getBoundingClientRect();
@@ -3547,11 +3547,11 @@ async function main() {
           const t = document.getElementById('uiHoverTip');
           return t ? { hidden: t.classList.contains('hidden'), text: t.textContent } : null;
         });
-        assert(gtip && !gtip.hidden && gtip.text.length > 5, '网络图悬停提示未显示：' + JSON.stringify(gtip));
+        assert(gtip && !gtip.hidden && gtip.text.length > 5, '星空图谱悬停提示未显示：' + JSON.stringify(gtip));
       } finally {
         await gp.close().catch(() => {});
       }
-      return `节点面板 ${dom.tipLabels} 处悬停提示（0 常驻说明）· 科学计数法 transform 缩放后回到 (${blank.back.x}, ${blank.back.y}) scale ${blank.back.scale} · 网络图详情 ${gdom.tips} 处悬停提示（0 gd-hint）`;
+      return `节点面板 ${dom.tipLabels} 处悬停提示（0 常驻说明）· 科学计数法 transform 缩放后回到 (${blank.back.x}, ${blank.back.y}) scale ${blank.back.scale} · 星空图谱详情 ${gdom.tips} 处悬停提示（0 gd-hint）`;
     } finally {
       await pp.close().catch(() => {});
     }
@@ -3576,7 +3576,7 @@ async function main() {
     return `${info.nodes} 节点 · 图片 ${info.imgs} · 文档 ${info.docs} · 视频 ${info.vids} · 链接 ${info.links}`;
   });
 
-  await step('D2', '真实库网络图（浏览器）：领域→文件夹→文件→双链图谱（只画双链、无父子树、截断保护、悬停/详情/搜索、空态）；关联文件网络与关联文件夹钻取', async () => {
+  await step('D2', '真实库星空图谱（浏览器）：领域→文件夹→文件→双链图谱（只画双链、无父子树、截断保护、悬停/详情/搜索、空态）；关联文件网络与关联文件夹钻取', async () => {
     const maya = pick('', 'Maya汇总');
     // 1) 全部星系总览：17 个领域星系 + 领域间连线
     const p0 = await newPage(`${realBase}/graph`);
@@ -3837,7 +3837,7 @@ async function main() {
   const passed = results.reduce((s, g) => s + g.items.filter((i) => i.ok).length, 0);
   const report = { generatedAt: new Date().toISOString(), total, passed, groups: results, realMaps: realList.maps.length, folders: realList.folders.length, tmpRealMaps: tempRealMaps };
   fs.writeFileSync(path.join(ROOT, 'kb', 'e2e-full-report.json'), JSON.stringify(report, null, 2), 'utf8');
-  const lines = [`# Neuron 全功能测试报告（真实数据）`, '', `- 运行时间：${report.generatedAt}`, `- 真实库：${realList.maps.length} 张脑图 / ${realList.folders.length} 个文件夹（只读验证）`, `- 写入测试库：从真实库克隆 ${tempRealMaps.length} 张代表脑图 + 真实附件（${linkedAssets.size} 个）`, `- 结果：**${passed}/${total} 通过**`, ''];
+  const lines = [`# Neuron 全功能测试报告（真实数据）`, '', `- 运行时间：${report.generatedAt}`, `- 真实库：${realList.maps.length} 张知识图谱 / ${realList.folders.length} 个文件夹（只读验证）`, `- 写入测试库：从真实库克隆 ${tempRealMaps.length} 张代表知识图谱 + 真实附件（${linkedAssets.size} 个）`, `- 结果：**${passed}/${total} 通过**`, ''];
   for (const g of results) {
     lines.push(`## ${g.group}`, '', '| 编号 | 检查项 | 结果 | 说明 |', '|---|---|---|---|');
     for (const it of g.items) lines.push(`| ${it.id} | ${it.name.replace(/\|/g, '\\|')} | ${it.ok ? '✅ 通过' : '❌ 失败'} | ${String(it.detail || '').replace(/\|/g, '\\|').replace(/\n/g, ' ')} |`);

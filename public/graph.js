@@ -1,5 +1,5 @@
-// Neuron 网络图 · 星系视图：逐级钻取（全部星系 → 领域星系 → 文件夹星系 → 文件星系 → 文件双链图谱）
-// - 脑图（主视图）侧重整理（父子层级）；网络图侧重关联：只画跳转双链（显式节点链接 + 行内 mindlink://），父子关系不是链接、不进入网络图
+// Neuron 星空图谱 · 星系视图：逐级钻取（全部星系 → 领域星系 → 文件夹星系 → 文件星系 → 文件双链图谱）
+// - 知识图谱（主视图）侧重整理（父子层级）；星空图谱侧重关联：只画跳转双链（显式节点链接 + 行内 mindlink://），父子关系不是链接、不进入星空图谱
 // - 每一层只画当前星系及它的下一层，点天体 / 顶部层级路径前进（更小星系）或后退（更大星系），转场方向不同
 // - 文件内部（scope=outline）= 双链图谱：参与双链的本文件节点 + 被链接到的其他文件节点，按所属分支 / 外部文件分簇，只画双链边
 // - 旧版能力保留：悬停节点内容预览卡（图片/富文本/附件）、右侧节点内容预览、聚焦 N 层链条、与主窗口跳转联动
@@ -8,6 +8,7 @@ import { initHoverTips } from '/static/hover-tip.js';
 
 const PAGE = new URLSearchParams(location.search);
 const INIT_MAP_ID = PAGE.get('mapId') || '';
+const INIT_NODE_ID = PAGE.get('node') || PAGE.get('nodeId') || ''; // 右键「在星空图谱中显示」直达节点
 const EMBED = PAGE.has('embed');
 const INIT_SCOPE = (() => {
   const s = PAGE.get('scope');
@@ -808,7 +809,7 @@ function setShiftHeld(on) {
   document.body.classList.toggle('shift-held', on);
 }
 
-// ---------------- 建链模式：从网络图直接在两个双链节点之间建立双向双链 ----------------
+// ---------------- 建链模式：从星空图谱直接在两个双链节点之间建立双向双链 ----------------
 function renderLinkBar() {
   const bar = els.linkBar;
   if (!bar) return;
@@ -1041,7 +1042,7 @@ function openRefForMap(mapId, nodeId = '') {
   } catch { toast('新窗口被浏览器拦截了'); }
 }
 
-// 没有宿主窗口（网络图是独立打开的）时：新开一个主视图窗口并直达这个文件 / 节点
+// 没有宿主窗口（星空图谱是独立打开的）时：新开一个主视图窗口并直达这个文件 / 节点
 function openMainForNode(node) {
   if (!node?.mapId) return null;
   const p = new URLSearchParams({ mapId: node.mapId });
@@ -1061,7 +1062,7 @@ function openMainForNode(node) {
   }
 }
 
-// 跨窗口：让已经打开的主视图窗口跳到节点并聚焦（即使网络图没有 window.opener 也能找到）
+// 跨窗口：让已经打开的主视图窗口跳到节点并聚焦（即使星空图谱没有 window.opener 也能找到）
 const graphChannel = typeof BroadcastChannel !== 'undefined' ? new BroadcastChannel('mindlink-windows') : null;
 function requestOpenExistingMain(node) {
   return new Promise((resolve) => {
@@ -1086,7 +1087,7 @@ function requestOpenExistingMain(node) {
   });
 }
 
-// 跨窗口：让已经打开的主视图窗口打开某个文件（即使网络图没有 window.opener 也能找到）
+// 跨窗口：让已经打开的主视图窗口打开某个文件（即使星空图谱没有 window.opener 也能找到）
 function requestOpenExistingMainMap(mapId) {
   return new Promise((resolve) => {
     if (!graphChannel || !mapId) { resolve(false); return; }
@@ -1126,7 +1127,7 @@ async function openMapInMain(node) {
       return false;
     }
   }
-  // 独立打开的网络图没有 opener 时，也用 BroadcastChannel 找到已打开的主视图窗口联动
+  // 独立打开的星空图谱没有 opener 时，也用 BroadcastChannel 找到已打开的主视图窗口联动
   const found = await requestOpenExistingMainMap(node.mapId);
   if (found) { toast(`主视图已打开「${truncate(node.topic || node.title, 18)}」`); return true; }
   const win = openMainForNode(node);
@@ -3272,7 +3273,7 @@ function renderPlaceholder() {
   const c = data.counts || {};
   els.detail.appendChild(homeHead('文件双链图谱 · 信息预览', '#3f8f63'));
   els.detail.appendChild(make('div', 'gd-topic', map.title || '（未命名文件）'));
-  els.detail.appendChild(withTip(make('div', 'gd-path', map.folder || '未分类'), '文件双链图谱：只显示跳转双链（节点链接 / 行内 mindlink:// 链接），不显示脑图父子层级。'));
+  els.detail.appendChild(withTip(make('div', 'gd-path', map.folder || '未分类'), '文件双链图谱：只显示跳转双链（节点链接 / 行内 mindlink:// 链接），不显示知识图谱父子层级。'));
   const meta = make('div', 'gd-meta');
   meta.appendChild(make('span', '', `${c.linkedNodes ?? 0} 个双链节点（本文件 ${c.localNodes ?? 0} · 外部 ${c.externalNodes ?? 0}）`));
   meta.appendChild(make('span', '', `${c.links ?? 0} 条双链（跨文件 ${c.crossLinks ?? 0} · 文件内 ${c.internalLinks ?? 0}）`));
@@ -3633,7 +3634,7 @@ function renderFileDetail(node) {
   if (isCenter) {
     const inside = make('button', 'btn primary', '↓ 进入文件双链图谱（文件内部 · 更小星系）');
     inside.type = 'button';
-    inside.title = '只显示跳转双链：本文件参与双链的节点 ↔ 被链接到的其他文件节点；不显示脑图父子层级';
+    inside.title = '只显示跳转双链：本文件参与双链的节点 ↔ 被链接到的其他文件节点；不显示知识图谱父子层级';
     inside.addEventListener('click', () => enterInsideFile(m.id));
     actions.appendChild(inside);
     actions.appendChild(make('div', 'gd-current', '正在看这个文件的星系网络 · 点中心星系继续往里跳'));
@@ -3865,7 +3866,7 @@ function renderStats() {
   } else if (data.scope === 'outline') {
     const c = data.counts || {};
     if (!c.links) {
-      text = `《${data.map.title}》· 双链图谱 · 共 ${fmt(c.neurons || 0)} 个神经元 · 还没有任何跳转双链（不显示脑图父子层级）`;
+      text = `《${data.map.title}》· 双链图谱 · 共 ${fmt(c.neurons || 0)} 个神经元 · 还没有任何跳转双链（不显示知识图谱父子层级）`;
     } else {
       text = `《${data.map.title}》· 双链图谱 · ${c.linkedNodes} 个节点（本文件 ${c.localNodes} · 外部 ${c.externalNodes}）· ${c.links} 条双链（跨文件 ${c.crossLinks} · 文件内 ${c.internalLinks}）`;
       if (c.bidirectionalLinks) text += ` · ${c.bidirectionalLinks} 条双向`;
@@ -4249,7 +4250,7 @@ function bindEvents() {
     if (next === state.scope) return;
     const prev = state.scope;
     if (next !== 'domains' && !(state.mapId || state.lastFileMapId)) {
-      toast('先从总览进入一个文件，或从主窗口打开网络图');
+      toast('先从总览进入一个文件，或从主窗口打开星空图谱');
       els.scope.value = prev;
       updateScopeControls();
       return;
@@ -4340,7 +4341,7 @@ function bindEvents() {
   });
 
   els.sideToggle?.addEventListener('click', () => toast('点画布上的星系 / 文件夹 / 文件看详情'));
-  // 独立网络图窗口 → 拼进主窗口（作为停靠面板）
+  // 独立星空图谱窗口 → 拼进主窗口（作为停靠面板）
   if (EMBED) {
     document.body.classList.add('embed');
     if (els.dock) els.dock.classList.add('hidden');
@@ -4433,7 +4434,9 @@ async function loadGraph({ preserve = false, notify = false, silent = false, ani
     let data;
     if ((state.scope === 'file' || state.scope === 'outline') && state.mapId) {
       const scope = state.scope;
-      const res = await fetch(`/api/graph?scope=${scope}&mapId=` + encodeURIComponent(state.mapId));
+      // 双击直达：URL 带 node 时让服务端把该节点也纳入双链图谱（即使它没有任何链接，也作为孤立节点返回）
+      const nodeParam = scope === 'outline' && INIT_NODE_ID ? `&node=${encodeURIComponent(INIT_NODE_ID)}` : '';
+      const res = await fetch(`/api/graph?scope=${scope}&mapId=` + encodeURIComponent(state.mapId) + nodeParam);
       if (res.status === 404) {
         if (!silent) toast('这个文件已不存在，回到全部星系总览');
         state.scope = 'domains';
@@ -4518,6 +4521,19 @@ function setupLiveSync() {
   es.onerror = () => { /* 浏览器自动重连 */ };
 }
 
+/** 直达节点：加载完双链图谱后定位、选中并居中 URL 里指定的节点（孤立节点也能显示） */
+function focusInitialGraphNode() {
+  if (!INIT_NODE_ID || state.scope !== 'outline') return false;
+  const key = 'm:' + INIT_NODE_ID;
+  if (!state.byKey.has('ln:' + key)) return false;
+  const ok = revealLinkNode(key, { silent: true });
+  if (ok) {
+    const n = state.byKey.get('ln:' + key);
+    toast(`已定位节点「${truncate(n?.mark || n?.topic || '', 18)}」`, 2600);
+  }
+  return ok;
+}
+
 function boot() {
   initHoverTips();
   updateNarrow();
@@ -4532,7 +4548,7 @@ function boot() {
   bindEvents();
   updateScopeControls();
   updateNavUI();
-  loadGraph();
+  loadGraph().then(() => { focusInitialGraphNode(); });
   setupLiveSync();
   // 供浏览器端测试与调试读取状态
   window.__neuronGraph = {
@@ -4569,6 +4585,7 @@ function boot() {
     exitDomains() { exitDomainsToAll(); },
     // 文件双链图谱（只画跳转双链；没有父子展开 / 折叠）
     revealLink(lkey, opts) { return revealLinkNode(lkey, opts); },
+    focusNode(nodeId) { return revealLinkNode('m:' + nodeId, { silent: false }); },
     selectLink(lkey, opts) { const id = 'ln:' + lkey; if (!state.byKey.has(id)) return false; setSelected(id, opts); return true; },
     linkInfo() { return { nodes: state.nodes.filter((n) => n.kind === 'lnode').length, links: state.edges.filter((e) => e.link).length, counts: state.data?.counts || {} }; },
     enterFocus(key) { enterFocus(key); },

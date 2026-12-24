@@ -1,4 +1,4 @@
-// 仓库层：脑图文件的读写、链接裁剪、反向链接、全局搜索、XMind 导入
+// 仓库层：知识图谱文件的读写、链接裁剪、反向链接、全局搜索、XMind 导入
 import fs from 'node:fs';
 import path from 'node:path';
 import crypto from 'node:crypto';
@@ -8,7 +8,7 @@ import { unzipSync, zipSync, strToU8, strFromU8 } from 'fflate';
 
 const MAP_EXT = '.mind.json';
 export const FOLDERS_FILE = 'folders.json';
-// 软删除回收站：删除的脑图文件先移到这里（不进索引 / 搜索 / 备份），最多保留最近 TRASH_MAX 条
+// 软删除回收站：删除的知识图谱文件先移到这里（不进索引 / 搜索 / 备份），最多保留最近 TRASH_MAX 条
 export const TRASH_DIR = '.trash';
 const TRASH_MAX = 200;
 // 历史版本：以 git 仓库（裸库 .history.git）保存快照，覆盖写盘前把旧版提交进 refs/snap/<图ID>/<时间戳>-<序号>
@@ -22,11 +22,11 @@ const HISTORY_IDENTITY = 'Neuron <neuron@127.0.0.1>';
 const HISTORY_GIT_TIMEOUT_MS = 15000;
 const HISTORY_GC_TIMEOUT_MS = 60000;
 const BACKUP_MANIFEST = 'mindlink-backup.json';
-// 元信息索引缓存（不参与导出/备份）：启动时按文件 mtime+size 校验，未变动的文件只读索引、不解析整份脑图
+// 元信息索引缓存（不参与导出/备份）：启动时按文件 mtime+size 校验，未变动的文件只读索引、不解析整份知识图谱
 const INDEX_FILE = '.neuron-index.json';
 const INDEX_VERSION = 1;
 // 全文检索索引（不参与导出/备份）：按文件存 [节点id, topic, 小写检索文本, 原始备注, 标签数组, 别名数组]，
-// 首次搜索时按需读取，之后搜索不再加载任何脑图正文；保存 / 删除时只让对应文件条目失效并按需重建
+// 首次搜索时按需读取，之后搜索不再加载任何知识图谱正文；保存 / 删除时只让对应文件条目失效并按需重建
 const SEARCH_INDEX_FILE = '.neuron-search.json';
 const SEARCH_INDEX_VERSION = 3;
 const SEARCH_CACHE_MAX = 24;
@@ -53,7 +53,7 @@ export function normalizeNodeLabels(raw, maxItems = 40, maxLen = 40) {
 /**
  * 解析高级搜索语法（个人知识库整理用）：
  *   tag:标签（多个为 AND，精确匹配节点标签，忽略大小写；可写 tag:#标签）
- *   in:关键词 / file:关键词（只搜「标题或文件夹」包含该词的脑图；多个为 AND）
+ *   in:关键词 / file:关键词（只搜「标题或文件夹」包含该词的知识图谱；多个为 AND）
  *   -词（排除标题 / 备注 / 标签 / 别名里包含该词的节点）
  *   OR（大写或小写都认，前后空格分隔；组内条件 AND，组间 OR）
  *   "短语"（引号内空格不拆词）
@@ -174,6 +174,7 @@ const ASSET_EXT_BY_MIME = {
   'application/pdf': 'pdf',
   'application/vnd.openxmlformats-officedocument.wordprocessingml.document': 'docx',
   'application/msword': 'doc',
+  'text/vtt': 'vtt',
 };
 const ASSET_MIME_BY_EXT = {
   png: 'image/png',
@@ -211,6 +212,7 @@ const ASSET_MIME_BY_EXT = {
   pdf: 'application/pdf',
   docx: 'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
   doc: 'application/msword',
+  vtt: 'text/vtt; charset=utf-8',
 };
 const DOC_KIND_BY_EXT = {
   md: 'markdown',
@@ -475,6 +477,38 @@ function sanitizeRich(raw) {
   return out.length ? out : undefined;
 }
 
+/** 清洗视频区域标签（{ id, label, start, end }）：无效区间丢弃、id 安全化、最多 40 个 */
+function sanitizeVideoRegions(raw) {
+  if (!Array.isArray(raw)) return [];
+  const seen = new Set();
+  const out = [];
+  const parseT = (v) => {
+    if (typeof v === 'number') return v;
+    const s = String(v ?? '').trim();
+    if (/^\d+(?:\.\d+)?$/.test(s)) return Number(s);
+    if (!s.includes(':')) return NaN;
+    const parts = s.split(':').map(Number);
+    if (!parts.length || parts.length > 3 || parts.some((n) => !Number.isFinite(n) || n < 0)) return NaN;
+    return parts.reduce((acc, n) => acc * 60 + n, 0);
+  };
+  for (const r of raw) {
+    if (!r || typeof r !== 'object') continue;
+    const start = parseT(r.start);
+    const end = parseT(r.end);
+    if (!Number.isFinite(start) || !Number.isFinite(end)) continue;
+    const s = Math.min(24 * 3600, Math.round(Math.max(0, start) * 100) / 100);
+    const e = Math.min(24 * 3600, Math.round(Math.max(0, end) * 100) / 100);
+    if (!(e > s)) continue;
+    const label = String(r.label ?? r.name ?? '').trim().replace(/\s+/g, ' ').slice(0, 60) || '视频区域';
+    let id = String(r.id ?? '').trim();
+    if (!/^[a-z0-9_-]{1,32}$/i.test(id) || seen.has(id)) id = 'r' + randomHex(3) + out.length.toString(36);
+    seen.add(id);
+    out.push({ id, label, start: s, end: e });
+    if (out.length >= 40) break;
+  }
+  return out;
+}
+
 function sanitizeMedia(raw) {
   if (!Array.isArray(raw)) return undefined;
   const out = [];
@@ -493,6 +527,17 @@ function sanitizeMedia(raw) {
     const h = Number(m.height);
     if (Number.isFinite(w) && w > 0) item.width = Math.max(40, Math.min(4000, Math.round(w)));
     if (Number.isFinite(h) && h > 0) item.height = Math.max(24, Math.min(4000, Math.round(h)));
+    // 视频学习辅助：外挂字幕引用 + 区域标签（片段）只对本地视频保留
+    if (kind === 'video') {
+      if (m.subtitle && typeof m.subtitle === 'object' && typeof m.subtitle.url === 'string' && m.subtitle.url.startsWith('/assets/')) {
+        item.subtitle = {
+          url: m.subtitle.url.slice(0, 4096),
+          name: String(m.subtitle.name || '字幕').slice(0, 200),
+        };
+      }
+      const regions = sanitizeVideoRegions(m.regions);
+      if (regions.length) item.regions = regions;
+    }
     out.push(item);
   }
   return out.length ? out : undefined;
@@ -586,7 +631,7 @@ export function countNodes(root) {
 }
 
 /**
- * 网络图的分组口径（与侧栏文件夹树一致）：
+ * 星空图谱的分组口径（与侧栏文件夹树一致）：
  * - 领域：`思维导图/<大分类>`、`知识库/<子库>` 取前两段；其余取第一段；根目录单独一组
  * - 组（领域内一级子文件夹）：领域路径之后的第一个文件夹名；直接放在领域根下的文件归到领域本身
  */
@@ -646,7 +691,7 @@ function sanitizeNode(raw) {
     if (aliases.length) out.aliases = aliases;
     else delete out.aliases;
   }
-  // 网络图分组标记：打了标记的节点在「章节结构」网络图里与全部子节点合并成一个 🏷 节点显示
+  // 星空图谱分组标记：打了标记的节点在「章节结构」星空图谱里与全部子节点合并成一个 🏷 节点显示
   if (typeof raw.mark === 'string' && raw.mark.trim()) out.mark = raw.mark.trim().slice(0, 60);
   if (raw.rich !== undefined) {
     const rich = sanitizeRich(raw.rich);
@@ -780,7 +825,7 @@ function convertXmindTopic(t, resolveImage) {
 }
 
 // XMind 新画布的默认名字（「画布 1」「Canvas 1」「Sheet 1」「未命名」…）没有区分度：导入时优先用文件名
-const GENERIC_SHEET_TITLE = /^(?:画布|画板|canvas|sheet|工作表|页面|page|未命名(?:脑图|画布|画板)?)(?:\s*[-_#]?\s*\d+)?$/i;
+const GENERIC_SHEET_TITLE = /^(?:画布|画板|canvas|sheet|工作表|页面|page|未命名(?:知识图谱|画布|画板)?)(?:\s*[-_#]?\s*\d+)?$/i;
 
 function importFileBase(filename) {
   if (!filename) return '';
@@ -806,7 +851,7 @@ export function pickXmindImportTitle(sheetTitle, rootTopic, fileBase, index, tot
   if (meaningfulSheet) return meaningfulSheet;
   const meaningfulRoot = root && !GENERIC_SHEET_TITLE.test(root) ? root : '';
   if (meaningfulRoot) return meaningfulRoot;
-  return sheet || root || '导入的脑图';
+  return sheet || root || '导入的知识图谱';
 }
 
 /**
@@ -840,7 +885,7 @@ export function parseXmindBuffer(buffer, resolveImage) {
     if (!rootTopic) continue;
     const rootNode = convertXmindTopic(rootTopic, resolveImage);
     const sheetTitle = String(sheet.title || '').trim();
-    const title = sheetTitle || String(rootNode.topic || '导入的脑图').trim() || '导入的脑图';
+    const title = sheetTitle || String(rootNode.topic || '导入的知识图谱').trim() || '导入的知识图谱';
     out.push({ title, sheetTitle, rootNode });
   }
   if (!out.length) throw new Error('xmind 文件里没有可导入的画布');
@@ -903,6 +948,7 @@ export class Vault {
     }
     const isVideo = VIDEO_EXTS.has(ext);
     const isAudio = AUDIO_EXTS.has(ext);
+    const isSubtitle = ext === 'vtt';
     const docKind = DOC_KIND_BY_EXT[ext] || '';
     const result = {
       url: `/assets/${fileName}`,
@@ -910,12 +956,12 @@ export class Vault {
       size: buffer.length,
       mime: ASSET_MIME_BY_EXT[ext],
       fileName,
-      kind: isVideo ? 'video' : isAudio ? 'audio' : docKind ? 'document' : 'image',
+      kind: isVideo ? 'video' : isAudio ? 'audio' : isSubtitle ? 'file' : docKind ? 'document' : 'image',
     };
     if (isVideo) result.playable = BROWSER_VIDEO_EXTS.has(ext);
     if (isAudio) result.playable = true;
     if (docKind) result.docKind = docKind;
-    if (!isVideo && !isAudio && !docKind) {
+    if (!isVideo && !isAudio && !isSubtitle && !docKind) {
       const dims = imageDimensions(buffer, ext) || { width: 240, height: 160 };
       const display = fitImageSize(dims.width, dims.height) || { width: 240, height: 160 };
       result.naturalWidth = dims.width;
@@ -964,6 +1010,7 @@ export class Vault {
       }
     }
     const fileSize = size || fs.statSync(full).size;
+    const isSubtitle = ext === 'vtt';
     const docKind = DOC_KIND_BY_EXT[ext] || '';
     const result = {
       url: `/assets/${fileName}`,
@@ -971,12 +1018,12 @@ export class Vault {
       size: fileSize,
       mime: ASSET_MIME_BY_EXT[ext],
       fileName,
-      kind: isVideo ? 'video' : isAudio ? 'audio' : docKind ? 'document' : 'image',
+      kind: isVideo ? 'video' : isAudio ? 'audio' : isSubtitle ? 'file' : docKind ? 'document' : 'image',
     };
     if (isVideo) result.playable = BROWSER_VIDEO_EXTS.has(ext);
     if (isAudio) result.playable = true;
     if (docKind) result.docKind = docKind;
-    if (!isVideo && !isAudio && !docKind) {
+    if (!isVideo && !isAudio && !isSubtitle && !docKind) {
       const buf = fs.readFileSync(full);
       const dims = imageDimensions(buf, ext) || { width: 240, height: 160 };
       const display = fitImageSize(dims.width, dims.height) || { width: 240, height: 160 };
@@ -1120,9 +1167,9 @@ export class Vault {
     try {
       parsed = JSON.parse(fs.readFileSync(full, 'utf8'));
     } catch (err) {
-      throw new Error(`读取脑图文件失败：${rec.fileName}（${err.message}）`);
+      throw new Error(`读取知识图谱文件失败：${rec.fileName}（${err.message}）`);
     }
-    if (!parsed || !parsed.data || !parsed.data.nodeData) throw new Error(`脑图文件内容损坏：${rec.fileName}`);
+    if (!parsed || !parsed.data || !parsed.data.nodeData) throw new Error(`知识图谱文件内容损坏：${rec.fileName}`);
     rec._data = parsed.data;
     rec._loaded = true;
     rec._nodeCountValid = false;
@@ -1311,7 +1358,7 @@ export class Vault {
     if (changed) this._scheduleSearchIndexSave(0);
   }
 
-  /** 某张脑图内容变了：只删掉它的检索条目，下次搜索按需重建 */
+  /** 某张知识图谱内容变了：只删掉它的检索条目，下次搜索按需重建 */
   _invalidateSearchEntry(fileName) {
     if (this._searchIdx && fileName in this._searchIdx.files) {
       delete this._searchIdx.files[fileName];
@@ -1508,7 +1555,7 @@ export class Vault {
     const childFolder = [...this.folders].find((f) => f.startsWith(`${folder}/`));
     if (childFolder) throw Object.assign(new Error('文件夹里还有子文件夹，请先删除或移走子文件夹'), { status: 409 });
     const childMap = [...this.maps.values()].find((m) => m.folder === folder || m.folder?.startsWith(`${folder}/`));
-    if (childMap) throw Object.assign(new Error(`文件夹里还有 ${childMap.folder === folder ? 1 : '多'} 张脑图，请先移走再删除`), { status: 409 });
+    if (childMap) throw Object.assign(new Error(`文件夹里还有 ${childMap.folder === folder ? 1 : '多'} 张知识图谱，请先移走再删除`), { status: 409 });
     this.folders.delete(folder);
     this.writeFolders();
     return { folder };
@@ -1516,7 +1563,7 @@ export class Vault {
 
   moveMap(mapId, folderInput) {
     const rec = this.maps.get(mapId);
-    if (!rec) throw Object.assign(new Error('脑图不存在'), { status: 404 });
+    if (!rec) throw Object.assign(new Error('知识图谱不存在'), { status: 404 });
     const folder = normalizeFolderPath(folderInput);
     if (folder) this.addFolderPrefixes(folder);
     rec.folder = folder;
@@ -1525,7 +1572,7 @@ export class Vault {
     return this.summary(rec);
   }
 
-  /** 某张脑图在磁盘上的完整路径（用于在文件管理器中定位）；不存在返回 null */
+  /** 某张知识图谱在磁盘上的完整路径（用于在文件管理器中定位）；不存在返回 null */
   mapFilePath(mapId) {
     const rec = this.maps.get(mapId);
     if (!rec) return null;
@@ -1575,9 +1622,9 @@ export class Vault {
   exportMarkdown(mapId, nodeId = null) {
     const id = String(mapId || '');
     const rec = this.maps.get(id);
-    if (!rec) throw Object.assign(new Error('脑图不存在'), { status: 404 });
+    if (!rec) throw Object.assign(new Error('知识图谱不存在'), { status: 404 });
     const rootData = this.get(id).data?.nodeData;
-    if (!rootData) throw Object.assign(new Error('脑图内容为空，无法导出'), { status: 404 });
+    if (!rootData) throw Object.assign(new Error('知识图谱内容为空，无法导出'), { status: 404 });
     let root = rootData;
     if (nodeId) {
       const stack = [rootData];
@@ -1770,7 +1817,7 @@ export class Vault {
   /** 某张图的历史版本列表（新 → 旧）；只列 15 天内的有效快照，过期 / 损坏 / 不匹配的条目跳过 */
   listHistory(mapId) {
     const id = String(mapId || '');
-    if (!this.maps.has(id)) throw Object.assign(new Error('脑图不存在'), { status: 404 });
+    if (!this.maps.has(id)) throw Object.assign(new Error('知识图谱不存在'), { status: 404 });
     if (!this._historyRepoPresent()) return [];
     let out;
     try {
@@ -1819,7 +1866,7 @@ export class Vault {
   restoreHistory(mapId, snapshotInput) {
     const id = String(mapId || '');
     const rec = this.maps.get(id);
-    if (!rec) throw Object.assign(new Error('脑图不存在'), { status: 404 });
+    if (!rec) throw Object.assign(new Error('知识图谱不存在'), { status: 404 });
     const snap = String(snapshotInput || '');
     // 只接受 refs/snap/<图ID>/<时间戳>-<序号> 的版本标识（纯数字 + 连字符，杜绝任意 ref / 路径）
     if (!/^\d+-\d+$/.test(snap)) throw Object.assign(new Error('无效的历史版本'), { status: 400 });
@@ -1870,7 +1917,7 @@ export class Vault {
     this._reindexLinks(rec);
     this._searchCache.clear();
     this._invalidateSearchEntry(rec.fileName);
-    // 增量更新磁盘索引（只留元信息 + links + nodeCount，不存脑图正文）
+    // 增量更新磁盘索引（只留元信息 + links + nodeCount，不存知识图谱正文）
     try {
       const stat = fs.statSync(full);
       if (!this._cachedIndex) this._cachedIndex = { version: INDEX_VERSION, files: {} };
@@ -1890,7 +1937,7 @@ export class Vault {
   }
 
   createRecord(title, rootNode, opts = {}) {
-    const cleanTitle = String(title || '未命名脑图').trim() || '未命名脑图';
+    const cleanTitle = String(title || '未命名知识图谱').trim() || '未命名知识图谱';
     const id = 'm_' + randomHex(4);
     const now = new Date().toISOString();
     const folder = normalizeFolderPath(opts?.folder || '');
@@ -2005,20 +2052,20 @@ export class Vault {
   }
 
   /**
-   * 拆分节点到新脑图（拆分 + 跳转链接）：
-   *  - 把 nodeId 及其全部子节点移到一个新建的独立脑图（同一文件夹，标题默认取节点标题首行）；
-   *  - 新脑图根节点沿用原子树（根节点换新 id，子节点 id 保持），内容/备注/图片/附件原样保留；
-   *  - 原位置留下一个新的链接节点：标题取原节点首行，hyperLink 指向新脑图根节点，并与新根建立双向知识链接；
-   *  - 书签随子树迁移；子树内部 / 外部指向子树节点的链接自动改指新脑图（含其它脑图的链接与 hyperLink / 行内链接）。
+   * 拆分节点到新知识图谱（拆分 + 跳转链接）：
+   *  - 把 nodeId 及其全部子节点移到一个新建的独立知识图谱（同一文件夹，标题默认取节点标题首行）；
+   *  - 新知识图谱根节点沿用原子树（根节点换新 id，子节点 id 保持），内容/备注/图片/附件原样保留；
+   *  - 原位置留下一个新的链接节点：标题取原节点首行，hyperLink 指向新知识图谱根节点，并与新根建立双向知识链接；
+   *  - 书签随子树迁移；子树内部 / 外部指向子树节点的链接自动改指新知识图谱（含其它知识图谱的链接与 hyperLink / 行内链接）。
    */
   splitNode(mapId, nodeId, opts = {}) {
     const src = this.maps.get(String(mapId || ''));
-    if (!src) throw Object.assign(new Error('源脑图不存在'), { status: 404 });
+    if (!src) throw Object.assign(new Error('源知识图谱不存在'), { status: 404 });
     const root = src.data?.nodeData;
     const targetId = String(nodeId || '');
-    if (!root || !targetId) throw Object.assign(new Error('缺少源脑图或要拆分的节点'), { status: 400 });
+    if (!root || !targetId) throw Object.assign(new Error('缺少源知识图谱或要拆分的节点'), { status: 400 });
     if (String(root.id) === targetId) {
-      throw Object.assign(new Error('根节点就是整张脑图本身，不能拆分；请右键它下面的子节点'), { status: 400 });
+      throw Object.assign(new Error('根节点就是整张知识图谱本身，不能拆分；请右键它下面的子节点'), { status: 400 });
     }
     let parent = null, target = null;
     const findIn = (n) => {
@@ -2041,11 +2088,11 @@ export class Vault {
     const newRootId = randomHex(8);
     moved.id = newRootId;
     const firstLine = String(target.topic ?? '').split(/\r?\n/).map((x) => x.trim()).find(Boolean) || '';
-    const title = String(opts.title || firstLine || '拆分脑图').trim().slice(0, 80) || '拆分脑图';
+    const title = String(opts.title || firstLine || '拆分知识图谱').trim().slice(0, 80) || '拆分知识图谱';
 
     const movedRec = this.createRecord(title, moved, { folder: src.folder || '' });
 
-    // 原位置替换为链接占位节点（新 id，只保留标题首行 + 指向新脑图的跳转链接）
+    // 原位置替换为链接占位节点（新 id，只保留标题首行 + 指向新知识图谱的跳转链接）
     const placeholderId = randomHex(8);
     const placeholder = {
       id: placeholderId,
@@ -2070,7 +2117,7 @@ export class Vault {
       return { ...l, to: remapTarget(l.to) };
     };
 
-    // 书签：指向子树节点的随拆分迁到新脑图；留在原图的保留
+    // 书签：指向子树节点的随拆分迁到新知识图谱；留在原图的保留
     const srcBookmarks = [];
     const movedBookmarks = [];
     for (const b of cleanBookmarks(src.bookmarks || [])) {
@@ -2091,12 +2138,12 @@ export class Vault {
         sourceLinks[key] = next;
       }
     }
-    // 占位链接节点 ↔ 新脑图根节点：双向链接
+    // 占位链接节点 ↔ 新知识图谱根节点：双向链接
     sourceLinks[placeholderId] = [{ to: `${movedRec.id}:${newRootId}` }];
     movedLinks[newRootId] = (movedLinks[newRootId] || []).filter((l) => l?.to !== `${src.id}:${placeholderId}`);
     movedLinks[newRootId].push({ to: `${src.id}:${placeholderId}` });
 
-    // 节点上的 hyperLink / 行内链接字符串同步改指新脑图
+    // 节点上的 hyperLink / 行内链接字符串同步改指新知识图谱
     const fromPrefix = `mindlink://${src.id}:`;
     const rewriteHref = (href) => {
       if (typeof href !== 'string' || !href.startsWith(fromPrefix)) return href;
@@ -2127,7 +2174,7 @@ export class Vault {
     rewriteNodeHrefs(root);   // 原图剩余节点（指向被拆分子的链接改指新图）
     rewriteNodeHrefs(moved);  // 被拆分子树内部指向自己的链接改指新图
 
-    // 其它脑图：把指向被拆分子树节点的链接 / hyperLink 改指新脑图（只扫链到本图的脑图）
+    // 其它知识图谱：把指向被拆分子树节点的链接 / hyperLink 改指新知识图谱（只扫链到本图的知识图谱）
     const changedMaps = [];
     const inIdx = this._inIndex.get(src.id);
     if (inIdx) {
@@ -2382,7 +2429,7 @@ export class Vault {
     return path.join(this.dir, TRASH_DIR);
   }
 
-  /** 把要删除的脑图文件移进回收站（同盘 rename；失败时退化为复制后删除，保证不误删） */
+  /** 把要删除的知识图谱文件移进回收站（同盘 rename；失败时退化为复制后删除，保证不误删） */
   _moveToTrash(rec) {
     const trashDir = this._trashDirPath();
     const entry = `${Date.now()}-${rec.fileName}`;
@@ -2447,7 +2494,7 @@ export class Vault {
     return out.sort((a, b) => String(b.deletedAt).localeCompare(String(a.deletedAt)));
   }
 
-  /** 从回收站恢复一张脑图：移回库目录并重新加载；ID 冲突 / 条目损坏时给出明确错误 */
+  /** 从回收站恢复一张知识图谱：移回库目录并重新加载；ID 冲突 / 条目损坏时给出明确错误 */
   restoreTrash(entryInput) {
     const entry = String(entryInput || '');
     // 只接受纯文件名（禁止路径穿越 / 隐藏文件）
@@ -2461,7 +2508,7 @@ export class Vault {
     let parsed;
     try { parsed = JSON.parse(fs.readFileSync(from, 'utf8')); } catch { throw Object.assign(new Error('回收站文件已损坏，无法恢复'), { status: 400 }); }
     if (!parsed?.id || !parsed?.data?.nodeData) throw Object.assign(new Error('回收站文件内容不完整，无法恢复'), { status: 400 });
-    if (this.maps.has(parsed.id)) throw Object.assign(new Error('库里已有同一张脑图（ID 相同），未重复恢复'), { status: 409 });
+    if (this.maps.has(parsed.id)) throw Object.assign(new Error('库里已有同一张知识图谱（ID 相同），未重复恢复'), { status: 409 });
     const m = /^\d+-(.+)$/.exec(entry);
     const origName = m ? m[1] : entry;
     const title = String(parsed.title || '未命名');
@@ -2624,7 +2671,7 @@ export class Vault {
     return out;
   }
 
-  // ---------------- 新版网络图数据（由粗到细，避免一次铺开整库） ----------------
+  // ---------------- 新版星空图谱数据（由粗到细，避免一次铺开整库） ----------------
 
   /** 文件级元信息 + 文件夹分组 */
   _graphMapMeta(m) {
@@ -2640,7 +2687,7 @@ export class Vault {
     };
   }
 
-  /** 跨文件链接：source 文件 → target 文件的链接条目数（读内存链接索引，不扫任何脑图内容） */
+  /** 跨文件链接：source 文件 → target 文件的链接条目数（读内存链接索引，不扫任何知识图谱内容） */
   _graphOutCounts(m) {
     const out = new Map();
     if (!m) return out;
@@ -2845,7 +2892,7 @@ export class Vault {
   /**
    * 节点元信息索引（按需建一次，供文件内部双链图谱解析源 / 目标节点）：
    * nodeId -> { id, topic, mark, section（所属一级分支）, path（父级路径）, refs（行内 mindlink:// 引用） }
-   * 脑图的父子结构只在这里用于取"节点属于哪一段、上下文路径"，不会作为网络图的边返回。
+   * 知识图谱的父子结构只在这里用于取"节点属于哪一段、上下文路径"，不会作为星空图谱的边返回。
    */
   _walkIndex(m) {
     const root = m?.data?.nodeData;
@@ -2890,10 +2937,10 @@ export class Vault {
    * 当前文件 · 双链图谱（只表达跳转双链，不画 XMind 父子关系）：
    * - 节点：参与双链的本文件节点 + 被链接到的其他文件节点（外部节点）
    * - 边：显式节点链接（本文件出链 + 指向本文件的入链）+ 行内 mindlink:// 链接；同向 / 双向 / 行内标记
-   * - 脑图父子层级只用于给节点标"所属分支 / 上下文路径"，不输出 children、不产生任何父子边（treeLinks 恒为 0）
+   * - 知识图谱父子层级只用于给节点标"所属分支 / 上下文路径"，不输出 children、不产生任何父子边（treeLinks 恒为 0）
    * - 大文件限制节点 / 边数量（优先保留双链密集部分），counts.totalNodes / totalLinks 给出全量并标记 truncated
    */
-  _graphOutline(mapId) {
+  _graphOutline(mapId, includeNodeId = '') {
     const m = this.maps.get(String(mapId || ''));
     if (!m) return null;
     const localIdx = this._walkIndex(m);
@@ -3012,6 +3059,9 @@ export class Vault {
       }
     }
 
+    // 定向直达：URL 指定的节点即使没有任何双链，也纳入作为孤立节点显示
+    if (includeNodeId) addLocal(includeNodeId);
+
     const allNodes = [...nodes.values()];
     const allPairs = [...pairs.values()];
     for (const p of allPairs) {
@@ -3053,6 +3103,11 @@ export class Vault {
     const used = new Set();
     for (const p of keptPairs) { used.add(p.a); used.add(p.b); }
     let keptNodes = allNodes.filter((n) => used.has(n.key));
+    if (includeNodeId) {
+      const fk = 'm:' + String(includeNodeId);
+      const fn = nodes.get(fk);
+      if (fn && !keptNodes.some((n) => n.key === fk)) keptNodes.push(fn); // 大图截断也保住直达节点
+    }
     for (const n of keptNodes) { n.out = 0; n.in = 0; }
     for (const p of keptPairs) {
       const a = nodes.get(p.a);
@@ -3107,7 +3162,7 @@ export class Vault {
   }
 
   /** 全库知识网络：所有 Neuron 的节点（按 `图ID:节点ID` 唯一键）+ 层级边 + 显式知识链接边 */
-  // 单张脑图的局部网络图：只包含该文件，从根节点向下最多 depth 层（默认 6），避免大库整图把前端卡死
+  // 单张知识图谱的局部星空图谱：只包含该文件，从根节点向下最多 depth 层（默认 6），避免大库整图把前端卡死
   _graphSingleMap(mapId, depth = 6) {
     const m = this.maps.get(String(mapId || ''));
     if (!m) return null;
@@ -3261,7 +3316,7 @@ export class Vault {
     if (options && typeof options === 'object') {
       if (options.scope === 'domains') return this._graphDomains();
       if (options.scope === 'file') return this._graphFileNetwork(options.mapId);
-      if (options.scope === 'outline') return this._graphOutline(options.mapId);
+      if (options.scope === 'outline') return this._graphOutline(options.mapId, options.node || '');
       if (options.scope === 'maps') return this._graphMapStars();
       if (options.scope === 'map' || options.mapId) return this._graphSingleMap(options.mapId, options.depth ?? 6);
     }
@@ -3601,7 +3656,7 @@ export class Vault {
 
   // ---------------- 知识整理（个人库）：标签聚合 / 未链接提及 / 孤立清单 ----------------
   /**
-   * 标签聚合：统计每个标签的节点数与所在脑图数。
+   * 标签聚合：统计每个标签的节点数与所在知识图谱数。
    * scope: 'all'（全库，默认）| 'map'（只给定 mapId 的当前图）
    */
   tagStats({ scope = 'all', mapId = '' } = {}) {
@@ -3609,7 +3664,7 @@ export class Vault {
     let recs;
     if (scope === 'map') {
       const rec = this.maps.get(String(mapId || ''));
-      if (!rec) throw Object.assign(new Error('脑图不存在'), { status: 404 });
+      if (!rec) throw Object.assign(new Error('知识图谱不存在'), { status: 404 });
       recs = [rec];
     } else {
       recs = [...this.maps.values()];
@@ -3646,7 +3701,7 @@ export class Vault {
     };
   }
 
-  /** 某标签下的节点列表（忽略大小写、精确匹配标签，不是子串）：带所属脑图与简短备注 */
+  /** 某标签下的节点列表（忽略大小写、精确匹配标签，不是子串）：带所属知识图谱与简短备注 */
   tagNodes(tagInput, { scope = 'all', mapId = '', limit = 300 } = {}) {
     const want = String(tagInput ?? '').trim().toLowerCase();
     if (!want) throw Object.assign(new Error('缺少标签名'), { status: 400 });
@@ -3654,7 +3709,7 @@ export class Vault {
     let recs;
     if (scope === 'map') {
       const rec = this.maps.get(String(mapId || ''));
-      if (!rec) throw Object.assign(new Error('脑图不存在'), { status: 404 });
+      if (!rec) throw Object.assign(new Error('知识图谱不存在'), { status: 404 });
       recs = [rec];
     } else {
       recs = [...this.maps.values()];
@@ -3695,7 +3750,7 @@ export class Vault {
     const mapId = String(mapIdInput || '');
     const nodeId = String(nodeIdInput || '');
     const rec = this.maps.get(mapId);
-    if (!rec) throw Object.assign(new Error('脑图不存在'), { status: 404 });
+    if (!rec) throw Object.assign(new Error('知识图谱不存在'), { status: 404 });
     const node = findNode(rec.data?.nodeData, nodeId);
     // 新建但还没保存落盘的节点：返回空结果（200），等保存后前端刷新，避免无谓的 404
     if (!node) return { terms: [], total: 0, mentions: [], truncated: false, pending: true };
@@ -3770,8 +3825,8 @@ export class Vault {
 
   /**
    * 知识整理：孤立清单。
-   * - maps：全库中没有任何「跨图知识链接」（既无出链到别的图，也无别的图链进来）的孤立脑图
-   * - nodes：给定 mapId 的脑图里，没有任何知识链接（无出链、无入链）且没有子节点的叶子节点（不含根节点）
+   * - maps：全库中没有任何「跨图知识链接」（既无出链到别的图，也无别的图链进来）的孤立知识图谱
+   * - nodes：给定 mapId 的知识图谱里，没有任何知识链接（无出链、无入链）且没有子节点的叶子节点（不含根节点）
    */
   organizeOrphans(mapIdInput = '') {
     const mapId = String(mapIdInput || '');
@@ -3880,10 +3935,10 @@ export class Vault {
     return this.importXmindBuffer(fs.readFileSync(full), { filename: path.basename(full), folder, report });
   }
 
-  /** 导出备份包（.mlpack = zip）：全部或单张脑图 + 所需附件，换电脑可完整恢复 */
+  /** 导出备份包（.mlpack = zip）：全部或单张知识图谱 + 所需附件，换电脑可完整恢复 */
   exportBuffer(mapId = null) {
     const maps = mapId ? [this.maps.get(mapId)].filter(Boolean) : [...this.maps.values()];
-    if (!maps.length) throw Object.assign(new Error('没有可导出的脑图'), { status: 404 });
+    if (!maps.length) throw Object.assign(new Error('没有可导出的知识图谱'), { status: 404 });
     const manifest = {
       app: 'MindLink',
       version: 1,
@@ -3927,7 +3982,7 @@ export class Vault {
     return Buffer.from(zipSync(files));
   }
 
-  /** 从备份包恢复：附件按哈希落盘，同名脑图覆盖、新脑图追加；跨图链接在全部载入后再裁剪 */
+  /** 从备份包恢复：附件按哈希落盘，同名知识图谱覆盖、新知识图谱追加；跨图链接在全部载入后再裁剪 */
   importBackupBuffer(buffer) {
     let zip;
     try {
@@ -3944,7 +3999,7 @@ export class Vault {
       throw new Error('备份清单解析失败');
     }
     const maps = Array.isArray(manifest?.maps) ? manifest.maps : [];
-    if (!maps.length) throw new Error('备份里没有脑图');
+    if (!maps.length) throw new Error('备份里没有知识图谱');
 
     fs.mkdirSync(this.assetsDir, { recursive: true });
     for (const [name, data] of Object.entries(zip)) {
@@ -3964,7 +4019,7 @@ export class Vault {
       if (!raw.data?.nodeData) continue;
       let data;
       try { data = sanitizeData(raw.data); } catch { continue; }
-      const title = String(raw.title || data.nodeData.topic || '恢复的脑图').trim() || '恢复的脑图';
+      const title = String(raw.title || data.nodeData.topic || '恢复的知识图谱').trim() || '恢复的知识图谱';
       const existing = this.maps.get(raw.id);
       const rec = {
         id: raw.id,
@@ -3979,7 +4034,7 @@ export class Vault {
       this.maps.set(rec.id, rec);
       restored.push(rec);
     }
-    if (!restored.length) throw new Error('备份里没有可恢复的脑图');
+    if (!restored.length) throw new Error('备份里没有可恢复的知识图谱');
     const out = [];
     for (const rec of restored) {
       rec.data = this.pruneRichLinks(rec.id, rec.data);

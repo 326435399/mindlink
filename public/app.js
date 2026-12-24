@@ -13,6 +13,14 @@ import {
 import { assetPathOf, openWithSystemApp } from '/static/open-utils.js';
 import { parseCanvasTransform, formatCanvasTransform } from '/static/view-transform.js';
 import { initHoverTips } from '/static/hover-tip.js';
+import {
+  formatVideoTime,
+  parseVideoTimeInput,
+  normalizeVideoRegions,
+  regionBounds,
+  decodeSubtitleBytes,
+  normalizeSubtitleText,
+} from '/static/video-study.js';
 import { PERSONAL_TEMPLATES, buildTemplateData } from '/static/templates.js';
 import { createDock } from '/static/dock.js';
 import {
@@ -179,7 +187,7 @@ const state = {
   saveTimer: null,
   saveRetryTimer: null, // 保存失败后的自动重试定时器
   saveRetryCount: 0, // 连续重试次数（指数退避 2s → 4s → 8s → 15s 封顶）
-  saveRetryMapId: null, // 重试针对的脑图（切图后不再重试旧图）
+  saveRetryMapId: null, // 重试针对的知识图谱（切图后不再重试旧图）
   saveLeaveArmed: false, // 切图被「保存失败」拦下后：用户再次切换即明确放弃这次未保存的修改
   saveFailures: 0, // 保存失败累计次数（flushSave 据此判断在飞保存是否刚失败）
   lastSaveError: null, // 最近一次保存失败的错误（供 flushSave 返回给调用方判断临时 / 永久故障）
@@ -206,7 +214,7 @@ const state = {
   pendingExternalMapId: null, // 另一个窗口保存了当前图，等本地空下来再同步
   autoFitView: true, // 画布是否处于「自动适应」状态（停靠面板 / 视口尺寸变化时自动重新适应）
   enhancePending: false, // 画布隐藏期间有待套用的节点增强（图片/富文本/角标等），显示时补上
-  bookmarks: [], // 当前文件的底部书签页（随脑图文件保存）
+  bookmarks: [], // 当前文件的底部书签页（随知识图谱文件保存）
   bookmarkPage: 0, // 书签栏当前页（每页 BOOKMARK_PAGE_SIZE 个）
   bookmarkQuery: '', // 书签搜索关键词（只在当前窗口临时用，不保存）
   bookmarkEditingId: null,
@@ -255,7 +263,7 @@ function setSaveStatus(text) {
 
 function nextFrame() {
   // 后台窗口 / 被遮挡的窗口里 requestAnimationFrame 会被暂停或极大节流：
-  // 用 setTimeout 兜底，保证多窗口同步、打开脑图等流程不会卡在等下一帧上
+  // 用 setTimeout 兜底，保证多窗口同步、打开知识图谱等流程不会卡在等下一帧上
   return new Promise((resolve) => {
     let done = false;
     const fin = () => { if (done) return; done = true; resolve(); };
@@ -444,7 +452,7 @@ function renderLibCrumb(q) {
 function buildFolderRow(path, count, opts = {}) {
   const row = make('div', 'folder-item explorer' + (opts.up ? ' lib-up-row' : ''));
   row.dataset.folder = path;
-  row.title = opts.up ? '返回上一级文件夹' : `${path}\n单击打开文件夹 · 可把脑图拖到这里归类`;
+  row.title = opts.up ? '返回上一级文件夹' : `${path}\n单击打开文件夹 · 可把知识图谱拖到这里归类`;
   row.appendChild(make('span', 'fi-caret', opts.up ? '↰' : '›'));
   row.appendChild(make('span', 'fi-ico', opts.up ? '⬆' : '📁'));
   row.appendChild(make('span', 'fi-name', opts.up ? '上一级' : folderName(path)));
@@ -505,7 +513,7 @@ function renderMapList() {
       return title.includes(q) || folder.includes(q) || folder.split('/').some((s) => s.includes(q));
     });
     hits.sort((a, b) => String(a.title).localeCompare(String(b.title), 'zh-CN', { numeric: true }));
-    frag.appendChild(make('div', 'lib-filter-info', hits.length ? `筛选到 ${hits.length} 张脑图（清空筛选回到文件夹）` : '没有匹配的脑图或文件夹'));
+    frag.appendChild(make('div', 'lib-filter-info', hits.length ? `筛选到 ${hits.length} 张知识图谱（清空筛选回到文件夹）` : '没有匹配的知识图谱或文件夹'));
     for (const meta of hits) frag.appendChild(buildMapItem(meta, 0));
     els.mapList.appendChild(frag);
     return;
@@ -537,7 +545,7 @@ function renderMapList() {
     frag.appendChild(more);
   }
   if (!folders.length && !direct.length) {
-    frag.appendChild(make('div', 'map-empty', cur ? '这个文件夹是空的。\n可以点左上角 📁＋ 新建子文件夹，或把脑图拖到这里。' : '还没有 Neuron。点顶栏「新建」或「导入」开始。'));
+    frag.appendChild(make('div', 'map-empty', cur ? '这个文件夹是空的。\n可以点左上角 📁＋ 新建子文件夹，或把知识图谱拖到这里。' : '还没有 Neuron。点顶栏「新建」或「导入」开始。'));
   }
   els.mapList.appendChild(frag);
 }
@@ -546,7 +554,7 @@ function buildMapItem(meta, depth = 0) {
   const item = make('div', 'map-item' + (meta.id === state.currentMapId ? ' active' : ''));
   item.dataset.mapId = meta.id;
   item.style.paddingLeft = `${10 + depth * 14}px`;
-  item.title = '单击打开这张脑图 · Shift+单击在新窗口打开（参考窗）'
+  item.title = '单击打开这张知识图谱 · Shift+单击在新窗口打开（参考窗）'
     + (meta.folder ? ' · 文件夹：' + meta.folder : '')
     + (meta.fileName ? '（库内文件：' + meta.fileName + '）' : '');
   item.appendChild(make('div', 'mi-title', meta.title));
@@ -561,7 +569,7 @@ function buildMapItem(meta, depth = 0) {
   });
   item.appendChild(ren);
   const move = make('button', 'mi-folder-btn', '⇄');
-  move.title = '移动到分类文件夹…（也可以直接把脑图拖到左侧文件夹上）';
+  move.title = '移动到分类文件夹…（也可以直接把知识图谱拖到左侧文件夹上）';
   move.type = 'button';
   move.addEventListener('click', (e) => {
     e.stopPropagation();
@@ -577,7 +585,7 @@ function buildMapItem(meta, depth = 0) {
   });
   item.appendChild(exp);
   const del = make('button', 'mi-del', '×');
-  del.title = '删除脑图';
+  del.title = '删除知识图谱';
   del.type = 'button';
   del.addEventListener('click', (e) => {
     e.stopPropagation();
@@ -670,7 +678,7 @@ async function promptNewFolder(parentPath = '') {
     title: '新建分类文件夹',
     label: parentPath ? `在「${parentPath}」下新建` : '新建文件夹（可用 / 建多级，例如 学习/Unity）',
     placeholder: '文件夹名',
-    hint: '文件夹只影响 Neuron 库侧栏的归类，不会改变脑图内容；可以随时重命名或把脑图拖进拖出。',
+    hint: '文件夹只影响 Neuron 库侧栏的归类，不会改变知识图谱内容；可以随时重命名或把知识图谱拖进拖出。',
   });
   if (name === null) return;
   const full = parentPath ? `${parentPath}/${name}` : name;
@@ -686,7 +694,7 @@ async function promptNewFolder(parentPath = '') {
 async function promptRenameFolder(from) {
   const to = await libAskText({
     title: '重命名 / 移动文件夹',
-    label: '文件夹完整路径（修改后，里面所有子文件夹和脑图都会一起移动）',
+    label: '文件夹完整路径（修改后，里面所有子文件夹和知识图谱都会一起移动）',
     value: from,
     hint: '例如把「学习文件/1_code」改成「编程/代码」。目标父文件夹会自动创建。',
   });
@@ -703,7 +711,7 @@ async function promptRenameFolder(from) {
 }
 
 async function deleteFolder(path) {
-  if (!confirm(`删除空文件夹「${path}」？\n（只有里面没有脑图和子文件夹时才允许删除，不会删除任何脑图）`)) return;
+  if (!confirm(`删除空文件夹「${path}」？\n（只有里面没有知识图谱和子文件夹时才允许删除，不会删除任何知识图谱）`)) return;
   try {
     await api('/api/folders?path=' + encodeURIComponent(path), { method: 'DELETE' });
     if (state.libFolder === path || state.libFolder.startsWith(path + '/')) state.libFolder = folderParent(path);
@@ -736,7 +744,7 @@ async function promptMoveMap(meta) {
     placeholder: '例如 学习文件/Unity',
     list,
     required: false,
-    hint: '也可以直接把这个脑图拖到左侧任意文件夹行上。',
+    hint: '也可以直接把这个知识图谱拖到左侧任意文件夹行上。',
     okText: '移动',
   });
   if (folder === null) return;
@@ -820,7 +828,7 @@ async function deleteMap(meta) {
       state.selectedNodeId = null;
       state.history = [];
       state.histIndex = -1;
-      els.mapTitle.textContent = '未打开脑图';
+      els.mapTitle.textContent = '未打开知识图谱';
       els.emptyState.classList.remove('hidden');
       showInspectorEmpty();
       updateNavButtons();
@@ -835,7 +843,7 @@ async function deleteMap(meta) {
   }
 }
 
-// ---------------- 脑图挂载 ----------------
+// ---------------- 知识图谱挂载 ----------------
 // 固定为 XMind 逻辑图（右向）风格：XMind 浅绿护眼主题 —— 浅绿画布 + 白色卡片 + 绿色主干 + 柔和分支线
 const ML_THEME = {
   ...MindElixir.THEME,
@@ -1121,15 +1129,15 @@ function decorateNodeContextMenu(nodeId) {
     li.dataset.mlCtx = '1';
     const s1 = document.createElement('span');
     s1.className = 'ml-ctx-label';
-    s1.textContent = markText ? `🏷 取消标记「${markText.slice(0, 12)}」` : '🏷 打标记（网络图里和子节点合并为一个显示）';
+    s1.textContent = markText ? `🏷 取消标记「${markText.slice(0, 12)}」` : '🏷 打标记（星空图谱里和子节点合并为一个显示）';
     const s2 = document.createElement('span');
     s2.className = 'key';
     s2.textContent = markText ? '×' : '';
     li.appendChild(s1);
     li.appendChild(s2);
     li.title = markText
-      ? '取消标记：网络图 › 章节结构里恢复逐级展开'
-      : '给这个节点打标记：网络图 › 当前文件 › 章节结构里，它和全部子节点合并成一个 🏷 节点显示';
+      ? '取消标记：星空图谱 › 章节结构里恢复逐级展开'
+      : '给这个节点打标记：星空图谱 › 当前文件 › 章节结构里，它和全部子节点合并成一个 🏷 节点显示';
     li.addEventListener('click', (e) => {
       e.preventDefault();
       e.stopPropagation();
@@ -1145,16 +1153,46 @@ function decorateNodeContextMenu(nodeId) {
     sep.className = 'ml-ctx-sep';
     sep.dataset.mlCtx = '1';
     list.appendChild(sep);
-    // 拆分为新脑图：把当前节点和全部子节点移到一个新文件，原位置留下跳转链接（双向互链）
+    // 快速查看 / 选资料：直接打开星空图谱定位这个节点，或开完整参考窗并居中这个节点
+    const addAction = (id, ico, label, key, title, onClick) => {
+      const li = document.createElement('li');
+      li.id = id;
+      li.dataset.mlCtx = '1';
+      li.title = title;
+      const s1 = document.createElement('span');
+      s1.className = 'ml-ctx-label';
+      s1.textContent = `${ico} ${label}`;
+      const s2 = document.createElement('span');
+      s2.className = 'key';
+      s2.textContent = key;
+      li.appendChild(s1);
+      li.appendChild(s2);
+      li.addEventListener('click', (e) => {
+        e.preventDefault();
+        e.stopPropagation();
+        closeMindMenu();
+        onClick();
+      });
+      list.appendChild(li);
+    };
+    addAction('ml-ctx-stargraph', '✦', '在星空图谱中显示', '↗', '打开星空图谱（独立窗口），定位并选中这个节点（即使它还没有任何链接也会作为孤立节点显示）', () => openNodeInStarGraph(nodeId));
+    addAction('ml-ctx-refwin', '🪟', '在参考窗中打开（居中显示）', '⤢', '新开完整参考窗口：打开当前文件并把视野居中、聚焦到这个节点', () => openRefWindow({ mapId: state.currentMapId, nodeId }));
+  }
+  {
+    const sep = document.createElement('li');
+    sep.className = 'ml-ctx-sep';
+    sep.dataset.mlCtx = '1';
+    list.appendChild(sep);
+    // 拆分为新知识图谱：把当前节点和全部子节点移到一个新文件，原位置留下跳转链接（双向互链）
     const rootNodeId = mind?.nodeData?.id || '';
     if (String(nodeId) !== String(rootNodeId)) {
       const splitLi = document.createElement('li');
       splitLi.id = 'ml-ctx-split';
       splitLi.dataset.mlCtx = '1';
-      splitLi.title = '把当前节点和它的全部子节点移到一个新建的独立脑图文件（放在同一文件夹）；原位置留下一个链接节点（标题取首行，点击跳转新文件），新文件根节点也会链回这里。适合内容变大时拆分 + 跳转';
+      splitLi.title = '把当前节点和它的全部子节点移到一个新建的独立知识图谱文件（放在同一文件夹）；原位置留下一个链接节点（标题取首行，点击跳转新文件），新文件根节点也会链回这里。适合内容变大时拆分 + 跳转';
       const s1 = document.createElement('span');
       s1.className = 'ml-ctx-label';
-      s1.textContent = '🗂 拆分为新脑图（保留链接）';
+      s1.textContent = '🗂 拆分为新知识图谱（保留链接）';
       const s2 = document.createElement('span');
       s2.className = 'key';
       s2.textContent = '⇥';
@@ -1243,8 +1281,8 @@ function decorateNodeContextMenu(nodeId) {
   clampMindMenu(list);
 }
 
-// ---------------- 网络图分组标记（mark） ----------------
-// 打了标记的节点：在「网络图 › 当前文件 › 章节结构」里，它和全部子节点合并成一个 🏷 节点显示，不随层级自动展开。
+// ---------------- 星空图谱分组标记（mark） ----------------
+// 打了标记的节点：在「星空图谱 › 当前文件 › 章节结构」里，它和全部子节点合并成一个 🏷 节点显示，不随层级自动展开。
 function countSubtreeNodes(node) {
   let n = 0;
   const stack = [node];
@@ -1267,11 +1305,11 @@ function editNodeMark(nodeId) {
       node.mark = clean;
       const total = countSubtreeNodes(node);
       toast(total > 1
-        ? `已打标记「${clean}」：网络图 › 章节结构里，这个节点和它的 ${total - 1} 个子节点会合并成一个 🏷 节点显示`
-        : `已打标记「${clean}」：网络图 › 章节结构里，这个节点会显示为 🏷 节点`, 4200);
+        ? `已打标记「${clean}」：星空图谱 › 章节结构里，这个节点和它的 ${total - 1} 个子节点会合并成一个 🏷 节点显示`
+        : `已打标记「${clean}」：星空图谱 › 章节结构里，这个节点会显示为 🏷 节点`, 4200);
     } else {
       delete node.mark;
-      toast('已取消标记：网络图 › 章节结构里恢复逐级展开');
+      toast('已取消标记：星空图谱 › 章节结构里恢复逐级展开');
     }
     applyNodeEnhancements();
     scheduleSave();
@@ -1280,11 +1318,11 @@ function editNodeMark(nodeId) {
   const topic = String(node.topic || '').trim().slice(0, 40) || '未命名分组';
   if (typeof libAskText !== 'function') { applyMark(topic); return; }
   libAskText({
-    title: '打标记 · 网络图分组',
+    title: '打标记 · 星空图谱分组',
     label: '这个节点的标记名称',
     value: topic,
     placeholder: '例如：骨骼创建',
-    hint: '打了标记的节点，在「网络图 › 当前文件 › 章节结构」里会和它的全部子节点合并成一个 🏷 节点显示，不随层级展开（点它仍可临时展开）。留空并确定 = 取消标记。',
+    hint: '打了标记的节点，在「星空图谱 › 当前文件 › 章节结构」里会和它的全部子节点合并成一个 🏷 节点显示，不随层级展开（点它仍可临时展开）。留空并确定 = 取消标记。',
     required: false,
     okText: '打标记',
   }).then((name) => {
@@ -1317,7 +1355,7 @@ function syncMarkBadges() {
       badge.dataset.mlMark = text;
       badge.textContent = text;
     }
-    badge.title = `网络图分组标记「${mark}」：网络图 › 章节结构里，这个节点和它的全部子节点合并成一个节点显示（右键节点可取消 / 改名）`;
+    badge.title = `星空图谱分组标记「${mark}」：星空图谱 › 章节结构里，这个节点和它的全部子节点合并成一个节点显示（右键节点可取消 / 改名）`;
   }
 }
 
@@ -1589,8 +1627,8 @@ async function openMap(mapId, { nodeId = null, pushHistory = true, focus = false
     if (pushHistory) pushHistoryEntry({ mapId: rec.id, nodeId: nodeId || null });
     updateNavButtons();
     setSaveStatus('已保存');
-    // 停靠工作区联动：脑图标签标题、跟随当前文件的网络图面板、底部书签栏
-    try { dock?.setTitle('map', state.title ? '脑图 · ' + state.title : '脑图'); } catch { /* ignore */ }
+    // 停靠工作区联动：知识图谱标签标题、跟随当前文件的星空图谱面板、底部书签栏
+    try { dock?.setTitle('map', state.title ? '知识图谱 · ' + state.title : '知识图谱'); } catch { /* ignore */ }
     syncDockedGraphs(rec.id);
     renderBookmarks();
     return true;
@@ -2232,7 +2270,7 @@ function confirmAddExternalVideo() {
   addMediaAndSave(nodeId, { kind: 'url', provider: parsed.provider, url, title: parsed.title }, '已添加视频链接：单击在资料窗口播放 · 右键用浏览器打开');
 }
 
-// ---------------- 资料窗口（图片 / 视频 / 文档 / 外链 / 脑图 统一的内置查看面板） ----------------
+// ---------------- 资料窗口（图片 / 视频 / 文档 / 外链 / 知识图谱 统一的内置查看面板） ----------------
 // 所有内置查看都进入「资料窗口」：可自由拖动 / 缩放 / 停靠分屏 / 变独立窗口（已取消拖拽资料到资料窗口打开）
 
 function truncateText(text, max = 24) {
@@ -2299,7 +2337,7 @@ function openDocPanel(spec, opts = {}) {
     state.lastDocPanelId = existing.id;
     return existing;
   }
-  // 布局里有停靠的「资料窗口」槽位（例如「左脑图 · 右上资料窗口 · 右下网络图」模板，或菜单「资料窗口（待放入资料）」）：
+  // 布局里有停靠的「资料窗口」槽位（例如「左知识图谱 · 右上资料窗口 · 右下星空图谱」模板，或菜单「资料窗口（待放入资料）」）：
   // 资料窗口（含停靠槽位）接住打开的资料（之后打开别的资料会替换窗口里的内容）；去掉槽位后才恢复浮动
   const slot = opts.float === false ? null : findDockedDocSlot();
   if (slot) {
@@ -2376,10 +2414,10 @@ function renderDocPanel(panel, body) {
     root.appendChild(bar);
     const stage = make('div', 'docp-stage docp-slot-stage');
     stage.appendChild(make('div', 'docp-slot-ico', '📄'));
-    stage.appendChild(make('div', 'docp-slot-h', '按住 Shift 单击脑图里的视频（图片 / 文档直接单击即可）'));
+    stage.appendChild(make('div', 'docp-slot-h', '按住 Shift 单击知识图谱里的视频（图片 / 文档直接单击即可）'));
     stage.appendChild(make('div', 'docp-slot-p', '资料默认用内嵌方式打开：视频在节点内播放，图片 / 文档 / 视频链接在资料窗口查看；按住 Shift 单击视频就会在这个资料窗口里播放。再打开别的资料会替换当前内容。'));
     const chips = make('div', 'docp-slot-chips');
-    for (const [ic, tx] of [['🖼', '图片'], ['🎬', '视频'], ['📝', '文档'], ['🌐', '外链'], ['🧠', '脑图']]) chips.appendChild(make('span', 'docp-slot-chip', ic + ' ' + tx));
+    for (const [ic, tx] of [['🖼', '图片'], ['🎬', '视频'], ['📝', '文档'], ['🌐', '外链'], ['🧠', '知识图谱']]) chips.appendChild(make('span', 'docp-slot-chip', ic + ' ' + tx));
     stage.appendChild(chips);
     root.appendChild(stage);
     return;
@@ -2413,12 +2451,15 @@ function renderDocPanel(panel, body) {
 
   if (p.docKind === 'video') {
     const item = p.item || { kind: 'video', url: p.src || '', name: title };
+    const mediaOwner = findMediaOwnerByUrl(item.url);
+    const vItem = mediaOwner?.item || item; // 拿到节点里保存的同一份附件对象（区域标签 / 字幕改动才能随文件保存）
     const video = document.createElement('video');
     video.className = 'docp-video';
     video.controls = true;
     video.autoplay = true;
     video.playsInline = true;
-    video.src = item.url;
+    video.src = vItem.url;
+    attachVideoSubtitleTrack(video, vItem);
     const pipSupported = typeof video.requestPictureInPicture === 'function' && Boolean(document.pictureInPictureEnabled);
     const pipBtn = pipSupported ? {
       label: '⧉ 画中画',
@@ -2427,21 +2468,44 @@ function renderDocPanel(panel, body) {
     } : null;
     docToolbar(root, panel, [
       pipBtn,
-      { label: '↗ 独立窗口', title: '在新的独立浏览器窗口打开播放器（可并排 / 拖到副屏，主窗口关掉也能继续播）', onClick: () => openPlayerWindow(item, video.currentTime || 0) },
-      { label: '↗ 用系统默认程序打开', title: '用系统默认程序打开原视频（右键菜单也可）', onClick: () => openExternally(item.url, title) },
+      {
+        label: vItem.subtitle ? '💬 更换字幕…' : '💬 加载字幕…',
+        title: '选择本地字幕文件（.srt / .vtt，自动转成 WebVTT 并保存到库里；中文 GBK 字幕自动识别）。字幕会随视频附件保存，在节点内播放时也可显示',
+        onClick: () => {
+          if (!mediaOwner) { toast('当前视频不在打开的知识图谱里，无法挂字幕'); return; }
+          pickSubtitleFileForVideo(video, vItem);
+        },
+      },
+      { label: '↗ 独立窗口', title: '在新的独立浏览器窗口打开播放器（可并排 / 拖到副屏，主窗口关掉也能继续播）', onClick: () => openPlayerWindow(vItem, video.currentTime || 0) },
+      { label: '↗ 用系统默认程序打开', title: '用系统默认程序打开原视频（右键菜单也可）', onClick: () => openExternally(vItem.url, title) },
     ]);
     const wrap = make('div', 'docp-stage docp-video-stage');
     wrap.appendChild(video);
-    const fb = makeVideoFallback(item);
+    const fb = makeVideoFallback(vItem);
     fb.classList.add('hidden');
     wrap.appendChild(fb);
     video.addEventListener('error', () => { wrap.classList.add('video-failed'); fb.classList.remove('hidden'); });
     root.appendChild(wrap);
     root.appendChild(make('div', 'docp-hint', '可拖标题栏移动 / 拖边框缩放 / 拖到主窗口边缘分屏 · 右键：更多'));
+    // 视频下方：区域标签（片段）+ 字幕状态；「＋ 标注片段」用当前播放时间做起点
+    const regionOwner = mediaOwner ? { node: mediaOwner.node, item: vItem, el: mediaOwner.el } : null;
+    const regionBar = buildVideoRegionBar({ item: vItem, video, owner: regionOwner, allowAdd: Boolean(mediaOwner) });
+    root.appendChild(regionBar);
+    const onVideoMeta = (e) => {
+      if (!regionBar.isConnected) { window.removeEventListener('neuron:video-meta-changed', onVideoMeta); return; }
+      if (e.detail?.url && e.detail.url !== vItem.url) return;
+      // 字幕增删后同步当前视频元素上的 <track>，并重画区域 / 字幕条
+      try {
+        [...video.querySelectorAll('track')].forEach((t) => t.remove());
+        if (vItem.subtitle?.url) attachVideoSubtitleTrack(video, vItem);
+      } catch { /* ignore */ }
+      if (typeof regionBar.__fill === 'function') regionBar.__fill();
+    };
+    window.addEventListener('neuron:video-meta-changed', onVideoMeta);
     wrap.addEventListener('contextmenu', (e) => {
       e.preventDefault();
       e.stopPropagation();
-      openAssetMenu({ item, fromModal: true }, e.clientX, e.clientY);
+      openAssetMenu({ item: vItem, fromModal: true }, e.clientX, e.clientY);
     });
     return;
   }
@@ -2535,7 +2599,7 @@ function renderDocPanel(panel, body) {
   if (p.docKind === 'map') {
     const params = p;
     docToolbar(root, panel, [
-      { label: '🧠 在主视图打开', title: '让主脑图切到这个文件并聚焦节点', onClick: () => openMapInMainFromDoc(params) },
+      { label: '🧠 在主视图打开', title: '让主视图切到这个文件并聚焦节点', onClick: () => openMapInMainFromDoc(params) },
       { label: '↗ 独立窗口', title: '在独立参考窗口中打开', onClick: () => openRefWindow({ mapId: params.mapId || null, nodeId: params.nodeId || null }) },
     ]);
     const wrap = make('div', 'docp-stage docp-map-stage');
@@ -2713,7 +2777,7 @@ function openLightbox(src, { caption } = {}) {
   return panel;
 }
 
-// ---------------- 图片 / GIF：单击在脑图原位放大（不离开画布、不打断阅读）；Shift+单击才进资料窗口 ----------------
+// ---------------- 图片 / GIF：单击在知识图谱原位放大（不离开画布、不打断阅读）；Shift+单击才进资料窗口 ----------------
 let inlineImgZoomEl = null;
 let inlineImgZoomSrc = '';
 
@@ -3181,6 +3245,314 @@ function renderRichInto(textEl, node) {
   textEl.dataset.mlRich = sig;
 }
 
+// ---------------- 视频学习：区域标签（片段播放）+ 本地字幕（SRT/VTT） ----------------
+function findMediaOwnerByUrl(url) {
+  if (!url || !els.map) return null;
+  for (const tpc of els.map.querySelectorAll('.me-tpc')) {
+    const node = tpc.nodeObj;
+    const item = (Array.isArray(node?.media) ? node.media : []).find((m) => m && m.url === url);
+    if (item) return { node, item, el: tpc };
+  }
+  return null;
+}
+
+/** 视频的区域标签 / 字幕变化后：重绘画布上同视频的节点内区域条 + 通知资料窗口刷新 + 刷新右侧面板 */
+function refreshVideoStudyUi(url, nodeId = null) {
+  if (url) {
+    for (const tpc of els.map.querySelectorAll('.me-tpc')) {
+      const node = tpc.nodeObj;
+      if (nodeId && node?.id !== nodeId) continue;
+      if ((node?.media || []).some((m) => m?.url === url)) renderNodeMedia(tpc, node);
+    }
+  }
+  try { renderInspector(); } catch { /* ignore */ }
+  try { window.dispatchEvent(new CustomEvent('neuron:video-meta-changed', { detail: { url } })); } catch { /* ignore */ }
+}
+
+/** 给 <video> 挂上外挂字幕轨（挂载在节点内或资料窗口的同一个视频元素都可用） */
+function attachVideoSubtitleTrack(video, item) {
+  const sub = item?.subtitle;
+  if (!video || !sub?.url) return;
+  const track = document.createElement('track');
+  track.kind = 'subtitles';
+  track.label = '字幕';
+  track.srclang = 'zh';
+  track.src = sub.url;
+  track.default = true;
+  track.addEventListener('load', () => { try { track.track.mode = 'showing'; } catch { /* ignore */ } });
+  video.appendChild(track);
+}
+
+/** 播放一个视频片段：跳到起点开始播放，到终点自动暂停（再点其它片段会取消上一次的停止监听） */
+function playVideoSegment(video, region, chip = null) {
+  if (!video || !region) return;
+  const { start, end } = regionBounds(region, video.duration || Infinity);
+  if (video.__vRegionStop) {
+    video.removeEventListener('timeupdate', video.__vRegionStop);
+    video.__vRegionStop = null;
+  }
+  if (video.__vRegionChip) video.__vRegionChip.classList.remove('active');
+  video.__vRegionChip = chip || null;
+  if (chip) chip.classList.add('active');
+  try { video.currentTime = start; } catch { /* ignore */ }
+  const stopAt = () => {
+    if (video.currentTime >= end - 0.05) {
+      try { video.pause(); } catch { /* ignore */ }
+      if (video.currentTime > end + 0.15) { try { video.currentTime = end; } catch { /* ignore */ } }
+      video.removeEventListener('timeupdate', stopAt);
+      if (video.__vRegionStop === stopAt) video.__vRegionStop = null;
+      if (chip) chip.classList.remove('active');
+      if (video.__vRegionChip === chip) video.__vRegionChip = null;
+    }
+  };
+  video.__vRegionStop = stopAt;
+  video.addEventListener('timeupdate', stopAt);
+  try {
+    const p = video.play();
+    if (p && typeof p.catch === 'function') p.catch(() => {});
+  } catch { /* ignore */ }
+}
+
+/** 视频下方的区域标签条：点标签播放片段；「＋ 标注片段」打开编辑器；有字幕时显示字幕 chip（可移除） */
+function buildVideoRegionBar({ item, video, owner, allowAdd = true }) {
+  const bar = make('div', 'ml-vregions');
+  const fill = () => {
+    bar.innerHTML = '';
+    const regions = normalizeVideoRegions(item.regions || []);
+    for (const r of regions) {
+      const chip = make('button', 'vreg-chip');
+      chip.type = 'button';
+      chip.title = `播放片段「${r.label}」：${formatVideoTime(r.start)} – ${formatVideoTime(r.end)}（点一下从起点播，到终点自动暂停；右键/面板里可改）`;
+      chip.appendChild(make('span', 'vreg-play', '▶'));
+      chip.appendChild(make('span', 'vreg-label', r.label));
+      chip.appendChild(make('span', 'vreg-time', `${formatVideoTime(r.start)}–${formatVideoTime(r.end)}`));
+      chip.addEventListener('click', (e) => {
+        e.preventDefault();
+        e.stopPropagation();
+        playVideoSegment(video, r, chip);
+      });
+      bar.appendChild(chip);
+    }
+    if (allowAdd) {
+      const add = make('button', 'vreg-add', regions.length ? '＋ 片段' : '＋ 标注片段');
+      add.type = 'button';
+      add.title = '把视频当前播放位置记为片段起点，起止时间可调整；片段保存在视频附件里，之后点标签即可跳到这一段反复学习';
+      add.addEventListener('click', (e) => {
+        e.preventDefault();
+        e.stopPropagation();
+        openVideoRegionEditor({ item, video, owner });
+      });
+      bar.appendChild(add);
+    }
+    const sub = item.subtitle;
+    if (sub?.url) {
+      const chip = make('span', 'vsub-chip');
+      chip.title = `已加载字幕：${sub.name || '字幕'}（可在视频控制条里开关字幕 / CC）`;
+      chip.appendChild(make('span', 'vsub-name', `💬 ${sub.name || '字幕'}`));
+      if (owner) {
+        const x = make('button', 'vsub-x', '×');
+        x.type = 'button';
+        x.title = '移除这个视频的字幕';
+        x.addEventListener('click', (e) => {
+          e.preventDefault();
+          e.stopPropagation();
+          delete item.subtitle;
+          scheduleSave();
+          refreshVideoStudyUi(item.url, owner.node?.id || null);
+          toast('已移除视频字幕');
+        });
+        chip.appendChild(x);
+      }
+      bar.appendChild(chip);
+    }
+    bar.classList.toggle('hidden', !bar.children.length);
+  };
+  bar.__fill = fill;
+  fill();
+  return bar;
+}
+
+/** 选择本地字幕文件（.srt / .vtt）→ 转成 WebVTT 保存到库里的 assets → 挂到视频附件上 */
+function pickSubtitleFileForVideo(video, item) {
+  if (!item) return;
+  const input = document.getElementById('subtitleFileInput');
+  if (!input) return;
+  input.value = '';
+  input.onchange = async () => {
+    const file = input.files?.[0];
+    input.value = '';
+    if (!file) return;
+    try {
+      if (file.size > 8 * 1024 * 1024) throw new Error('字幕文件太大（上限 8MB）');
+      const bytes = new Uint8Array(await file.arrayBuffer());
+      const vtt = normalizeSubtitleText(decodeSubtitleBytes(bytes));
+      if (!vtt) throw new Error('没有识别到字幕时间轴（支持 .srt / .vtt）');
+      const saved = await uploadAssetFile(new File([vtt], 'subtitle.vtt', { type: 'text/vtt' }));
+      if (!saved?.url) throw new Error('字幕保存失败');
+      item.subtitle = { url: saved.url, name: String(file.name || '字幕').slice(0, 120) };
+      if (video) {
+        [...video.querySelectorAll('track')].forEach((t) => t.remove());
+        attachVideoSubtitleTrack(video, item);
+      }
+      scheduleSave();
+      refreshVideoStudyUi(item.url, findMediaOwnerByUrl(item.url)?.node?.id || null);
+      toast(`已加载字幕：${item.subtitle.name}`, 2600);
+    } catch (err) {
+      toast('字幕加载失败：' + (err?.message || err), 3600);
+    }
+  };
+  input.click();
+}
+
+/** 视频区域标签编辑器：每行一个片段（名称 / 起点 / 终点 / 试播 / 删除） */
+function openVideoRegionEditor({ item, video, owner }) {
+  if (!item) return;
+  const overlay = make('div', 'vr-overlay');
+  const box = make('div', 'vr-box');
+  overlay.appendChild(box);
+  const head = make('div', 'vr-head');
+  head.appendChild(make('span', 'vr-title', '视频区域标签'));
+  head.appendChild(make('span', 'vr-sub', String(item.name || '视频').slice(0, 42)));
+  box.appendChild(head);
+  box.appendChild(make('div', 'vr-tip', '每个标签保存一个视频片段：在知识图谱 / 资料窗口点标签即从起点播放、到终点自动暂停。时间可填秒数（65）或 分:秒（1:05）。'));
+  const rowsBox = make('div', 'vr-rows');
+  box.appendChild(rowsBox);
+  const errEl = make('div', 'vr-err hidden');
+  box.appendChild(errEl);
+  const foot = make('div', 'vr-foot');
+  const addBtn = make('button', 'btn small', '＋ 添加片段');
+  addBtn.type = 'button';
+  const cancelBtn = make('button', 'btn small', '取消');
+  cancelBtn.type = 'button';
+  const saveBtn = make('button', 'btn small primary', '保存');
+  saveBtn.type = 'button';
+  foot.append(addBtn, cancelBtn, saveBtn);
+  box.appendChild(foot);
+
+  const duration = () => (Number.isFinite(video?.duration) && video.duration > 0 ? video.duration : Infinity);
+  const now = () => {
+    const t = Number(video?.currentTime);
+    return Number.isFinite(t) && t > 0 ? t : 0;
+  };
+  const addRow = (r = {}) => {
+    const row = make('div', 'vr-row');
+    const label = make('input', 'vr-input vr-label');
+    label.type = 'text';
+    label.placeholder = '片段名称（例如：关键步骤）';
+    label.maxLength = 60;
+    label.value = r.label || '';
+    const start = make('input', 'vr-input vr-time vr-start');
+    start.type = 'text';
+    start.placeholder = '起点 0:12';
+    start.value = r.start !== undefined && r.start !== '' ? (typeof r.start === 'number' ? formatVideoTime(r.start) : String(r.start)) : '';
+    const dash = make('span', 'vr-dash', '→');
+    const end = make('input', 'vr-input vr-time vr-end');
+    end.type = 'text';
+    end.placeholder = '终点 0:45';
+    end.value = r.end !== undefined && r.end !== '' ? (typeof r.end === 'number' ? formatVideoTime(r.end) : String(r.end)) : '';
+    const play = make('button', 'vr-ic', '▶');
+    play.type = 'button';
+    play.title = '试播这一段（按当前输入的时间）';
+    play.addEventListener('click', () => {
+      const s = parseVideoTimeInput(start.value);
+      const e = parseVideoTimeInput(end.value);
+      if (!Number.isFinite(s) || !Number.isFinite(e) || e <= s) {
+        errEl.textContent = '终点必须大于起点';
+        errEl.classList.remove('hidden');
+        return;
+      }
+      errEl.classList.add('hidden');
+      playVideoSegment(video, { start: s, end: e });
+    });
+    const del = make('button', 'vr-ic vr-del', '×');
+    del.type = 'button';
+    del.title = '删除这一行';
+    del.addEventListener('click', () => row.remove());
+    row.append(label, start, dash, end, play, del);
+    rowsBox.appendChild(row);
+    return row;
+  };
+  const old = normalizeVideoRegions(item.regions || []);
+  for (const r of old) addRow(r);
+  if (!rowsBox.children.length) {
+    const t = now();
+    const endT = Number.isFinite(duration()) ? Math.min(duration(), t + 8) : t + 8;
+    const row = addRow({ start: t, end: Math.max(t + 1, endT) });
+    const labelEl = row.querySelector('.vr-label');
+    if (labelEl) labelEl.focus();
+  }
+  addBtn.addEventListener('click', () => {
+    const t = now();
+    const endT = Number.isFinite(duration()) ? Math.min(duration(), t + 8) : t + 8;
+    const row = addRow({ start: t, end: Math.max(t + 1, endT) });
+    const labelEl = row.querySelector('.vr-label');
+    if (labelEl) labelEl.focus();
+  });
+  const close = () => {
+    overlay.remove();
+    document.removeEventListener('keydown', onKey, true);
+  };
+  const onKey = (e) => {
+    if (e.key === 'Escape') {
+      e.preventDefault();
+      e.stopPropagation();
+      close();
+    } else if (e.key === 'Enter' && (e.ctrlKey || e.metaKey)) {
+      e.preventDefault();
+      saveBtn.click();
+    }
+  };
+  document.addEventListener('keydown', onKey, true);
+  cancelBtn.addEventListener('click', close);
+  overlay.addEventListener('mousedown', (e) => { if (e.target === overlay) close(); });
+  saveBtn.addEventListener('click', async () => {
+    const rows = [...rowsBox.querySelectorAll('.vr-row')];
+    const raw = [];
+    const errs = [];
+    rows.forEach((row, i) => {
+      const label = row.querySelector('.vr-label')?.value?.trim() || '';
+      const sTxt = row.querySelector('.vr-start')?.value || '';
+      const eTxt = row.querySelector('.vr-end')?.value || '';
+      if (!label && !sTxt && !eTxt) return;
+      const s = parseVideoTimeInput(sTxt);
+      const e = parseVideoTimeInput(eTxt);
+      if (!Number.isFinite(s) || !Number.isFinite(e)) {
+        errs.push(`第 ${i + 1} 行时间格式不对（用秒数或 分:秒）`);
+        return;
+      }
+      if (e <= s) {
+        errs.push(`第 ${i + 1} 行终点必须大于起点`);
+        return;
+      }
+      raw.push({ label: label || `片段 ${raw.length + 1}`, start: s, end: Number.isFinite(duration()) ? Math.min(duration(), e) : e });
+    });
+    if (errs.length) {
+      errEl.textContent = errs[0];
+      errEl.classList.remove('hidden');
+      return;
+    }
+    if (!owner) {
+      errEl.textContent = '当前视频不在打开的知识图谱里，无法保存（请在主窗口打开该文件后重试）';
+      errEl.classList.remove('hidden');
+      return;
+    }
+    const cleaned = normalizeVideoRegions(raw);
+    if (cleaned.length) item.regions = cleaned;
+    else delete item.regions;
+    if (owner.item && owner.item !== item) {
+      if (cleaned.length) owner.item.regions = cleaned;
+      else delete owner.item.regions;
+    }
+    scheduleSave();
+    try { await flushSave(); } catch { /* ignore */ }
+    close();
+    refreshVideoStudyUi(item.url, owner.node?.id || null);
+    toast(cleaned.length ? `已保存 ${cleaned.length} 个视频区域标签` : '已清空视频区域标签', 2400);
+  });
+  document.body.appendChild(overlay);
+  setTimeout(() => { const el = rowsBox.querySelector('.vr-label'); if (el) el.focus(); }, 30);
+}
+
 function renderNodeMedia(el, node) {
   const media = Array.isArray(node?.media) ? node.media : [];
   const sig = media.length ? JSON.stringify(media) : '';
@@ -3213,6 +3585,7 @@ function renderNodeMedia(el, node) {
       video.preload = 'metadata';
       video.playsInline = true;
       video.title = item.name || '视频';
+      attachVideoSubtitleTrack(video, item);
       if (customH > 0) {
         video.style.height = '100%';
         video.style.maxHeight = 'none';
@@ -3241,6 +3614,8 @@ function renderNodeMedia(el, node) {
       });
       wrap.appendChild(expand);
       box.appendChild(wrap);
+      // 视频区域标签（片段）+ 字幕 chip：点标签直接播放这一段
+      box.appendChild(buildVideoRegionBar({ item, video, owner: { node: el.nodeObj, item, el }, allowAdd: true }));
     } else if (def.docKind === 'audio') {
       const wrap = make('div', 'ml-video-wrap ml-audio-wrap');
       wrap.__mlItem = item;
@@ -3358,7 +3733,7 @@ function relinkBranches() {
   const mapEl = els.map;
   if (!mapEl || !mapEl.isConnected) return;
   const rect = mapEl.getBoundingClientRect();
-  if (rect.width < 20 || rect.height < 20) return; // 脑图标签页被切走（隐藏）时不重绘连线，避免零尺寸算出 NaN 路径
+  if (rect.width < 20 || rect.height < 20) return; // 知识图谱标签页被切走（隐藏）时不重绘连线，避免零尺寸算出 NaN 路径
   const obs = richObserver;
   if (obs) obs.disconnect();
   try { mind.linkDiv(); } catch { /* ignore */ }
@@ -4090,7 +4465,7 @@ function openLinkPicker(mode = 'node', inlineCtx = null) {
   els.linkPicker.classList.remove('hidden');
   els.pickerInput.value = '';
   els.pickerResults.innerHTML = '';
-  els.pickerInput.placeholder = '输入关键词，搜索所有脑图里的节点…';
+  els.pickerInput.placeholder = '输入关键词，搜索所有知识图谱里的节点…';
   if (mind) {
     const el = findNodeElement(nodeId);
     if (el?.nodeObj) {
@@ -4368,16 +4743,16 @@ async function runGlobalSearch() {
 async function createNewMap() {
   // 用应用内对话框代替 window.prompt：Electron 桌面版不支持 prompt()，会直接抛错导致「新建」没反应
   const title = await libAskText({
-    title: '新建脑图',
-    label: '新脑图的标题',
-    value: '未命名脑图',
-    placeholder: '脑图标题',
+    title: '新建知识图谱',
+    label: '新知识图谱的标题',
+    value: '未命名知识图谱',
+    placeholder: '知识图谱标题',
     okText: '创建',
   });
   if (title === null) return;
   try {
     await flushSave();
-    const meta = await api('/api/maps', jsonOptions('POST', { title: (title || '').trim() || '未命名脑图' }));
+    const meta = await api('/api/maps', jsonOptions('POST', { title: (title || '').trim() || '未命名知识图谱' }));
     await loadMaps();
     await openMap(meta.id, { pushHistory: true });
     toast('已创建');
@@ -4408,7 +4783,7 @@ function openTemplateDialog() {
     id: 'templateModal',
     ariaLabel: '从模板新建',
     heading: `从模板新建 Neuron（${PERSONAL_TEMPLATES.length} 个）`,
-    hint: '选一个个人场景模板，会新建并打开一张脑图（当前打开的 Neuron 不受影响）；模板里的提示文字都可以直接改。',
+    hint: '选一个个人场景模板，会新建并打开一张知识图谱（当前打开的 Neuron 不受影响）；模板里的提示文字都可以直接改。',
   });
   for (const tpl of PERSONAL_TEMPLATES) {
     const row = make('div', 'trash-row');
@@ -4444,7 +4819,7 @@ async function importXmindFile(file) {
     await loadMaps();
     if (data.created?.length) {
       const names = data.created.map((m) => m.title).filter(Boolean);
-      const head = `已导入 ${data.created.length} 张脑图：${names.slice(0, 3).join('、')}${names.length > 3 ? ' 等' : ''}`;
+      const head = `已导入 ${data.created.length} 张知识图谱：${names.slice(0, 3).join('、')}${names.length > 3 ? ' 等' : ''}`;
       // 图片缺失 / 读取失败：明确告诉用户哪几张图没进来（不再导入成功但悄悄丢图）
       const img = data.images || {};
       const missing = Array.isArray(img.missing) ? img.missing : [];
@@ -4466,9 +4841,9 @@ async function importXmindFile(file) {
   }
 }
 
-// ---------------- 拆分为新脑图（拆分节点子树到新文件 + 原位留链接 + 双向互链） ----------------
+// ---------------- 拆分为新知识图谱（拆分节点子树到新文件 + 原位留链接 + 双向互链） ----------------
 async function splitNodeToNewMap(nodeId = state.selectedNodeId) {
-  if (!state.currentMapId || !mind) { toast('先打开一张脑图，再拆分节点'); return null; }
+  if (!state.currentMapId || !mind) { toast('先打开一张知识图谱，再拆分节点'); return null; }
   if (state.editingNodeId || document.querySelector('#input-box')) {
     toast('正在编辑节点文字：先按 Enter 确认（或 Esc 取消），再拆分节点');
     return null;
@@ -4477,12 +4852,12 @@ async function splitNodeToNewMap(nodeId = state.selectedNodeId) {
   if (!el?.nodeObj) { toast('先选中要拆分的节点'); return null; }
   const rootNodeId = mind.nodeData?.id || mind.getData?.()?.nodeData?.id || '';
   if (String(el.nodeObj.id) === String(rootNodeId)) {
-    toast('根节点就是整张脑图本身，不能拆分：请右键它下面的子节点');
+    toast('根节点就是整张知识图谱本身，不能拆分：请右键它下面的子节点');
     return null;
   }
   const mapId = state.currentMapId;
   const splitNodeId = el.nodeObj.id;
-  const firstLine = String(el.nodeObj.topic || '').split(/\r?\n/).map((x) => x.trim()).find(Boolean) || '拆分脑图';
+  const firstLine = String(el.nodeObj.topic || '').split(/\r?\n/).map((x) => x.trim()).find(Boolean) || '拆分知识图谱';
   try {
     // 先把当前未保存改动 / 链接写盘，保证服务端拆分的是最新内容
     if (state.dirty) await saveNow();
@@ -4499,7 +4874,7 @@ async function splitNodeToNewMap(nodeId = state.selectedNodeId) {
         renderInspector();
       }
     }
-    toast(`已拆分为新脑图「${res.map.title}」：原位置留下链接节点（点击跳转），新脑图根节点也已链回这里`, 4800);
+    toast(`已拆分为新知识图谱「${res.map.title}」：原位置留下链接节点（点击跳转），新知识图谱根节点也已链回这里`, 4800);
     return res;
   } catch (err) {
     toast('拆分失败：' + (err?.message || err));
@@ -4509,7 +4884,7 @@ async function splitNodeToNewMap(nodeId = state.selectedNodeId) {
 
 // ---------------- 离线知识点导出（单个自包含 HTML，发到手机用浏览器直接离线查看） ----------------
 async function exportOfflineHtml({ mapId = state.currentMapId, nodeId = null, title = '' } = {}) {
-  if (!mapId) { toast('先打开一张脑图，再导出离线知识点'); return null; }
+  if (!mapId) { toast('先打开一张知识图谱，再导出离线知识点'); return null; }
   const nameBase = fileSafeBase(title || '知识点') + '-离线知识点.html';
   const query = new URLSearchParams({ mapId });
   if (nodeId) query.set('nodeId', nodeId);
@@ -4629,7 +5004,7 @@ async function exportBackup(mapId = null) {
     await flushSave();
   } catch { /* flushSave 内部已提示 */ }
   downloadFromUrl('/api/export' + (mapId ? '?mapId=' + encodeURIComponent(mapId) : ''));
-  toast(mapId ? '正在下载这张脑图的独立备份（含附件）' : '正在下载全部数据的备份（含图片 / 视频 / 文档）');
+  toast(mapId ? '正在下载这张知识图谱的独立备份（含附件）' : '正在下载全部数据的备份（含图片 / 视频 / 文档）');
 }
 
 // ---------------- 单文件另存 / 打开 / 库文件夹 ----------------
@@ -4637,10 +5012,10 @@ function fileSafeBase(name) {
   return String(name || '未命名').replace(/[\\/:*?"<>|\r\n\t]+/g, ' ').replace(/\s+/g, ' ').trim().slice(0, 60) || '未命名';
 }
 
-// 把一张脑图另存为一个自包含的 .lcyx 文件（zip：manifest + 全部附件），以后用「打开」选它即可载入
+// 把一张知识图谱另存为一个自包含的 .lcyx 文件（zip：manifest + 全部附件），以后用「打开」选它即可载入
 async function saveMapAsFile(mapId = state.currentMapId) {
   const meta = state.maps.find((m) => m.id === mapId);
-  if (!meta) { toast('先打开一张脑图，再另存为文件'); return; }
+  if (!meta) { toast('先打开一张知识图谱，再另存为文件'); return; }
   const suggestedName = fileSafeBase(meta.title) + '.lcyx';
   const url = '/api/export?mapId=' + encodeURIComponent(mapId);
   // 桌面版：系统原生「另存为」对话框，直接写到用户选的 .lcyx 路径
@@ -4703,7 +5078,7 @@ async function openVaultFolder(mapId = null) {
     });
     const data = await res.json().catch(() => ({}));
     if (!res.ok) throw new Error(data.error || 'HTTP ' + res.status);
-    toast(mapId ? '已在文件管理器中定位这张脑图的文件' : '已在文件管理器中打开库文件夹');
+    toast(mapId ? '已在文件管理器中定位这张知识图谱的文件' : '已在文件管理器中打开库文件夹');
   } catch (err) {
     toast('打开文件夹失败：' + (err?.message || err));
   }
@@ -4729,7 +5104,7 @@ async function checkVaultHealth() {
     if (!n) return;
     const names = list.map((c) => c && c.file).filter(Boolean);
     const shown = names.slice(0, 2).join('、') + (n > 2 ? ` 等 ${n} 个` : '');
-    toast(`⚠ 有 ${n} 个脑图文件无法解析，已跳过（原文件未改动）：${shown}${names.length ? '' : '（详见 /api/health）'}。请到库文件夹检查或从备份恢复`, 9000);
+    toast(`⚠ 有 ${n} 个知识图谱文件无法解析，已跳过（原文件未改动）：${shown}${names.length ? '' : '（详见 /api/health）'}。请到库文件夹检查或从备份恢复`, 9000);
   } catch { /* 健康检查失败不影响启动 */ }
 }
 
@@ -4738,9 +5113,9 @@ async function applyBackupImportResult(data, fileName = '') {
   const baseName = String(fileName || '').split(/[\\/]/).pop();
   const isSingle = /\.(lcyx|neuron)$/i.test(baseName);
   if (isSingle && data.maps?.length === 1) {
-    toast(`已打开「${data.maps[0].title}」：来自 ${/\.neuron$/i.test(baseName) ? '.neuron（兼容旧格式）' : '.lcyx'} 单文件（库中同名脑图已按文件内容更新）`, 3600);
+    toast(`已打开「${data.maps[0].title}」：来自 ${/\.neuron$/i.test(baseName) ? '.neuron（兼容旧格式）' : '.lcyx'} 单文件（库中同名知识图谱已按文件内容更新）`, 3600);
   } else {
-    toast(`已从文件载入 ${data.restored} 张脑图与全部附件`);
+    toast(`已从文件载入 ${data.restored} 张知识图谱与全部附件`);
   }
   if (data.maps?.length) {
     const want = state.currentMapId && state.maps.some((m) => m.id === state.currentMapId)
@@ -4812,7 +5187,24 @@ function buildGraphUrl(focusKey = null, mapId = state.currentMapId) {
   return '/graph' + (q ? '?' + q : '');
 }
 
-// 打开独立的 Neuron 网络图窗口（每点一次开一个独立窗口，可拖到副屏自由摆放）
+// 打开独立的 Neuron 星空图谱窗口（每点一次开一个独立窗口，可拖到副屏自由摆放）
+// 打开独立星空图谱窗口并定位某个节点（右键菜单「在星空图谱中显示」；孤立无链接节点也会由图谱作为孤立点返回）
+function openNodeInStarGraph(nodeId) {
+  if (!state.currentMapId || !nodeId) return null;
+  const p = new URLSearchParams({ scope: 'outline', mapId: state.currentMapId, node: nodeId });
+  const url = '/graph?' + p.toString();
+  let win = null;
+  try {
+    win = window.open(url, '_blank', 'width=1280,height=860,menubar=no,toolbar=no,location=no,status=no,resizable=yes,scrollbars=yes');
+  } catch { /* ignore */ }
+  if (!win) {
+    toast('新窗口被浏览器拦截了：请允许本站弹出窗口');
+    return null;
+  }
+  try { win.focus(); } catch { /* ignore */ }
+  return win;
+}
+
 function openGraphWindow() {
   const url = buildGraphUrl(null);
   let win = null;
@@ -4963,7 +5355,7 @@ function setupHostBridge() {
     },
     async openNode(target) {
       if (!target?.mapId || !target?.nodeId) return { ok: false, error: '目标节点无效' };
-      // 网络图等其它窗口让主视图「显示」某个节点：跳到它并自动聚焦（jumpTo 内部已等价按 F）
+      // 星空图谱等其它窗口让主视图「显示」某个节点：跳到它并自动聚焦（jumpTo 内部已等价按 F）
       try { window.focus(); } catch { /* ignore */ }
       const ok = await jumpTo(target.mapId, target.nodeId);
       return ok === false ? { ok: false, error: '目标节点已不存在（可能已被删除）' } : { ok: true };
@@ -4989,10 +5381,10 @@ function setupHostBridge() {
 let fileMenuEl = null;
 function fileMenuItems() {
   return [
-    { id: 'new', icon: '🆕', label: '新建脑图', desc: '新建一张空白 Neuron（应用内对话框，默认取库）', run: () => createNewMap() },
+    { id: 'new', icon: '🆕', label: '新建知识图谱', desc: '新建一张空白 Neuron（应用内对话框，默认取库）', run: () => createNewMap() },
     { id: 'template', icon: '🧩', label: '从模板新建…', desc: '用现成模板快速开始（读书笔记 / 周报 / 复盘 / 会议纪要 / 旅行规划 等）', run: () => openTemplateDialog() },
     { id: 'open', icon: '📂', label: '打开 .lcyx / 备份…', desc: '打开单文件 .lcyx（兼容旧 .neuron / .mlpack 备份）', key: 'Ctrl+O', run: () => openNeuronFile() },
-    { id: 'import', icon: '📥', label: '导入 XMind…', desc: '导入 .xmind 文件（每张画布变成一张脑图）', run: () => pickXmindFile() },
+    { id: 'import', icon: '📥', label: '导入 XMind…', desc: '导入 .xmind 文件（每张画布变成一张知识图谱）', run: () => pickXmindFile() },
     { sep: true },
     { id: 'save', icon: '💾', label: '保存', desc: '把当前 Neuron 保存到本地 vault（平时也会自动保存）', key: 'Ctrl+S', run: () => manualSave() },
     { id: 'saveas', icon: '📄', label: '另存为 .lcyx 单文件…', desc: '导出自包含单文件（含图片 / 视频 / 文档附件）', key: 'Ctrl+Shift+S', run: () => saveMapAsFile() },
@@ -5173,7 +5565,7 @@ async function openHistoryDialog() {
     }
   }
 }
-// ---------------- 知识整理（左栏 🏷）：标签聚合 / 孤立脑图 / 当前图孤立节点 ----------------
+// ---------------- 知识整理（左栏 🏷）：标签聚合 / 孤立知识图谱 / 当前图孤立节点 ----------------
 let organizeModalEl = null;
 let organizeKeyHandler = null;
 
@@ -5226,7 +5618,7 @@ function openOrganizeModal() {
 
   const tabDefs = [
     { id: 'tags', label: '🏷 标签聚合' },
-    { id: 'maps', label: '🏝 孤立脑图' },
+    { id: 'maps', label: '🏝 孤立知识图谱' },
     { id: 'nodes', label: '🔹 当前图孤立节点' },
   ];
   const renderTabs = () => {
@@ -5297,7 +5689,7 @@ function openOrganizeModal() {
         const chip = make('button', 'org-tag-chip' + (active ? ' active' : ''));
         chip.type = 'button';
         chip.dataset.orgTag = t.name;
-        chip.title = `${t.count} 个节点 · ${t.maps} 张脑图（点击查看节点，再点一次取消）`;
+        chip.title = `${t.count} 个节点 · ${t.maps} 张知识图谱（点击查看节点，再点一次取消）`;
         chip.appendChild(make('span', '', '#' + t.name));
         chip.appendChild(make('span', 'org-tag-count', String(t.count)));
         chip.addEventListener('click', () => {
@@ -5370,7 +5762,7 @@ function openOrganizeModal() {
     body.appendChild(summary);
     const filter = make('input', 'org-filter');
     filter.type = 'search';
-    filter.placeholder = '筛选孤立脑图（标题 / 文件夹）…';
+    filter.placeholder = '筛选孤立知识图谱（标题 / 文件夹）…';
     body.appendChild(filter);
     const list = make('div', 'org-node-list');
     body.appendChild(list);
@@ -5378,13 +5770,13 @@ function openOrganizeModal() {
       const data = await loadOrphans();
       if (!organizeModalEl) return;
       const all = Array.isArray(data.maps) ? data.maps : [];
-      summary.textContent = `全库 ${data.totalMaps} 张脑图中，有 ${all.length} 张没有任何跨图链接（没有出链到别的图，也没有别的图链进来）`;
+      summary.textContent = `全库 ${data.totalMaps} 张知识图谱中，有 ${all.length} 张没有任何跨图链接（没有出链到别的图，也没有别的图链进来）`;
       const paint = () => {
         list.innerHTML = '';
         const kw = filter.value.trim().toLowerCase();
         const shown = kw ? all.filter((m) => `${m.title}\n${m.folder}`.toLowerCase().includes(kw)) : all;
         if (!shown.length) {
-          list.appendChild(make('div', 'org-empty', all.length ? '没有匹配的孤立脑图' : '没有孤立脑图：每张图都至少有一条跨图链接'));
+          list.appendChild(make('div', 'org-empty', all.length ? '没有匹配的孤立知识图谱' : '没有孤立知识图谱：每张图都至少有一条跨图链接'));
           return;
         }
         for (const m of shown) {
@@ -5432,7 +5824,7 @@ function openOrganizeModal() {
         main.appendChild(make('div', 'org-row-meta', n.path?.length ? '上级：' + n.path.join(' › ') : '上级：（根节点）'));
         row.appendChild(main);
         row.dataset.nodeId = n.nodeId;
-        row.title = '点击在当前脑图中定位这个节点';
+        row.title = '点击在当前知识图谱中定位这个节点';
         row.addEventListener('click', () => jumpToNode(state.currentMapId, n.nodeId));
         list.appendChild(row);
       }
@@ -5451,9 +5843,9 @@ function openOrganizeModal() {
   render();
 }
 
-// ---------------- 导出 Markdown（整张脑图 / 指定节点子树） ----------------
+// ---------------- 导出 Markdown（整张知识图谱 / 指定节点子树） ----------------
 async function exportMarkdown({ mapId = state.currentMapId, nodeId = null, title = '' } = {}) {
-  if (!mapId) { toast('先打开一张脑图，再导出 Markdown'); return null; }
+  if (!mapId) { toast('先打开一张知识图谱，再导出 Markdown'); return null; }
   try {
     try { await flushSave(); } catch { /* flushSave 已提示 */ }
     const query = new URLSearchParams({ mapId });
@@ -5461,7 +5853,7 @@ async function exportMarkdown({ mapId = state.currentMapId, nodeId = null, title
     const res = await fetch('/api/export/markdown?' + query.toString());
     const data = await res.json().catch(() => ({}));
     if (!res.ok) throw new Error(data.error || ('导出失败 (HTTP ' + res.status + ')'));
-    const nameBase = fileSafeBase(title || data.title || '脑图') + (nodeId ? '-分支' : '') + '.md';
+    const nameBase = fileSafeBase(title || data.title || '知识图谱') + (nodeId ? '-分支' : '') + '.md';
     const blob = new Blob([data.markdown || ''], { type: 'text/markdown;charset=utf-8' });
     if (typeof window.showSaveFilePicker === 'function') {
       let handle = null;
@@ -5583,7 +5975,7 @@ function setupFileMenuUI() {
 }
 
 // ============================================================
-// 顶栏「帮助 ▾」下拉菜单：🚀 新手指引（所有功能 + 范例脑图）/ 📖 使用说明
+// 顶栏「帮助 ▾」下拉菜单：🚀 新手指引（所有功能 + 范例知识图谱）/ 📖 使用说明
 // ============================================================
 let helpMenuEl = null;
 function openHelpWindow() {
@@ -5602,7 +5994,7 @@ function openGuideWindow() {
 function helpMenuItems() {
   return [
     {
-      id: 'guide', icon: '🚀', label: '新手指引', desc: '所有功能怎么用；内含可打开的「范例脑图」，一步步照着点', key: 'F1',
+      id: 'guide', icon: '🚀', label: '新手指引', desc: '所有功能怎么用；内含可打开的「范例知识图谱」，一步步照着点', key: 'F1',
       main: () => openGuideWindow(), dock: () => openBeginnerGuide(), dockTitle: '把新手指引拼进主窗口作为面板',
     },
     {
@@ -5671,7 +6063,7 @@ function setupHelpMenuUI() {
   document.addEventListener('keydown', (e) => {
     if (e.key === 'Escape' && helpMenuEl) { closeHelpMenu(); e.stopPropagation(); }
   }, true);
-  // 新手指引 iframe 里点「打开范例脑图」→ 通知宿主的 Neuron 窗口打开范例
+  // 新手指引 iframe 里点「打开范例知识图谱」→ 通知宿主的 Neuron 窗口打开范例
   window.addEventListener('message', (e) => {
     if (e.origin !== location.origin) return;
     const m = e.data || {};
@@ -5686,8 +6078,8 @@ function openBeginnerGuide() {
   return openDockPanel('guide');
 }
 
-// ---------------- 新手指引范例脑图（第一次打开时生成到你的 vault，之后直接复用） ----------------
-const GUIDE_DEMO_TITLE = '新手指引 · 范例脑图';
+// ---------------- 新手指引范例知识图谱（第一次打开时生成到你的 vault，之后直接复用） ----------------
+const GUIDE_DEMO_TITLE = '新手指引 · 范例知识图谱';
 async function uploadDemoAsset(file, mime, name) {
   const r = await fetch('/static/demo/' + file);
   if (!r.ok) throw new Error('找不到演示素材：' + file);
@@ -5744,8 +6136,8 @@ async function openGuideDemoMap() {
         { id: 'g3b', topic: '节点右边的 🔖 是书签角标：单击跳回，Shift+单击新窗口打开' },
       ] },
       { id: 'g4', topic: '4️⃣ 窗口 / 布局 / 资料窗口', expanded: true, children: [
-        { id: 'g4a', topic: '顶栏「窗口 ▾」：参考窗 / 网络图 / 资料窗口；行内「⧉ 拼入」直接拼到旁边' },
-        { id: 'g4b', topic: '顶栏「布局 ▾ → 一键布局模板」：试试 ◨ 左脑图 · 右上资料窗口 · 右下网络图' },
+        { id: 'g4a', topic: '顶栏「窗口 ▾」：参考窗 / 星空图谱 / 资料窗口；行内「⧉ 拼入」直接拼到旁边' },
+        { id: 'g4b', topic: '顶栏「布局 ▾ → 一键布局模板」：试试 ◨ 左知识图谱 · 右上资料窗口 · 右下星空图谱' },
         { id: 'g4c', topic: '停靠的资料窗口空着时：单击图片 / 文档，或按住 Shift 单击视频，会直接在右上角打开' },
         { id: 'g4d', topic: '拖标签可分屏 / 合并；拖出变浮动窗；拖出窗口变独立窗口' },
       ] },
@@ -5769,7 +6161,7 @@ async function openGuideDemoMap() {
 }
 
 // ============================================================
-// 顶栏统一的「窗口 ▾」下拉菜单：参考窗 / 网络图 / 资料窗口（资料视口）
+// 顶栏统一的「窗口 ▾」下拉菜单：参考窗 / 星空图谱 / 资料窗口（资料视口）
 // 以后新增窗口 / 视口只要往 WINDOW_KINDS 里加一项（图标、名称、说明、独立打开、拼入主窗口），菜单自动出现
 // ============================================================
 let winMenuEl = null;
@@ -5783,15 +6175,15 @@ function windowKinds() {
       dockTitle: '拼入主窗口作为「参考视图」面板',
     },
     {
-      id: 'graph', icon: '🕸', label: '网络图',
+      id: 'graph', icon: '🕸', label: '星空图谱',
       desc: '星系图：只画跳转双链（当前文件关联 / 全部领域总览）',
       standalone: () => openGraphWindow(),
       dock: () => openDockPanel('graph', { follow: true }),
-      dockTitle: '拼入主窗口作为「网络图」面板（跟随当前文件）',
+      dockTitle: '拼入主窗口作为「星空图谱」面板（跟随当前文件）',
     },
     {
       id: 'doc', icon: '📄', label: '资料窗口',
-      desc: '资料视口：图片 / 视频 / 文档 / 脑图，内嵌查看窗口（Shift+单击视频 / 单击文档图片在这里打开）',
+      desc: '资料视口：图片 / 视频 / 文档 / 知识图谱，内嵌查看窗口（Shift+单击视频 / 单击文档图片在这里打开）',
       standalone: () => openDocSlot({ float: true }),
       dock: () => openDocSlot({ float: false }),
       dockTitle: '拼入主窗口作为停靠的「资料窗口」面板',
@@ -5847,7 +6239,7 @@ function openWindowMenu() {
 }
 
 function setupRefWindowEvents() {
-  // 顶栏「窗口 ▾」：一个下拉菜单统一打开 参考窗 / 网络图 / 资料窗口（单击新窗口 · Shift+单击拼入主窗口）
+  // 顶栏「窗口 ▾」：一个下拉菜单统一打开 参考窗 / 星空图谱 / 资料窗口（单击新窗口 · Shift+单击拼入主窗口）
   els.btnOpenWin?.addEventListener('click', (e) => {
     e.stopPropagation();
     if (winMenuEl) closeWindowMenu();
@@ -5991,7 +6383,7 @@ function setupHistoryShortcuts() {
   }, true);
 }
 
-// 跨窗口通信：网络图没有 opener 时也能请求已打开的主视图窗口跳到节点并聚焦
+// 跨窗口通信：星空图谱没有 opener 时也能请求已打开的主视图窗口跳到节点并聚焦
 const windowChannel = typeof BroadcastChannel !== 'undefined' ? new BroadcastChannel('mindlink-windows') : null;
 let lastFocusAt = Date.now();
 window.addEventListener('focus', () => { lastFocusAt = Date.now(); });
@@ -6014,7 +6406,7 @@ function setupWindowChannel() {
       });
       return;
     }
-    // 其它窗口保存了这份脑图（BroadcastChannel 快速通道；SSE 仍作为兜底）
+    // 其它窗口保存了这份知识图谱（BroadcastChannel 快速通道；SSE 仍作为兜底）
     if (msg.type === 'map-updated') {
       if (msg.source === CLIENT_ID || !msg.mapId) return;
       syncSidebarSoon();
@@ -6043,7 +6435,7 @@ function setupWindowChannel() {
       el.dataset.draftTopic = '1';
       return;
     }
-    // 独立窗口（网络图 / 参考窗 / 说明 / 播放器）请求「拼入主窗口」：由主窗口停靠接管
+    // 独立窗口（星空图谱 / 参考窗 / 说明 / 播放器）请求「拼入主窗口」：由主窗口停靠接管
     if (msg.type === 'dock-panel-request') {
       if (IS_EMBED || IS_REF || !dock) return; // 只有主窗口担任宿主
       const kind = msg.panel?.kind;
@@ -6062,7 +6454,7 @@ function setupWindowChannel() {
       }
       return;
     }
-    // 网络图（无 opener 的独立窗口）让已打开的主视图切换到某个文件
+    // 星空图谱（无 opener 的独立窗口）让已打开的主视图切换到某个文件
     if (msg.type === 'open-map-request') {
       try { windowChannel.postMessage({ type: 'open-map-ack', reqId: msg.reqId, clientId: CLIENT_ID, lastFocusAt }); } catch { /* ignore */ }
       return;
@@ -6104,7 +6496,7 @@ function setupLiveDraftSync() {
 }
 
 // ============================================================
-// 停靠布局（Unity 风格工作区）：网络图 / 参考视图 / 使用说明 / 资料窗口 都能拼进主窗口或独立
+// 停靠布局（Unity 风格工作区）：星空图谱 / 参考视图 / 使用说明 / 资料窗口 都能拼进主窗口或独立
 // ============================================================
 let dock = null;
 let dockMenuEl = null;
@@ -6159,7 +6551,7 @@ function refPanelUrl(panel) {
   return '/?' + q.toString();
 }
 
-/** 当前文件切换 / 改名后，让所有「跟随当前文件」的停靠网络图面板同步刷新 */
+/** 当前文件切换 / 改名后，让所有「跟随当前文件」的停靠星空图谱面板同步刷新 */
 function syncDockedGraphs(mapId) {
   if (!dock || !mapId) return;
   for (const p of dock.panels.values()) {
@@ -6174,7 +6566,7 @@ function syncDockedGraphs(mapId) {
 
 function registerDockKinds() {
   dock.registerKind('map', {
-    icon: '🧠', title: '脑图', permanent: true,
+    icon: '🧠', title: '知识图谱', permanent: true,
     create(panel, body) {
       els.mapPanel.classList.remove('map-panel-src');
       body.appendChild(els.mapPanel);
@@ -6191,11 +6583,11 @@ function registerDockKinds() {
   });
 
   dock.registerKind('graph', {
-    icon: '🕸', title: '网络图',
+    icon: '🕸', title: '星空图谱',
     create(panel, body) {
       const frame = document.createElement('iframe');
       frame.className = 'dock-frame';
-      frame.title = 'Neuron 网络图';
+      frame.title = 'Neuron 星空图谱';
       frame.src = graphPanelUrl(panel);
       body.appendChild(frame);
       panel.frame = frame;
@@ -6302,7 +6694,7 @@ function openDockPanel(kind, params = {}, opts = {}) {
       dock.focus(existing.id);
       return existing;
     }
-    const p = dock.open('graph', { follow: params.follow !== false, mapId: params.mapId || '', scope: params.scope || '' }, { title: '网络图' });
+    const p = dock.open('graph', { follow: params.follow !== false, mapId: params.mapId || '', scope: params.scope || '' }, { title: '星空图谱' });
     return p;
   }
   if (kind === 'guide') {
@@ -6331,7 +6723,7 @@ function layoutSplitNode(id, dir, children, sizes) {
   return { type: 'split', id, dir, children, sizes: sizes.slice() };
 }
 function layoutPanelDef(kind) {
-  if (kind === 'graph') return { id: 'tpl-graph', kind: 'graph', title: '网络图', params: { follow: true, mapId: '', scope: '' } };
+  if (kind === 'graph') return { id: 'tpl-graph', kind: 'graph', title: '星空图谱', params: { follow: true, mapId: '', scope: '' } };
   if (kind === 'ref') return { id: 'tpl-ref', kind: 'ref', title: '参考视图', params: { mapId: null, nodeId: null } };
   if (kind === 'doc') return { id: 'tpl-doc', kind: 'doc', title: '资料窗口', params: { slot: true } };
   return null;
@@ -6339,22 +6731,22 @@ function layoutPanelDef(kind) {
 function tplMap() { return layoutGroupNode('tpl-map', ['map']); }
 function tplGroup(kind) { return layoutGroupNode('tpl-g-' + kind, ['tpl-' + kind]); }
 function tplRightColumn(bottomKind) {
-  // 右侧上下分屏：上 = 资料窗口（内嵌查看窗口，打开资料自动在这里显示），下 = 网络图或参考视图
+  // 右侧上下分屏：上 = 资料窗口（内嵌查看窗口，打开资料自动在这里显示），下 = 星空图谱或参考视图
   return layoutSplitNode('tpl-right', 'col', [tplGroup('doc'), tplGroup(bottomKind)], [0.52, 0.48]);
 }
 const LAYOUT_TEMPLATES = [
   {
     id: 'solo',
-    label: '🧠 只脑图（默认铺满）',
-    hint: '只保留脑图，一屏铺满（关闭所有附加面板）',
-    toast: '已切换为：只脑图（铺满）',
+    label: '🧠 只知识图谱（默认铺满）',
+    hint: '只保留知识图谱，一屏铺满（关闭所有附加面板）',
+    toast: '已切换为：只知识图谱（铺满）',
     build: () => ({ layout: tplMap(), panels: [] }),
   },
   {
     id: 'graph-right',
-    label: '◫ 左脑图 · 右网络图',
-    hint: '脑图 58% | 网络图 42%（网络图跟随当前文件切换）',
-    toast: '已切换为：左脑图 · 右网络图（可拖动中间分隔条调节大小）',
+    label: '◫ 左知识图谱 · 右星空图谱',
+    hint: '知识图谱 58% | 星空图谱 42%（星空图谱跟随当前文件切换）',
+    toast: '已切换为：左知识图谱 · 右星空图谱（可拖动中间分隔条调节大小）',
     build: () => ({
       layout: layoutSplitNode('tpl-root', 'row', [tplMap(), tplGroup('graph')], [0.58, 0.42]),
       panels: [layoutPanelDef('graph')],
@@ -6362,9 +6754,9 @@ const LAYOUT_TEMPLATES = [
   },
   {
     id: 'ref-right',
-    label: '◫ 左脑图 · 右参考视图',
-    hint: '脑图 58% | 参考视图 42%（右侧可搜索全部 Neuron、可编辑，实时同步）',
-    toast: '已切换为：左脑图 · 右参考视图（右侧可搜索全部 Neuron，编辑实时同步）',
+    label: '◫ 左知识图谱 · 右参考视图',
+    hint: '知识图谱 58% | 参考视图 42%（右侧可搜索全部 Neuron、可编辑，实时同步）',
+    toast: '已切换为：左知识图谱 · 右参考视图（右侧可搜索全部 Neuron，编辑实时同步）',
     build: () => ({
       layout: layoutSplitNode('tpl-root', 'row', [tplMap(), tplGroup('ref')], [0.58, 0.42]),
       panels: [layoutPanelDef('ref')],
@@ -6372,8 +6764,8 @@ const LAYOUT_TEMPLATES = [
   },
   {
     id: 'doc-graph',
-    label: '◨ 左脑图 · 右上资料窗口 · 右下网络图',
-    hint: '脑图在左铺满；右上资料窗口（Shift+单击视频、单击图片 / 文档即在这里打开）；右下星系图（网络图，跟随当前文件）',
+    label: '◨ 左知识图谱 · 右上资料窗口 · 右下星空图谱',
+    hint: '知识图谱在左铺满；右上资料窗口（Shift+单击视频、单击图片 / 文档即在这里打开）；右下星系图（星空图谱，跟随当前文件）',
     star: true,
     build: () => ({
       layout: layoutSplitNode('tpl-root', 'row', [tplMap(), tplRightColumn('graph')], [0.58, 0.42]),
@@ -6382,8 +6774,8 @@ const LAYOUT_TEMPLATES = [
   },
   {
     id: 'doc-ref',
-    label: '◨ 左脑图 · 右上资料窗口 · 右下参考视图',
-    hint: '脑图在左铺满；右上资料窗口；右下参考视图（可搜索 / 编辑其它 Neuron，实时同步）',
+    label: '◨ 左知识图谱 · 右上资料窗口 · 右下参考视图',
+    hint: '知识图谱在左铺满；右上资料窗口；右下参考视图（可搜索 / 编辑其它 Neuron，实时同步）',
     star: true,
     build: () => ({
       layout: layoutSplitNode('tpl-root', 'row', [tplMap(), tplRightColumn('ref')], [0.58, 0.42]),
@@ -6392,8 +6784,8 @@ const LAYOUT_TEMPLATES = [
   },
   {
     id: 'graph-ref',
-    label: '◫ 左脑图 · 右上网络图 · 右下参考视图',
-    hint: '脑图在左铺满；右侧上面星系图、下面参考视图（不占资料窗口位置）',
+    label: '◫ 左知识图谱 · 右上星空图谱 · 右下参考视图',
+    hint: '知识图谱在左铺满；右侧上面星系图、下面参考视图（不占资料窗口位置）',
     build: () => ({
       layout: layoutSplitNode('tpl-root', 'row', [tplMap(), layoutSplitNode('tpl-right', 'col', [tplGroup('graph'), tplGroup('ref')], [0.5, 0.5])], [0.58, 0.42]),
       panels: [layoutPanelDef('graph'), layoutPanelDef('ref')],
@@ -6401,8 +6793,8 @@ const LAYOUT_TEMPLATES = [
   },
   {
     id: 'triple',
-    label: '▥ 三栏（带鱼屏）：左脑图 · 中参考视图 · 右网络图',
-    hint: '适合超宽 / 带鱼屏：脑图 42% | 参考视图 29% | 网络图 29%',
+    label: '▥ 三栏（带鱼屏）：左知识图谱 · 中参考视图 · 右星空图谱',
+    hint: '适合超宽 / 带鱼屏：知识图谱 42% | 参考视图 29% | 星空图谱 29%',
     build: () => ({
       layout: layoutSplitNode('tpl-root', 'row', [tplMap(), tplGroup('ref'), tplGroup('graph')], [0.42, 0.29, 0.29]),
       panels: [layoutPanelDef('ref'), layoutPanelDef('graph')],
@@ -6450,7 +6842,7 @@ function applyLayoutTemplate(id) {
     }
   }
   let toastText = tpl.toast || `已切换布局：${tpl.label}`;
-  // 带右侧 / 下方面板的模板：顺手收起「节点」右侧面板，让左边脑图画布占满整列（点顶栏「◧ 节点」可随时展开）
+  // 带右侧 / 下方面板的模板：顺手收起「节点」右侧面板，让左边知识图谱画布占满整列（点顶栏「◧ 节点」可随时展开）
   if (tpl.id !== 'solo' && !state.inspCollapsed) {
     try {
       applyInspectorCollapsed(true, { persist: true });
@@ -6467,7 +6859,7 @@ function applyLayoutTemplate(id) {
 async function saveDockLayoutPrompt() {
   const name = await openPrompt({
     title: '保存当前布局',
-    placeholder: '例如：带鱼屏 · 脑图 + 网络图 + 参考视图',
+    placeholder: '例如：带鱼屏 · 知识图谱 + 星空图谱 + 参考视图',
     tip: '保存当前所有面板的停靠位置、分屏大小和浮动窗位置；之后在「布局 ▾ → 读取布局」里一键恢复。',
     okText: '保存布局',
   });
@@ -6498,7 +6890,7 @@ function openDockMenu() {
     return b;
   };
   addLabel('拼入面板（可按住标签页拖动分屏 / 拖出浮动）');
-  addItem('🕸 网络图（跟随当前文件）', () => openDockPanel('graph', { follow: true }), '只画跳转双链的关联视图，和脑图互补；随当前文件切换自动刷新');
+  addItem('🕸 星空图谱（跟随当前文件）', () => openDockPanel('graph', { follow: true }), '只画跳转双链的关联视图，和知识图谱互补；随当前文件切换自动刷新');
   addItem('📚 参考视图（可搜索全部资料）', () => openDockPanel('ref'), '内嵌一个完整工作窗口：可搜索、可编辑，修改实时同步到主窗口与其它窗口');
   addItem('📖 使用说明', () => openDockPanel('help'), '把使用说明作为面板拼进主窗口');
   addItem('📄 资料窗口（内嵌查看窗口）', () => openDocSlot(), '停靠的资料窗口：之后 Shift+单击视频、单击图片 / 文档就会直接在这里打开');
@@ -6539,10 +6931,10 @@ function openDockMenu() {
     menu.appendChild(make('div', 'dm-empty', '还没有保存的布局方案：摆好分屏后点「保存当前布局…」。'));
   }
   addSep();
-  addItem('↺ 重置为默认布局（只留脑图）', () => {
+  addItem('↺ 重置为默认布局（只留知识图谱）', () => {
     dock.reset();
-    toast('已重置为默认布局（只留脑图）');
-  }, '关闭所有附加面板，脑图重新铺满主窗口', 'dm-danger');
+    toast('已重置为默认布局（只留知识图谱）');
+  }, '关闭所有附加面板，知识图谱重新铺满主窗口', 'dm-danger');
   document.body.appendChild(menu);
   const r = els.btnDock.getBoundingClientRect();
   menu.style.left = Math.max(8, Math.min(r.left, window.innerWidth - menu.offsetWidth - 8)) + 'px';
@@ -6568,7 +6960,7 @@ function setupDockUI() {
 
 function initDock() {
   // 只有主窗口持久化停靠布局：
-  // - 内嵌视图（?embed=1，停靠的参考视图 / 说明页 iframe）不读取也不写入，只显示脑图本身（否则会恢复主窗口的布局，拼出「参考视图里再套参考视图」）
+  // - 内嵌视图（?embed=1，停靠的参考视图 / 说明页 iframe）不读取也不写入，只显示知识图谱本身（否则会恢复主窗口的布局，拼出「参考视图里再套参考视图」）
   // - 独立参考窗用 sessionStorage 各存各的，不覆盖主窗口布局
   const embed = IS_EMBED;
   const store = embed ? null : (IS_REF ? window.sessionStorage : window.localStorage);
@@ -7180,7 +7572,7 @@ function renderBookmarks(opts = {}) {
 }
 
 // ---------------- 全局事件绑定 ----------------
-// ---------------- 从 XMind 剪贴板粘贴为脑图分支 ----------------
+// ---------------- 从 XMind 剪贴板粘贴为知识图谱分支 ----------------
 let __pasteNodeSeq = 0;
 function newPasteNodeId() {
   __pasteNodeSeq++;
@@ -7532,7 +7924,7 @@ function bindEvents() {
     if (e.key === 'Enter') { e.preventDefault(); confirmAddExternalVideo(); }
   });
 
-  // ---------- 资料窗口（图片 / 视频 / 文档 / 外链 / 脑图）统一浮窗：Esc 关闭最上层 ----------
+  // ---------- 资料窗口（图片 / 视频 / 文档 / 外链 / 知识图谱）统一浮窗：Esc 关闭最上层 ----------
   // ---------- 图片右键菜单：内置查看大图 / 用系统默认程序打开 / 复制图片 ----------
   els.imgMenu?.addEventListener('mousedown', (e) => {
     e.preventDefault();
@@ -8165,7 +8557,7 @@ async function reloadCurrentMapFromServer(mapId, { preserveView = true, reason =
     state.bookmarks = Array.isArray(rec.bookmarks) ? rec.bookmarks : [];
     if (state.bookmarkPage >= Math.max(1, Math.ceil(state.bookmarks.length / BOOKMARK_PAGE_SIZE))) state.bookmarkPage = 0;
     els.mapTitle.textContent = rec.title;
-    try { dock?.setTitle('map', rec.title ? '脑图 · ' + rec.title : '脑图'); } catch { /* ignore */ }
+    try { dock?.setTitle('map', rec.title ? '知识图谱 · ' + rec.title : '知识图谱'); } catch { /* ignore */ }
     renderBookmarks();
     const data = structuredClone(rec.data);
     if (selId) expandPath(data.nodeData, selId);
@@ -8337,7 +8729,7 @@ async function boot() {
   } catch (err) {
     toast('启动失败：' + err.message);
   }
-  // /?demo=1（从新手指引窗口的「打开范例脑图」过来）：创建或打开范例脑图
+  // /?demo=1（从新手指引窗口的「打开范例知识图谱」过来）：创建或打开范例知识图谱
   if (PAGE_PARAMS.has('demo')) {
     try { await openGuideDemoMap(); } catch (err) { toast('打开新手指引范例失败：' + (err.message || err)); }
   }

@@ -1,4 +1,4 @@
-/* Neuron 网络图（XMind 浅绿护眼主题，与主窗口统一）：全部星系总览 → 点击星系拉近进入 → 顶部层级路径可随时跳回 */
+/* Neuron 星空图谱（XMind 浅绿护眼主题，与主窗口统一）：全部星系总览 → 点击星系拉近进入 → 顶部层级路径可随时跳回 */
 html, body.graph-body { height: 100%; margin: 0; overflow: hidden; background: #f1f7f2; }
 body.graph-body {
   color-scheme: light;

@@ -434,7 +434,7 @@ export function createHttpServer(vault) {
         return sendJson(res, 405, { error: 'Method Not Allowed' });
       }
 
-      // 回收站：删除的脑图先移到 vault/.trash，可列出并恢复到库
+      // 回收站：删除的知识图谱先移到 vault/.trash，可列出并恢复到库
       if (pathname === '/api/trash') {
         if (method !== 'GET') return sendJson(res, 405, { error: 'Method Not Allowed' });
         try {
@@ -498,7 +498,7 @@ export function createHttpServer(vault) {
         }
       }
 
-      // 拆分节点到新脑图并留下双向跳转链接（拆分 + 跳转）
+      // 拆分节点到新知识图谱并留下双向跳转链接（拆分 + 跳转）
       const splitMatch = pathname.match(/^\/api\/maps\/([\w-]+)\/split$/);
       if (splitMatch) {
         if (method !== 'POST') return sendJson(res, 405, { error: 'Method Not Allowed' });
@@ -522,14 +522,14 @@ export function createHttpServer(vault) {
         const id = mapMatch[1];
         if (method === 'GET') {
           const map = vault.get(id);
-          return map ? sendJson(res, 200, map) : sendJson(res, 404, { error: '脑图不存在' });
+          return map ? sendJson(res, 200, map) : sendJson(res, 404, { error: '知识图谱不存在' });
         }
         if (method === 'PUT') {
           try {
             const body = await readJson(req);
             const saved = vault.save(id, body);
             if (saved) broadcast({ type: 'map-saved', id, updatedAt: saved.updatedAt, nodeCount: saved.nodeCount }, clientOf(req));
-            return saved ? sendJson(res, 200, saved) : sendJson(res, 404, { error: '脑图不存在' });
+            return saved ? sendJson(res, 200, saved) : sendJson(res, 404, { error: '知识图谱不存在' });
           } catch (err) {
             // 磁盘写失败（被占用 / 无权限 / 空间不足）是服务端故障：返回 500（非 400），前端据此自动退避重试
             return sendJson(res, err.status || 500, { error: err.message || '保存失败' });
@@ -539,7 +539,7 @@ export function createHttpServer(vault) {
           try {
             const deleted = vault.delete(id);
             if (deleted) broadcast({ type: 'map-deleted', id }, clientOf(req));
-            return deleted ? (res.writeHead(204), res.end()) : sendJson(res, 404, { error: '脑图不存在' });
+            return deleted ? (res.writeHead(204), res.end()) : sendJson(res, 404, { error: '知识图谱不存在' });
           } catch (err) {
             return sendJson(res, err.status || 500, { error: err.message || '删除失败' });
           }
@@ -575,7 +575,7 @@ export function createHttpServer(vault) {
         const b = url.searchParams.get('b') || '';
         if (!a || !b) return sendJson(res, 400, { error: '缺少 a / b 参数' });
         const r = vault.graphPairs(a, b, url.searchParams.get('limit') || 8);
-        return r ? sendJson(res, 200, r) : sendJson(res, 404, { error: '脑图不存在或相同' });
+        return r ? sendJson(res, 200, r) : sendJson(res, 404, { error: '知识图谱不存在或相同' });
       }
 
       if (method === 'GET' && pathname === '/api/graph') {
@@ -585,18 +585,18 @@ export function createHttpServer(vault) {
         if (scope === 'file') {
           if (!mapId) return sendJson(res, 400, { error: '缺少 mapId' });
           const g = vault.graph({ scope: 'file', mapId });
-          return g ? sendJson(res, 200, g) : sendJson(res, 404, { error: '脑图不存在' });
+          return g ? sendJson(res, 200, g) : sendJson(res, 404, { error: '知识图谱不存在' });
         }
         if (scope === 'outline') {
           if (!mapId) return sendJson(res, 400, { error: '缺少 mapId' });
-          const g = vault.graph({ scope: 'outline', mapId });
-          return g ? sendJson(res, 200, g) : sendJson(res, 404, { error: '脑图不存在' });
+          const g = vault.graph({ scope: 'outline', mapId, node: url.searchParams.get('node') || '' });
+          return g ? sendJson(res, 200, g) : sendJson(res, 404, { error: '知识图谱不存在' });
         }
         if (scope === 'maps') return sendJson(res, 200, vault.graph({ scope: 'maps' }));
         if (scope === 'map' || mapId) {
           if (!mapId) return sendJson(res, 400, { error: '缺少 mapId' });
           const g = vault.graph({ scope: 'map', mapId, depth: url.searchParams.get('depth') ?? 6 });
-          return g ? sendJson(res, 200, g) : sendJson(res, 404, { error: '脑图不存在' });
+          return g ? sendJson(res, 200, g) : sendJson(res, 404, { error: '知识图谱不存在' });
         }
         return sendJson(res, 200, vault.graph());
       }
@@ -675,7 +675,7 @@ export function createHttpServer(vault) {
         }
       }
 
-      // 知识整理：孤立脑图（全库）+ 当前图孤立节点
+      // 知识整理：孤立知识图谱（全库）+ 当前图孤立节点
       if (method === 'GET' && pathname === '/api/organize/orphans') {
         try {
           return sendJson(res, 200, vault.organizeOrphans(url.searchParams.get('mapId') || ''));
@@ -741,7 +741,7 @@ export function createHttpServer(vault) {
         let filePath = null;
         if (mapId) {
           filePath = vault.mapFilePath(mapId);
-          if (!filePath) return sendJson(res, 404, { error: '脑图不存在' });
+          if (!filePath) return sendJson(res, 404, { error: '知识图谱不存在' });
         } else if (rawUrl) {
           // 定位库里的某个附件（图片 / 视频 / 文档）：打开 assets 文件夹并选中该文件
           const m = rawUrl.match(/^\/assets\/([^/?#]+)(?:[?#].*)?$/);
@@ -803,7 +803,7 @@ export function createHttpServer(vault) {
         return;
       }
 
-      // 导出 Markdown（整张脑图 / 指定节点子树）
+      // 导出 Markdown（整张知识图谱 / 指定节点子树）
       if (method === 'GET' && pathname === '/api/export/markdown') {
         try {
           const mapId = String(url.searchParams.get('mapId') || '');
@@ -868,7 +868,7 @@ export function createHttpServer(vault) {
           const mapId = String(body?.mapId || '');
           let target = String(body?.path || '');
           if (!mapId || !target) return sendJson(res, 400, { error: '缺少 mapId 或保存路径' });
-          if (!vault.maps.has(mapId)) return sendJson(res, 404, { error: '脑图不存在' });
+          if (!vault.maps.has(mapId)) return sendJson(res, 404, { error: '知识图谱不存在' });
           if (!/\.lcyx$/i.test(target)) target += '.lcyx';
           const buf = vault.exportBuffer(mapId);
           fs.mkdirSync(path.dirname(target), { recursive: true });

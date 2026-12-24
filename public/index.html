@@ -16,7 +16,7 @@
         <button id="btnBack" class="icon-btn" title="后退 / 撤销上一步跳转（Ctrl+Z）" disabled>←</button>
         <button id="btnForward" class="icon-btn" title="前进 / 重做跳转（Ctrl+Y）" disabled>→</button>
       </div>
-      <div id="mapTitle" class="map-title">未打开脑图</div>
+      <div id="mapTitle" class="map-title">未打开知识图谱</div>
       <div class="search-wrap">
         <input id="searchInput" type="search" placeholder="搜索 Neuron  Ctrl+K" title="支持语法：tag:标签（精确标签）· in:图名/文件夹（限定范围）· -词（排除）· &quot;短语&quot; · OR（任一组命中）" autocomplete="off">
         <div id="searchResults" class="search-results hidden"></div>
@@ -25,9 +25,9 @@
         <span id="saveStatus" class="save-status"></span>
         <button id="btnSave" class="btn primary" title="立即保存当前 Neuron（Ctrl+S）；平时也会自动保存，这个按钮用于手动确认保存">保存</button>
         <button id="btnFile" class="btn" title="文件：新建 / 打开 / 导入 XMind / 保存 / 另存为 .lcyx">文件 ▾</button>
-        <button id="btnOpenWin" class="btn" title="窗口 / 视口：参考窗、网络图、资料窗口（单击在新窗口打开；Shift+单击或菜单里「⧉ 拼入」= 直接拼进主窗口作为停靠面板）；以后新增的窗口 / 视口也会出现在这个菜单里">窗口 ▾</button>
-        <button id="btnHelpWin" class="btn" title="帮助：新手指引（所有功能 + 范例脑图）/ 使用说明（单击新窗口打开；Shift+单击或行内「⧉ 拼入」= 拼进主窗口作为面板）">帮助 ▾</button>
-        <button id="btnDock" class="btn" title="布局与拼窗（Unity 风格）：拼入网络图 / 参考视图 / 资料窗口 / 说明；一键布局模板；保存布局、读取布局、重置布局；拖动标签页可分屏，拖出可浮动或独立窗口">布局 ▾</button>
+        <button id="btnOpenWin" class="btn" title="窗口 / 视口：参考窗、星空图谱、资料窗口（单击在新窗口打开；Shift+单击或菜单里「⧉ 拼入」= 直接拼进主窗口作为停靠面板）；以后新增的窗口 / 视口也会出现在这个菜单里">窗口 ▾</button>
+        <button id="btnHelpWin" class="btn" title="帮助：新手指引（所有功能 + 范例知识图谱）/ 使用说明（单击新窗口打开；Shift+单击或行内「⧉ 拼入」= 拼进主窗口作为面板）">帮助 ▾</button>
+        <button id="btnDock" class="btn" title="布局与拼窗（Unity 风格）：拼入星空图谱 / 参考视图 / 资料窗口 / 说明；一键布局模板；保存布局、读取布局、重置布局；拖动标签页可分屏，拖出可浮动或独立窗口">布局 ▾</button>
         <input id="fileImport" type="file" accept=".xmind" hidden>
         <input id="backupImport" type="file" accept=".lcyx,.neuron,.mlpack,.zip,application/zip" hidden>
         <button id="btnRefLinkHost" class="btn hidden" title="把当前查看的节点链接到打开它的窗口里选中的节点">🔗 链到宿主窗</button>
@@ -43,13 +43,13 @@
         <div class="side-head">
           <span>Neuron 库</span>
           <span class="side-head-tools">
-            <button id="btnOrganize" class="icon-btn small" title="知识整理：标签聚合 / 孤立脑图 / 孤立节点">🏷</button>
+            <button id="btnOrganize" class="icon-btn small" title="知识整理：标签聚合 / 孤立知识图谱 / 孤立节点">🏷</button>
             <button id="btnNewFolder" class="icon-btn small" title="新建分类文件夹（整理 Neuron 库）">📁＋</button>
             <button id="btnRefresh" class="icon-btn small" title="刷新列表">⟳</button>
           </span>
         </div>
         <div class="lib-filter">
-          <input id="libFilter" type="search" placeholder="筛选文件夹 / 脑图…" autocomplete="off" spellcheck="false">
+          <input id="libFilter" type="search" placeholder="筛选文件夹 / 知识图谱…" autocomplete="off" spellcheck="false">
         </div>
         <div id="libCrumb" class="lib-crumb" aria-label="当前文件夹路径"></div>
         <div id="mapList" class="map-list"></div>
@@ -66,7 +66,7 @@
         <div id="dockFloatLayer" class="dock-float-layer"></div>
         <div id="dockDropMark" class="dock-drop-mark hidden"></div>
       </div>
-      <!-- 主脑图面板：停靠系统接管后会被放进布局组；默认重置布局只有它铺满 -->
+      <!-- 主视图面板：停靠系统接管后会被放进布局组；默认重置布局只有它铺满 -->
       <section id="mapPanel" class="map-panel-src">
         <div class="map-panel-row">
           <div class="map-main">
@@ -120,6 +120,7 @@
                 <input id="videoFileInput" type="file" accept="video/*,.mp4,.webm,.m4v,.mov,.mkv,.ts,.m2ts,.mts,.avi,.wmv,.flv,.ogv,.ogg,.3gp,.mpg,.mpeg" hidden>
                 <input id="audioFileInput" type="file" accept="audio/*,.mp3,.wav,.m4a,.aac,.ogg,.flac,.opus" hidden>
                 <input id="docFileInput" type="file" accept=".md,.markdown,.txt,.pdf,.docx,.doc" hidden>
+                <input id="subtitleFileInput" type="file" accept=".srt,.vtt,text/vtt,application/x-subrip" hidden>
               </div>
               <div class="field">
                 <div class="label" data-tip="备注显示在节点下方，也会进入全局搜索、未链接提及匹配，并会导出到离线知识点 / Markdown。">备注</div>
@@ -151,7 +152,7 @@
           <span>链接到哪个节点？</span>
           <button id="btnClosePicker" class="icon-btn" title="关闭">×</button>
         </div>
-        <input id="pickerInput" type="search" placeholder="输入关键词，搜索所有脑图里的节点…" autocomplete="off">
+        <input id="pickerInput" type="search" placeholder="输入关键词，搜索所有知识图谱里的节点…" autocomplete="off">
         <div id="pickerResults" class="picker-results"></div>
       </div>
     </div>
@@ -190,7 +191,7 @@
       <div class="im-sep"></div>
       <button id="imEdit" class="im-item" type="button">✏️ 进入编辑模式（拖动调整图片大小）</button>
       <button id="imRemove" class="im-item im-danger" type="button">🗑 删除图片（节点保留）</button>
-      <div class="im-tip">单击图片 = 在脑图原位放大查看；Shift+单击 = 资料窗口；右键「用系统默认程序打开」= 本地看图程序；打不开时用「打开文件所在位置」或「复制文件路径」手动打开</div>
+      <div class="im-tip">单击图片 = 在知识图谱原位放大查看；Shift+单击 = 资料窗口；右键「用系统默认程序打开」= 本地看图程序；打不开时用「打开文件所在位置」或「复制文件路径」手动打开</div>
     </div>
 
     <!-- 右侧附件行右键菜单（内置查看 / 外部打开 / 移除） -->
@@ -217,9 +218,9 @@
 
     <!-- 左侧库文件条目右键菜单 -->
     <div id="mapItemMenu" class="img-menu hidden" role="menu">
-      <button id="miOpen" class="im-item" type="button">📂 打开这张脑图</button>
+      <button id="miOpen" class="im-item" type="button">📂 打开这张知识图谱</button>
       <button id="miExportOffline" class="im-item" type="button">📦 导出离线知识点（HTML）…</button>
-      <div class="im-tip">把整张脑图导出成一个自包含 HTML 文件：发到手机用浏览器即可离线查看（备注 / 图片 / 文档 / 小视频内嵌，不依赖 Neuron）</div>
+      <div class="im-tip">把整张知识图谱导出成一个自包含 HTML 文件：发到手机用浏览器即可离线查看（备注 / 图片 / 文档 / 小视频内嵌，不依赖 Neuron）</div>
     </div>
 
     <!-- 外部视频链接 -->
@@ -238,7 +239,7 @@
       </div>
     </div>
 
-    <!-- 分类文件夹对话框（新建 / 重命名 / 移动脑图） -->
+    <!-- 分类文件夹对话框（新建 / 重命名 / 移动知识图谱） -->
     <div id="libModal" class="modal hidden">
       <div class="modal-box lib-modal-box">
         <div class="modal-head">
