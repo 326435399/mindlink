@@ -5572,6 +5572,282 @@ async function main() {
     }
   });
 
+  await step('C54', '编辑文字时：编辑框不再提前折行 / 出现两行错位；编辑中选中文字右键仍可加粗与改颜色', async () => {
+    const topic = '骨骼的原理就是层级关系(也可以理解成是相对于父对象的变换关系)';
+    const phrase = '相对于父对象的变换关系';
+    const created = await mutApi('/api/maps', jsonOpt('POST', { title: '编辑显示与富文本回归', folder: '' }));
+    await mutApi('/api/maps/' + created.id, jsonOpt('PUT', {
+      title: '编辑显示与富文本回归',
+      data: { nodeData: { id: 'c54root', topic: '编辑测试根', children: [
+        { id: 'wrapnode', topic: 'New Node' },
+        { id: 'richnode', topic },
+      ] }, direction: 1 },
+      links: {},
+    }));
+    const p = await newPage(`${mutBase}/?mapId=${created.id}`);
+    try {
+      await p.waitForFunction(() => window.__mindlink && document.querySelectorAll('#map .me-tpc').length >= 3, { timeout: 20000 });
+      await p.evaluate(() => window.__dock?.reset?.()).catch(() => {});
+      await sleep(400);
+      const clickNode = async (id) => {
+        const c = await p.evaluate((nid) => {
+          const el = [...document.querySelectorAll('#map .me-tpc')].find((x) => x.nodeObj?.id === nid);
+          if (!el) return null;
+          const r = el.getBoundingClientRect();
+          return { x: r.left + r.width / 2, y: r.top + r.height / 2 };
+        }, id);
+        assert(c, '找不到节点 ' + id);
+        await p.mouse.click(c.x, c.y);
+        await sleep(150);
+      };
+      const lineCountOfBox = () => p.evaluate(() => {
+        const box = document.getElementById('input-box');
+        if (!box) return 0;
+        const r = document.createRange();
+        r.selectNodeContents(box);
+        return [...r.getClientRects()].filter((x) => x.width > 0 && x.height > 0).length;
+      });
+      const boxMetrics = () => p.evaluate(() => {
+        const box = document.getElementById('input-box');
+        const el = [...document.querySelectorAll('#map .me-tpc')].find((x) => x.nodeObj?.id === 'wrapnode');
+        const t = el?.querySelector(':scope > .text');
+        const br = box?.getBoundingClientRect();
+        const tr = el?.getBoundingClientRect();
+        return {
+          editing: !!box,
+          boxW: br ? Math.round(br.width) : 0,
+          cardW: tr ? Math.round(tr.width) : 0,
+          cardH: tr ? Math.round(tr.height) : 0,
+          text: t?.textContent || '',
+          lines: box ? (() => { const r = document.createRange(); r.selectNodeContents(box); return [...r.getClientRects()].filter((x) => x.width > 0 && x.height > 0).length; })() : 0,
+        };
+      });
+      const waitNode = async (id, pred, label) => {
+        for (let i = 0; i < 40; i += 1) {
+          const rec = await apiMap(mutApi, created.id);
+          const n = rec.data?.nodeData?.children?.find((x) => x.id === id);
+          if (n && pred(n)) return n;
+          await sleep(150);
+        }
+        throw new Error(label || '节点未落盘');
+      };
+
+      // 1) 进入编辑「New Node」：初始就必须是一行（旧版宽度按 offsetWidth 取整会窄 1~2px 提前折成 New / Node 两行）
+      await clickNode('wrapnode');
+      await p.keyboard.press('F2');
+      await p.waitForFunction(() => !!document.getElementById('input-box'), { timeout: 4000 });
+      await sleep(160);
+      const m0 = await boxMetrics();
+      assert(m0.editing && m0.lines === 1, '编辑框初始文字被提前折行（应只有 1 行）：' + JSON.stringify(m0));
+      // 输入能放进一行里的文字：仍是一行，卡片 / 编辑框宽度同步，不出现错位
+      await p.keyboard.type('New Node 2');
+      await sleep(180);
+      const m1 = await boxMetrics();
+      assert(m1.lines === 1 && m1.cardW >= m0.cardW, '输入一行文字时编辑框仍折行或卡片未变宽：' + JSON.stringify({ m0, m1 }));
+      assert(Math.abs(m1.boxW - m1.cardW) <= 2, '编辑框与卡片宽度不同步：' + JSON.stringify(m1));
+      await p.keyboard.press('Enter');
+      await p.waitForFunction(() => !document.getElementById('input-box'), { timeout: 4000 });
+      const savedWrap = await waitNode('wrapnode', (n) => n.topic === 'New Node 2', '一行文字提交未落盘或混入了折行符');
+      assert(savedWrap.topic === 'New Node 2', '提交后的文字不应含换行符：' + JSON.stringify(savedWrap.topic));
+
+      // 2) 编辑中选中文字右键：富文本菜单出现（加粗 + 颜色），加粗 / 改色都能生效
+      await clickNode('richnode');
+      await p.keyboard.press('F2');
+      await p.waitForFunction(() => !!document.getElementById('input-box'), { timeout: 4000 });
+      await sleep(120);
+      const selectInBox = (needle) => p.evaluate((nd) => {
+        const box = document.getElementById('input-box');
+        if (!box) return null;
+        const walker = document.createTreeWalker(box, NodeFilter.SHOW_TEXT);
+        let n;
+        while ((n = walker.nextNode())) {
+          const i = (n.nodeValue || '').indexOf(nd);
+          if (i >= 0) {
+            const range = document.createRange();
+            range.setStart(n, i);
+            range.setEnd(n, i + nd.length);
+            const sel = window.getSelection();
+            sel.removeAllRanges();
+            sel.addRange(range);
+            const rect = range.getBoundingClientRect();
+            box.dispatchEvent(new MouseEvent('contextmenu', { bubbles: true, cancelable: true, clientX: rect.left + 8, clientY: rect.top + 6 }));
+            return { ok: true, x: Math.round(rect.left), y: Math.round(rect.top) };
+          }
+        }
+        return null;
+      }, needle);
+      const sel1 = await selectInBox(phrase);
+      assert(sel1?.ok, '编辑框内无法选中文字');
+      await p.waitForFunction(() => !document.getElementById('richMenu').classList.contains('hidden'), { timeout: 4000 });
+      const menu = await p.evaluate(() => ({
+        bold: document.getElementById('rmBold')?.textContent || '',
+        colors: document.querySelectorAll('#richMenu .rm-color').length,
+        hasColorLabel: /文字颜色/.test(document.getElementById('richMenu')?.textContent || ''),
+      }));
+      assert(/加粗/.test(menu.bold) && menu.colors >= 6 && menu.hasColorLabel, '编辑中选中文字右键缺少加粗 / 颜色：' + JSON.stringify(menu));
+      await p.click('#rmBold');
+      await p.waitForFunction(() => !document.getElementById('input-box'), { timeout: 4000 });
+      const bolded = await waitNode('richnode', (n) => Array.isArray(n.rich) && n.rich.some((r) => r.b && (r.t || '').includes('变换关系')), '编辑中右键加粗未落盘');
+      assert(bolded.topic === topic, '加粗后文字被改动：' + JSON.stringify(bolded.topic));
+      assert(await p.evaluate(() => {
+        const el = [...document.querySelectorAll('#map .me-tpc')].find((x) => x.nodeObj?.id === 'richnode');
+        const spans = [...(el?.querySelectorAll(':scope > .text span') || [])];
+        return spans.some((s) => (s.textContent || '').includes('变换关系') && Number(getComputedStyle(s).fontWeight) >= 700);
+      }), '画布上未显示加粗后的文字');
+
+      // 菜单还开着：继续点颜色（同一选区）→ 加粗 + 红色同时生效
+      await p.click('#richMenu .rm-color[data-color="#d93025"]');
+      const colored = await waitNode('richnode', (n) => Array.isArray(n.rich) && n.rich.some((r) => r.c === '#d93025' && r.b && (r.t || '').includes('变换关系')), '编辑中右键改颜色未落盘或加粗丢失');
+      assert(colored.topic === topic && colored.rich.map((r) => r.t).join('') === topic, '改色后文字 / runs 不一致：' + JSON.stringify(colored));
+      assert(await p.evaluate(() => {
+        const el = [...document.querySelectorAll('#map .me-tpc')].find((x) => x.nodeObj?.id === 'richnode');
+        const spans = [...(el?.querySelectorAll(':scope > .text span') || [])];
+        return spans.some((s) => (s.textContent || '').includes('变换关系') && getComputedStyle(s).color === 'rgb(217, 48, 37)');
+      }), '画布上未显示红色文字');
+
+      // 3) 编辑中改了草稿再选文字格式化：草稿文字要保留，原有加粗格式也不能丢
+      await clickNode('richnode');
+      await p.keyboard.press('F2');
+      await p.waitForFunction(() => !!document.getElementById('input-box'), { timeout: 4000 });
+      await sleep(100);
+      await p.evaluate(() => {
+        const box = document.getElementById('input-box');
+        const sel = window.getSelection();
+        const r = document.createRange();
+        r.selectNodeContents(box);
+        r.collapse(false);
+        sel.removeAllRanges();
+        sel.addRange(r);
+      });
+      await p.keyboard.type('（补充）');
+      await sleep(160);
+      const sel2 = await selectInBox('层级关系');
+      assert(sel2?.ok, '编辑框草稿里无法选中文字');
+      await p.waitForFunction(() => !document.getElementById('richMenu').classList.contains('hidden'), { timeout: 4000 });
+      await p.click('#richMenu .rm-color[data-color="#1f9d63"]');
+      await p.waitForFunction(() => !document.getElementById('input-box'), { timeout: 4000 });
+      const changed = await waitNode('richnode', (n) => n.topic === topic + '（补充）' && Array.isArray(n.rich) && n.rich.some((r) => r.c === '#1f9d63' && (r.t || '').includes('层级关系')), '改草稿后格式化未落盘');
+      assert(changed.rich.some((r) => r.b && (r.t || '').includes('变换关系')), '改草稿后原加粗格式丢失：' + JSON.stringify(changed.rich));
+      assert(changed.rich.map((r) => r.t).join('') === changed.topic, '改草稿后 runs 与 topic 不一致：' + JSON.stringify(changed));
+
+      return `初始编辑不提前折行（1 行）✓ · 输入一行文字保持 1 行且编辑框 / 卡片同宽 ✓ · 提交不含换行符 ✓ · 编辑中选中文字右键菜单含加粗 + 7 色 ✓ · 加粗落盘并显示 ✓ · 同选区继续改红色（加粗保留）✓ · 改草稿后再改绿色且保留原加粗与草稿 ✓`;
+    } finally {
+      await p.close().catch(() => {});
+      await mutApi('/api/maps/' + created.id, { method: 'DELETE' }).catch(() => {});
+    }
+  });
+
+  await step('C55', '折叠按钮默认隐藏、悬停节点才显示；拼窗分屏后主窗口「节点」面板折叠箭头贴在主视图右缘，不与停靠面板自己的折叠箭头重复', async () => {
+    const created = await mutApi('/api/maps', jsonOpt('POST', { title: '折叠按钮与拼窗位置测试', folder: '' }));
+    await mutApi('/api/maps/' + created.id, jsonOpt('PUT', {
+      title: '折叠按钮与拼窗位置测试',
+      data: { nodeData: { id: 'd55root', topic: '拼窗测试根', children: [
+        { id: 'd55p', topic: '有子节点的父节点', children: [{ id: 'd55c1', topic: '子节点一' }, { id: 'd55c2', topic: '子节点二' }] },
+      ] }, direction: 1 },
+      links: {},
+    }));
+    const p = await newPage(`${mutBase}/?mapId=${created.id}`);
+    try {
+      await p.waitForFunction(() => window.__mindlink && window.__dock && document.querySelectorAll('#map .me-tpc').length >= 3, { timeout: 20000 });
+      await p.evaluate(() => window.__dock.reset()).catch(() => {});
+      await sleep(450);
+      const epdInfo = () => p.evaluate(() => {
+        const t = [...document.querySelectorAll('#map .me-tpc')].find((x) => x.nodeObj?.id === 'd55p');
+        const e = t?.parentElement?.querySelector(':scope > .me-epd');
+        if (!t || !e) return null;
+        const tr = t.getBoundingClientRect();
+        const er = e.getBoundingClientRect();
+        const cs = getComputedStyle(e);
+        return {
+          opacity: Number(cs.opacity),
+          bg: cs.backgroundImage,
+          sw: e.offsetWidth, sh: e.offsetHeight,
+          w: Math.round(er.width), h: Math.round(er.height),
+          x: er.left + er.width / 2, y: er.top + er.height / 2,
+          nx: tr.left + tr.width / 2, ny: tr.top + tr.height / 2,
+        };
+      });
+      // 1) 鼠标在空白处：折叠按钮默认不可见
+      await p.mouse.move(12, 120);
+      await sleep(400);
+      const hidden = await epdInfo();
+      assert(hidden && hidden.opacity < 0.05, '折叠按钮默认应隐藏（鼠标不在节点上）：' + JSON.stringify(hidden));
+      assert(/ui-fold\.png/.test(hidden.bg) && hidden.sw <= 16 && hidden.sh <= 16, '折叠按钮应使用自绘 clay 小图标（ui-fold.png）且小巧（≤16px）：' + JSON.stringify(hidden));
+      // 2) 鼠标移到节点卡片上：折叠按钮显示
+      await p.mouse.move(hidden.nx, hidden.ny);
+      await sleep(420);
+      const shown = await epdInfo();
+      assert(shown && shown.opacity > 0.5, '鼠标移到节点上折叠按钮应显示：' + JSON.stringify(shown));
+      // 3) 鼠标移开：再次隐藏
+      await p.mouse.move(12, 120);
+      await sleep(420);
+      const hiddenAgain = await epdInfo();
+      assert(hiddenAgain && hiddenAgain.opacity < 0.05, '鼠标移开后折叠按钮应重新隐藏：' + JSON.stringify(hiddenAgain));
+      // 4) 悬停节点后点折叠按钮：折叠 / 展开仍正常
+      await p.mouse.move(shown.nx, shown.ny); await sleep(220);
+      await p.mouse.click(shown.x, shown.y); await sleep(500);
+      assert(await p.evaluate(() => ![...document.querySelectorAll('#map .me-tpc')].some((x) => x.nodeObj?.id === 'd55c1')), '悬停显示后点折叠按钮未折叠子节点');
+      const plusEpd = await epdInfo();
+      assert(plusEpd && plusEpd.opacity < 0.05, '折叠后鼠标移开按钮应保持隐藏：' + JSON.stringify(plusEpd));
+      assert(/ui-unfold\.png/.test(plusEpd.bg) && plusEpd.sw <= 16, '折叠后按钮应切换为自绘展开图标（ui-unfold.png）：' + JSON.stringify(plusEpd));
+      await p.mouse.move(plusEpd.nx, plusEpd.ny); await sleep(260);
+      await p.mouse.click(plusEpd.x, plusEpd.y); await sleep(500);
+      assert(await p.evaluate(() => [...document.querySelectorAll('#map .me-tpc')].some((x) => x.nodeObj?.id === 'd55c1')), '悬停显示后点折叠按钮未展开子节点');
+
+      // 5) 拼入参考视图面板（右侧分屏）：主窗口节点面板的折叠箭头应贴在主视图面板右缘（分屏线旁），不再跑到窗口最右边与停靠面板自己的箭头重复
+      await p.evaluate(() => window.__mindlink.openDockPanel('ref', { mapId: window.__mindlink.state.currentMapId }));
+      await p.waitForFunction(() => {
+        const mp = document.getElementById('mapPanel');
+        const fr = document.querySelector('.dock-panel iframe.dock-frame');
+        if (!mp || !fr) return false;
+        const mr = mp.getBoundingClientRect();
+        return mr.width > 100 && mr.right < innerWidth - 120;
+      }, { timeout: 15000 });
+      await sleep(900);
+      const geo = await p.evaluate(() => {
+        const mp = document.getElementById('mapPanel').getBoundingClientRect();
+        const tg = document.getElementById('edgeInspToggle').getBoundingClientRect();
+        const frame = document.querySelector('.dock-panel iframe.dock-frame');
+        const fr = frame?.getBoundingClientRect();
+        return {
+          vw: innerWidth, vh: innerHeight,
+          map: { left: mp.left, right: mp.right, top: mp.top, bottom: mp.bottom },
+          toggle: { left: tg.left, right: tg.right, cy: tg.top + tg.height / 2 },
+          frame: fr ? { left: fr.left, right: fr.right } : null,
+          inMapPanel: document.getElementById('mapPanel').contains(document.getElementById('edgeInspToggle')),
+        };
+      });
+      assert(geo.inMapPanel, '主窗口「节点」折叠箭头应挂在主视图面板 #mapPanel 内（随拼窗移动）：' + JSON.stringify(geo));
+      assert(geo.frame && geo.frame.left > geo.map.right - 10, '参考视图面板未分屏到主视图右侧：' + JSON.stringify(geo));
+      assert(Math.abs(geo.toggle.right - geo.map.right) <= 2, '拼窗后折叠箭头未贴在主视图右缘：' + JSON.stringify(geo));
+      assert(geo.toggle.right < geo.vw - 120, '拼窗后折叠箭头仍跑到窗口最右边（会与停靠面板自己的折叠箭头重复）：' + JSON.stringify(geo));
+      assert(Math.abs(geo.toggle.cy - (geo.map.top + geo.map.bottom) / 2) <= 30, '拼窗后折叠箭头未在主视图垂直居中：' + JSON.stringify(geo));
+      // 停靠面板 iframe 自己的折叠箭头仍在它自己的右缘（窗口最右边），两者相隔一个面板宽度，不重叠
+      const frameToggle = await p.evaluate(() => {
+        const f = document.querySelector('.dock-panel iframe.dock-frame');
+        const doc = f?.contentDocument;
+        const t = doc?.getElementById('edgeInspToggle');
+        if (!t) return null;
+        const r = t.getBoundingClientRect();
+        return { right: r.right, vw: f.contentWindow.innerWidth };
+      });
+      assert(frameToggle && Math.abs(frameToggle.right - frameToggle.vw) <= 2, '停靠面板自己的折叠箭头应在它自己的右缘：' + JSON.stringify(frameToggle));
+      await p.evaluate(() => window.__dock.reset()).catch(() => {});
+      await sleep(400);
+      const afterReset = await p.evaluate(() => {
+        const mp = document.getElementById('mapPanel').getBoundingClientRect();
+        const tg = document.getElementById('edgeInspToggle').getBoundingClientRect();
+        return { mapRight: mp.right, toggleRight: tg.right, vw: innerWidth };
+      });
+      assert(Math.abs(afterReset.toggleRight - afterReset.vw) <= 2 && Math.abs(afterReset.toggleRight - afterReset.mapRight) <= 2, '重置布局后折叠箭头应回到窗口最右缘：' + JSON.stringify(afterReset));
+
+      return `默认隐藏 ✓ · 自绘 clay 折叠图标（15px）✓ · 悬停节点显示（opacity ${shown.opacity.toFixed(2)}）✓ · 移开再隐藏 ✓ · 悬停后折叠 / 展开仍可点 ✓ · 拼窗后主窗口箭头贴在主视图右缘（${Math.round(geo.toggle.right)}px，窗口宽 ${geo.vw}px，不再跑到最右与停靠面板箭头重复）✓ · 停靠面板自身箭头仍在最右 ✓ · 重置布局回最右 ✓`;
+    } finally {
+      await p.close().catch(() => {});
+      await mutApi('/api/maps/' + created.id, { method: 'DELETE' }).catch(() => {});
+    }
+  });
+
   beginGroup('D. 真实库只读：Maya汇总 媒体卡片与文档预览（浏览器）');
   await step('D1', '真实 Maya汇总：文档单元格 / 视频卡片 / 图片节点渲染', async () => {
     const mediaMapMeta = pick('', 'Maya汇总');

@@ -53,3 +53,5 @@
 .wi-warn { background-image: url('/static/icons/ui-warn.png'); }
 .wi-arrow-up { background-image: url('/static/icons/ui-arrow-up.png'); }
 .wi-arrow-down { background-image: url('/static/icons/ui-arrow-down.png'); }
+.wi-fold { background-image: url('/static/icons/ui-fold.png'); }
+.wi-unfold { background-image: url('/static/icons/ui-unfold.png'); }

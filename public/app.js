@@ -4281,8 +4281,10 @@ function toggleEditMode(nodeId = null, kind = 'image') {
 }
 
 // 编辑文字时：MindElixir 的 #input-box 会复制节点的边框 / 底色 / 圆角，盖在文字区上变成「第二个带框的卡片」，
-// 有图片 / 视频的节点看起来就像两个节点拼在一起。这里把编辑框改成透明、宽度对齐节点卡片，
+// 有图片 / 视频的节点看起来就像两个节点拼在一起。这里把编辑框改成透明、宽度对齐文字区，
 // 让它只作为卡片内部的文字编辑区（整张节点卡片仍是同一个框）。
+// 宽度按隐藏 .text 的实际宽度 + 卡片左右内边距 / 边框计算（不再直接拿 offsetWidth：
+// offsetWidth 取整后会比文字内容窄 1~2px，输入框里文字会提前换行，看起来像两行错位）。
 function fitEditBoxToNode() {
   const box = document.getElementById('input-box');
   if (!box) return;
@@ -4290,11 +4292,29 @@ function fitEditBoxToNode() {
   if (!tpc) {
     box.classList.remove('ml-edit-inline');
     box.style.removeProperty('width');
+    box.style.removeProperty('max-width');
+    box.style.removeProperty('min-width');
     return;
   }
   if (!box.classList.contains('ml-edit-inline')) box.classList.add('ml-edit-inline');
-  const w = Math.round(tpc.offsetWidth);
-  if (w > 0 && Math.abs((parseFloat(box.style.width) || 0) - w) > 0.5) box.style.width = w + 'px';
+  const textEl = tpc.querySelector(':scope > .text');
+  const scale = mind?.scaleVal || 1;
+  const cs = getComputedStyle(tpc);
+  const padX = (parseFloat(cs.paddingLeft) || 0) + (parseFloat(cs.paddingRight) || 0);
+  const bordX = (parseFloat(cs.borderLeftWidth) || 0) + (parseFloat(cs.borderRightWidth) || 0);
+  const contentW = textEl ? textEl.getBoundingClientRect().width / scale : 0;
+  // +1px 容差避免亚像素取整造成输入框比卡片窄一点而提前折行
+  const w = contentW > 0 ? Math.ceil(contentW + padX + bordX) + 1 : Math.round(tpc.offsetWidth);
+  const nextW = Math.max(24, w) + 'px';
+  if (box.style.width !== nextW) box.style.width = nextW;
+  const maxW = cs.maxWidth && cs.maxWidth !== 'none' ? cs.maxWidth : '';
+  if (box.style.maxWidth !== maxW) box.style.maxWidth = maxW;
+  if (box.style.minWidth !== '0px') box.style.minWidth = '0px';
+}
+
+// 读取编辑框草稿纯文本：用 textContent 而不是 innerText，避免可视折行被当成换行写回节点
+function editBoxDraftText(box) {
+  return String(box?.textContent ?? '').replace(/\r\n?/g, '\n').replace(/\u00a0/g, ' ');
 }
 
 // ---------------- 编辑节点文字时实时自适应节点大小 ----------------
@@ -4320,7 +4340,7 @@ function syncEditLiveResize() {
   if (!tpc) return;
   const textEl = tpc.querySelector(':scope > .text');
   if (!textEl) return;
-  const raw = String(box.innerText ?? '').replace(/\u00a0/g, ' ');
+  const raw = editBoxDraftText(box);
   const text = raw.trim();
   if (textEl.textContent !== text) {
     textEl.textContent = text;
@@ -6201,6 +6221,18 @@ function applyNodeEnhancements() {
       if (customMax > baseMax - 24) el.style.maxWidth = Math.round(customMax + 32) + 'px';
       else el.style.removeProperty('max-width');
       renderNodeMedia(el, node);
+      // 折叠 / 展开按钮（自绘 clay 小图标）：补悬停提示，展开时显示收起图标、折叠时显示展开图标
+      const epd = el.parentElement?.classList.contains('me-parent') ? el.parentElement.querySelector(':scope > .me-epd') : null;
+      if (epd) {
+        const folded = node.expanded === false;
+        epd.title = folded ? '展开子节点' : '折叠子节点';
+        epd.classList.toggle('ml-folded', folded);
+        const foldIcon = folded ? '/static/icons/ui-unfold.png' : '/static/icons/ui-fold.png';
+        if (epd.dataset.mlFoldIcon !== foldIcon) {
+          epd.dataset.mlFoldIcon = foldIcon;
+          epd.style.setProperty('background-image', 'url("' + foldIcon + '")', 'important');
+        }
+      }
     }
     fitEditBoxToNode();
     syncImageResizer();
@@ -6288,6 +6320,32 @@ function selectOffsets(root, start, end) {
   } catch { /* ignore */ }
 }
 
+/** 编辑框内选中文字点右键加粗 / 改色前：先把草稿提交进节点并退出编辑，再按纯文本 offset 套富文本 */
+function prepareRichEditContext(ctx) {
+  if (!ctx?.fromEdit) return true;
+  const box = document.getElementById('input-box');
+  const el = findNodeElement(ctx.nodeId);
+  const node = el?.nodeObj;
+  if (!node) return false;
+  if (box) {
+    const text = editBoxDraftText(box).trim();
+    if (text !== String(node.topic ?? '')) {
+      node.topic = text;
+      syncRichNodeData(node); // 保住未改动部分的已有格式
+    }
+    try { box.blur(); } catch { /* ignore */ }
+  }
+  delete ctx.fromEdit;
+  if (state.editingNodeId === ctx.nodeId) state.editingNodeId = null;
+  const textEl = el.querySelector(':scope > .text');
+  if (textEl) {
+    delete textEl.dataset.mlRich;
+    renderRichInto(textEl, node);
+  }
+  scheduleApply();
+  return ctx.end > ctx.start;
+}
+
 function commitRich(nodeId, runs, { restoreSelection = false } = {}) {
   const el = findNodeElement(nodeId);
   if (!el?.nodeObj) return false;
@@ -6312,7 +6370,13 @@ function openRichMenu(ctx, x, y) {
   const el = findNodeElement(ctx.nodeId);
   const node = el?.nodeObj;
   if (!node) return;
-  const runs = getNodeRuns(node);
+  let runs = getNodeRuns(node);
+  if (ctx.fromEdit) {
+    // 编辑框里选的是草稿文字：草稿和已保存文字不同时按纯文本算「是否已加粗」
+    const box = document.getElementById('input-box');
+    const draft = box ? editBoxDraftText(box).trim() : String(node.topic ?? '');
+    if (draft !== String(node.topic ?? '')) runs = draft ? [{ t: draft }] : [];
+  }
   const allBold = rangeEvery(runs, ctx.start, ctx.end, 'b');
   els.rmBold.textContent = allBold ? '取消加粗' : '加粗';
   els.richMenu.classList.remove('hidden');
@@ -6332,6 +6396,7 @@ function closeRichMenu() {
 function applyBoldToSelection() {
   const ctx = state.richMenuCtx;
   if (!ctx) return;
+  if (!prepareRichEditContext(ctx)) return;
   const el = findNodeElement(ctx.nodeId);
   const node = el?.nodeObj;
   if (!node) return;
@@ -6348,6 +6413,7 @@ function applyBoldToSelection() {
 function applyColorToSelection(color) {
   const ctx = state.richMenuCtx;
   if (!ctx) return;
+  if (!prepareRichEditContext(ctx)) return;
   const el = findNodeElement(ctx.nodeId);
   const node = el?.nodeObj;
   if (!node) return;
@@ -6377,6 +6443,7 @@ function removeLinkEntries(nodeId, hrefs) {
 async function applyUnlinkToSelection() {
   const ctx = state.richMenuCtx;
   if (!ctx) return;
+  if (!prepareRichEditContext(ctx)) return;
   const el = findNodeElement(ctx.nodeId);
   const node = el?.nodeObj;
   if (!node) return;
@@ -6397,6 +6464,7 @@ async function applyUnlinkToSelection() {
 async function clearFormatOfSelection() {
   const ctx = state.richMenuCtx;
   if (!ctx) return;
+  if (!prepareRichEditContext(ctx)) return;
   const el = findNodeElement(ctx.nodeId);
   const node = el?.nodeObj;
   if (!node) return;
@@ -6419,6 +6487,7 @@ async function clearFormatOfSelection() {
 }
 
 async function addInlineLink(ctx, target) {
+  if (!prepareRichEditContext(ctx)) return;
   const el = findNodeElement(ctx.nodeId);
   const node = el?.nodeObj;
   if (!node) return;
@@ -11751,6 +11820,32 @@ function bindEvents() {
   document.addEventListener('contextmenu', (e) => {
     if (e.__mlInternal) return; // 下面自己转发的节点菜单事件，放行给 MindElixir
     const targetEl = e.target;
+    // 正在编辑节点文字时，在 #input-box 里选中文字右键 → 同样弹富文本菜单（加粗 / 颜色 / 行内链接）
+    const editBox = targetEl.closest?.('#input-box');
+    if (editBox) {
+      const editId = state.editingNodeId;
+      const editTpc = editId ? findNodeElement(editId) : null;
+      const sel = window.getSelection();
+      if (editTpc?.nodeObj && sel && sel.rangeCount && !sel.isCollapsed) {
+        const range = sel.getRangeAt(0);
+        if (editBox.contains(range.startContainer) && editBox.contains(range.endContainer)) {
+          const raw = editBoxDraftText(editBox);
+          const draft = raw.trim();
+          const lead = raw.length - raw.replace(/^\s+/, '').length;
+          const offs = textOffsetsFromRange(range, editBox);
+          const start = Math.max(0, Math.min(draft.length, offs.start - lead));
+          const end = Math.max(0, Math.min(draft.length, offs.end - lead));
+          if (end > start) {
+            e.preventDefault();
+            e.stopPropagation();
+            e.stopImmediatePropagation();
+            if (state.selectedNodeId !== editId || !editTpc.classList.contains('selected')) selectTpc(editTpc);
+            openRichMenu({ nodeId: editId, start, end, fromEdit: true }, e.clientX, e.clientY);
+            return;
+          }
+        }
+      }
+    }
     const textEl = targetEl.closest?.('.text');
     const tpcFromText = textEl && textEl.parentElement?.classList.contains('me-tpc') ? textEl.parentElement : null;
     const tpc = tpcFromText || targetEl.closest?.('.me-tpc');

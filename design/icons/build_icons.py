@@ -927,6 +927,23 @@ def ui_arrow_down(ox):
 
 
 
+def ui_fold(ox):
+    # 折叠按钮（节点展开时）：柔和小圆底 + 横杠，表示「收起子节点」
+    col = '#6FAE8D'
+    mk_disk(ox, col)
+    u_box(ox, 0, 0, 0.64, 0.21, bevel=0.09)
+    return ui_info('ui-fold.png')
+
+
+def ui_unfold(ox):
+    # 展开按钮（节点折叠时）：柔和小圆底 + 十字，表示「展开子节点」
+    col = '#6FAE8D'
+    mk_disk(ox, col)
+    u_box(ox, 0, 0, 0.62, 0.21, bevel=0.09)
+    u_box(ox, 0, 0, 0.21, 0.62, bevel=0.09)
+    return ui_info('ui-unfold.png')
+
+
 UI_ICONS = [
     ('ui-back', ui_back), ('ui-forward', ui_forward), ('ui-search', ui_search),
     ('ui-folder', ui_folder), ('ui-folder-plus', ui_folder_plus), ('ui-home', ui_home),
@@ -943,6 +960,7 @@ UI_ICONS = [
     ('ui-check', ui_check), ('ui-clock', ui_clock), ('ui-save', ui_save), ('ui-network', ui_network),
     ('ui-book', ui_book), ('ui-list', ui_list), ('ui-camera', ui_camera), ('ui-window', ui_window),
     ('ui-warn', ui_warn), ('ui-arrow-up', ui_arrow_up), ('ui-arrow-down', ui_arrow_down),
+    ('ui-fold', ui_fold), ('ui-unfold', ui_unfold),
 ]
 
 

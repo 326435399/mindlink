@@ -883,7 +883,7 @@ body.fp-dragging { user-select: none; cursor: move; }
   opacity: .8; transition: width .15s ease, opacity .15s ease, background .15s ease, color .15s ease, box-shadow .15s ease;
 }
 .edge-toggle.edge-left { left: 0; border-left: 0; border-radius: 0 9px 9px 0; }
-.edge-toggle.edge-right { right: 0; border-right: 0; border-radius: 9px 0 0 9px; }
+.edge-toggle.edge-right { position: absolute; right: 0; border-right: 0; border-radius: 9px 0 0 9px; }
 .edge-toggle:hover { width: 23px; opacity: 1; background: var(--accent-soft); color: var(--accent-strong); border-color: var(--accent-border); box-shadow: 0 4px 14px rgba(31, 61, 44, .16); }
 .edge-toggle.is-collapsed { width: 18px; opacity: 1; background: var(--accent); color: #fff; border-color: var(--accent); box-shadow: 0 3px 10px rgba(47, 122, 82, .28); }
 .edge-toggle.is-collapsed:hover { width: 24px; background: var(--accent-strong); color: #fff; border-color: var(--accent-strong); }
@@ -1123,30 +1123,45 @@ body.fp-dragging { user-select: none; cursor: move; }
 .map-container .me-children .me-parent { padding-top: 0; padding-bottom: 0; }
 
 /* 折叠按钮：贴在节点右侧垂直中点（连线从同一点出发），带白色圆底压住连线 */
+/* 折叠按钮：用自绘 soft-clay 小圆图标（ui-fold 收起 / ui-unfold 展开），15px 小巧尺寸；
+   默认隐藏，鼠标移到节点卡片上（或移到按钮本身）才显示；贴在节点右侧垂直中点（连线从同一点出发） */
 .map-container .me-parent > .me-epd,
 .map-container .me-main > .me-wrapper > .me-parent > .me-epd,
 .map-container .rhs > .me-wrapper > .me-parent > .me-epd,
 .map-container .lhs > .me-wrapper > .me-parent > .me-epd {
-  top: calc(50% - 9px);
+  top: calc(50% - 7.5px);
   left: auto;
-  right: -20px; /* 按钮整体在节点右缘之外（中心 = 右缘 + 11px），不再压住节点导致点节点右缘误折叠 */
-  width: 18px;
-  height: 18px;
-  opacity: .95;
-  background-color: #fff;
+  right: -17px; /* 按钮在节点右缘之外（中心 = 右缘 + 9.5px），不压住节点 */
+  width: 15px;
+  height: 15px;
+  opacity: 0 !important;
+  background-color: transparent !important;
+  background-image: url('/static/icons/ui-fold.png') !important;
+  background-position: center;
+  background-repeat: no-repeat;
+  background-size: contain;
   border-radius: 50%;
-  box-shadow: 0 1px 4px rgba(15, 30, 22, .25), 0 0 0 1px rgba(63, 143, 99, .25);
+  box-shadow: none;
+  filter: drop-shadow(0 1px 2px rgba(15, 30, 22, .22));
   transition: opacity .15s ease, transform .15s ease;
 }
+.map-container .me-parent > .me-epd.ml-folded { background-image: url('/static/icons/ui-unfold.png') !important; }
 /* 嵌套节点的 .me-parent 自带左右 26px 内边距：右缘要回到 .me-tpc 的右边缘 */
 .map-container .me-children .me-parent > .me-epd {
-  top: calc(50% - 9px);
+  top: calc(50% - 7.5px);
   left: auto;
-  right: calc(var(--node-gap-x, 26px) - 20px);
+  right: calc(var(--node-gap-x, 26px) - 17px);
 }
-.map-container .me-parent > .me-epd.minus { opacity: .72 !important; }
-.map-container .me-parent > .me-epd.minus:hover { opacity: 1 !important; transform: scale(1.08); }
-.map-container .me-parent > .me-epd:hover { opacity: 1; transform: scale(1.08); }
+/* 悬停节点卡片（或直接移到按钮上 / 键盘聚焦）才显示折叠按钮 */
+.map-container .me-parent > .me-tpc:hover ~ .me-epd,
+.map-container .me-parent > .me-epd:hover,
+.map-container .me-parent > .me-epd:focus-visible {
+  opacity: 1 !important;
+  transform: scale(1.15);
+}
+@media (hover: none) {
+  .map-container .me-parent > .me-epd { opacity: .8 !important; }
+}
 
 /* 拖动源节点半透明 + 悬浮幽灵卡片 */
 .ml-drag-src { opacity: .45; }

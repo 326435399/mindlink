@@ -44,7 +44,6 @@
     </header>
     <!-- 最左 / 最右边缘箭头：收起 / 展开 Weave 库（左）与节点面板（右） -->
     <button id="edgeSideToggle" class="edge-toggle edge-left" type="button" title="收起 Weave 库（左栏）" aria-label="收起或展开 Weave 库"><span class="wi wi-back no-mr"></span></button>
-    <button id="edgeInspToggle" class="edge-toggle edge-right" type="button" title="收起节点面板（右栏）" aria-label="收起或展开节点面板"><span class="wi wi-forward no-mr"></span></button>
 
     <div id="body">
       <aside id="sidebar">
@@ -152,6 +151,8 @@
           </aside>
         </div>
         <div id="bookmarkBar" class="bookmark-bar hidden" aria-label="书签页"></div>
+        <!-- 节点面板收起 / 展开箭头：挂在主视图面板内，拼窗分屏时贴在主视图（节点面板）右缘，不会跑到停靠面板最右边和它的折叠箭头重复 -->
+        <button id="edgeInspToggle" class="edge-toggle edge-right" type="button" title="收起节点面板（右栏）" aria-label="收起或展开节点面板"><span class="wi wi-forward no-mr"></span></button>
       </section>
     </div>
 
