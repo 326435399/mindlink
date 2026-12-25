@@ -21,7 +21,7 @@ function readConfig() {
     const cfg = JSON.parse(raw);
     return cfg && typeof cfg === 'object' ? cfg : {};
   } catch {
-    // 更名 Weave 前的旧版 Neuron 桌面配置：首次启动时沿用原来的数据文件夹设置
+    // 更名 Weave 前的旧版 Neuron 桌面配置：首次启动时沿用原来的知识库设置
     try {
       const legacyFile = path.join(app.getPath('appData'), 'Neuron', 'config.json');
       if (fs.existsSync(legacyFile)) {
@@ -66,9 +66,9 @@ async function resolveVaultDir() {
   const res = await dialog.showMessageBox({
     type: 'question',
     title: '欢迎使用 Weave',
-    message: '选择 Weave 数据文件夹',
-    detail: `Weave 的知识图谱、附件都保存在一个数据文件夹（vault）里。\n\n• 默认新建：${def}\n• 如果你已有 Weave 的 vault 数据文件夹，可以直接选择它继续使用。\n\n之后也可以在菜单「文件 → 切换数据文件夹…」里修改。`,
-    buttons: ['使用默认新库', '选择已有数据文件夹…', '退出'],
+    message: '选择 Weave 知识库',
+    detail: `Weave 的知识图谱、附件都保存在一个知识库文件夹里（每个知识库互相独立，可以建多个分开存放不同主题）。\n\n• 新建默认知识库：${def}\n• 如果你已有 Weave 知识库，可以直接选择它继续使用。\n\n之后也可以在菜单「文件 → 切换知识库…」里切换。`,
+    buttons: ['新建默认知识库', '打开已有知识库…', '退出'],
     defaultId: 1,
     cancelId: 2,
     noLink: true,
@@ -77,10 +77,10 @@ async function resolveVaultDir() {
   let chosen = def;
   if (res.response === 1) {
     const picked = await dialog.showOpenDialog({
-      title: '选择 Weave 数据文件夹（vault）',
+      title: '选择 Weave 知识库文件夹',
       defaultPath: path.dirname(def),
       properties: ['openDirectory', 'createDirectory'],
-      buttonLabel: '使用这个文件夹',
+      buttonLabel: '使用这个知识库',
     });
     if (picked.canceled || !picked.filePaths[0]) return null;
     chosen = picked.filePaths[0];
@@ -96,7 +96,7 @@ async function startServer(dir) {
   const httpMod = await import(pathToFileURL(path.join(APP_ROOT, 'server', 'http.js')).href);
   const vault = new vaultMod.Vault(dir);
   const server = httpMod.createHttpServer(vault, {
-    // 页面里「知识库位置」切换 / 迁移了文件夹：更新内存路径并写进桌面配置，下次启动直接打开新位置
+    // 页面里「切换知识库」切换 / 迁移了文件夹：更新内存路径并写进桌面配置，下次启动直接打开新位置
     onVaultDirChanged: (nextDir) => {
       if (!nextDir) return;
       vaultDir = nextDir;
@@ -172,10 +172,10 @@ async function switchVaultFolder() {
   if (switchingVault) return;
   const cur = vaultDir;
   const picked = await dialog.showOpenDialog({
-    title: '切换 Weave 数据文件夹（vault）',
+    title: '切换 Weave 知识库',
     defaultPath: cur ? path.dirname(cur) : app.getPath('documents'),
     properties: ['openDirectory', 'createDirectory'],
-    buttonLabel: '使用这个文件夹并重启',
+    buttonLabel: '使用这个知识库并重启',
   });
   if (picked.canceled || !picked.filePaths[0]) return;
   const next = picked.filePaths[0];
@@ -186,8 +186,8 @@ async function switchVaultFolder() {
   await dialog.showMessageBox({
     type: 'info',
     title: 'Weave',
-    message: '数据文件夹已切换',
-    detail: `新数据文件夹：\n${next}\n\nWeave 将重新启动以加载新的数据。`,
+    message: '知识库已切换',
+    detail: `新知识库文件夹：\n${next}\n\nWeave 将重新启动以加载新的知识库。`,
     buttons: ['确定'],
     noLink: true,
   });
@@ -200,8 +200,8 @@ function buildMenu() {
     {
       label: '文件',
       submenu: [
-        { label: '打开数据文件夹', click: () => { if (vaultDir) shell.openPath(vaultDir); } },
-        { label: '切换数据文件夹…', click: () => switchVaultFolder() },
+        { label: '打开知识库文件夹', click: () => { if (vaultDir) shell.openPath(vaultDir); } },
+        { label: '切换知识库…', click: () => switchVaultFolder() },
         { type: 'separator' },
         { label: '退出 Weave', role: 'quit' },
       ],
@@ -260,7 +260,7 @@ function buildMenu() {
               type: 'info',
               title: '关于 Weave',
               message: 'Weave · 本地优先的知识库',
-              detail: `版本 ${app.getVersion()}\n数据文件夹：${vaultDir}\n服务地址：http://127.0.0.1:${serverPort}（仅本机可访问）`,
+              detail: `版本 ${app.getVersion()}\n知识库文件夹：${vaultDir}\n服务地址：http://127.0.0.1:${serverPort}（仅本机可访问）`,
               buttons: ['确定'],
               noLink: true,
             });

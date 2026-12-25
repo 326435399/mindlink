@@ -7903,7 +7903,7 @@ function setupLinkModalUI() {
 }
 
 // ============================================================
-// 知识库位置（硬盘上的真实文件夹）：查看 / 打开 / 切换 / 整体迁移
+// 切换知识库（硬盘上的真实文件夹）：查看 / 打开 / 切换 / 新建 / 整体迁移
 // ============================================================
 let vaultInfoState = { dir: '', count: 0 };
 let vaultBrowseState = { path: '', parent: null, looksLikeVault: false, exists: true };
@@ -7930,7 +7930,7 @@ async function loadVaultInfo() {
     const info = await api('/api/vault-info');
     vaultInfoState = info || {};
     const dir = info.dir || '';
-    const tip = '知识库文件夹（硬盘上的真实位置）：\n' + dir + '\n\n每张图谱一个文件夹：分类/图名-编号/图名-编号.mind.json，它用的图片 / 视频 / 文档在旁边自己的 assets/ 里\n（点击查看 / 更改位置）';
+    const tip = '当前知识库文件夹（硬盘上的真实位置）：\n' + dir + '\n\n每张图谱一个文件夹：分类/图名-编号/图名-编号.mind.json，它用的图片 / 视频 / 文档在旁边自己的 assets/ 里\n（点击切换知识库）';
     if (els.vaultPath) {
       els.vaultPath.textContent = dir;
       els.vaultPath.title = tip;
@@ -7945,20 +7945,20 @@ function updateVaultPickHint() {
   if (!m.hint) return;
   const cur = String(vaultInfoState.dir || '');
   const target = String(m.input?.value || '').trim();
-  if (!target) { m.hint.textContent = '在硬盘上选一个文件夹，或直接输入完整路径（不存在的路径会自动新建）。'; return; }
+  if (!target) { m.hint.textContent = '在硬盘上选一个文件夹作为新知识库，或直接输入完整路径（不存在的路径会自动新建为空知识库）。'; return; }
   if (cur && vaultPathKey(target) === vaultPathKey(cur)) {
     m.hint.textContent = '这就是当前知识库文件夹。';
     return;
   }
   const browsed = vaultBrowseState.path && vaultPathKey(vaultBrowseState.path) === vaultPathKey(target);
   if (browsed && vaultBrowseState.looksLikeVault) {
-    m.hint.textContent = '这个文件夹里已有 Weave 知识库：点「打开 / 切换到这个文件夹」会直接打开它（当前库的文件不会被删除）。';
+    m.hint.textContent = '这个文件夹里已有 Weave 知识库：点「打开 / 新建知识库」会直接打开它（当前库的文件不会被删除）。';
   } else if (browsed && vaultBrowseState.exists === false) {
-    m.hint.textContent = '这个文件夹还不存在：点「打开 / 切换」会自动创建它作为空知识库；也可以点「迁移当前知识库到这里」把当前整个知识库搬过来。';
+    m.hint.textContent = '这个文件夹还不存在：点「打开 / 新建知识库」会自动创建它作为空知识库；也可以点「迁移当前知识库到这里」把当前整个知识库搬过来。';
   } else if (browsed) {
-    m.hint.textContent = '这个文件夹里没有 Weave 数据：点「打开 / 切换」会把它作为新的空知识库；点「迁移当前知识库到这里」会把当前所有图谱和资源搬过来（仅支持空文件夹或新路径）。';
+    m.hint.textContent = '这个文件夹里没有 Weave 数据：点「打开 / 新建知识库」会把它作为新的空知识库；点「迁移当前知识库到这里」会把当前所有图谱和资源搬过来（仅支持空文件夹或新路径）。';
   } else {
-    m.hint.textContent = '点「打开 / 切换」使用这个路径；点「迁移」把当前知识库整体搬过去（目标必须是空文件夹或新路径）。';
+    m.hint.textContent = '点「打开 / 新建知识库」使用这个路径；点「迁移」把当前知识库整体搬过去（目标必须是空文件夹或新路径）。';
   }
 }
 
@@ -7993,7 +7993,7 @@ function renderVaultBrowse(data) {
   }
   if (m.browseFlag) {
     if (data.looksLikeVault) setIconText(m.browseFlag, '✅ 这是一个 Weave 知识库');
-  else m.browseFlag.textContent = data.isCurrent ? '当前知识库位置' : '';
+  else m.browseFlag.textContent = data.isCurrent ? '当前知识库' : '';
   }
   if (m.browseUp) m.browseUp.disabled = !data.parent;
   updateVaultPickHint();
@@ -8054,7 +8054,7 @@ async function openVaultChangeFlow() {
   if (desktop?.isDesktop && typeof desktop.pickDirectory === 'function') {
     let picked = null;
     try {
-      picked = await desktop.pickDirectory({ title: '选择知识库文件夹', defaultPath: cur || undefined, buttonLabel: '选择这个文件夹' });
+      picked = await desktop.pickDirectory({ title: '选择知识库文件夹（可新建文件夹）', defaultPath: cur || undefined, buttonLabel: '选择这个文件夹' });
     } catch { picked = null; }
     if (!picked) return;
     showVaultPickPane(true);
@@ -8062,7 +8062,7 @@ async function openVaultChangeFlow() {
     await browseVaultFolder(picked);
     return;
   }
-  // 浏览器：展开服务端目录浏览器（从当前知识库位置开始，可切磁盘 / 上一级 / 进入子文件夹）
+  // 浏览器：展开服务端目录浏览器（从当前知识库文件夹开始，可切磁盘 / 上一级 / 进入子文件夹）
   showVaultPickPane(true);
   m.input.value = cur;
   await browseVaultFolder(cur);
@@ -8461,7 +8461,7 @@ function fileMenuItems() {
     { id: 'new', icon: '🆕', label: '新建知识图谱', desc: '新建一张空白 Weave（应用内对话框，默认取库）', run: () => createNewMap() },
     { id: 'template', icon: '🧩', label: '从模板新建…', desc: '打开模板列表（内置模板 / 我的自定义模板）快速开始', run: () => openTemplateMenu() },
     { id: 'open', icon: '📂', label: '打开 .lcyx / 备份…', desc: '打开单文件 .lcyx（兼容旧 .neuron / .mlpack 备份）', key: 'Ctrl+O', run: () => openWeaveFile() },
-    { id: 'vaultloc', icon: '🗂', label: '知识库位置…', desc: '查看 / 打开 / 更改硬盘上的知识库文件夹（每张图谱一个文件夹，资源跟着图谱走）', run: () => openVaultLocationModal() },
+    { id: 'vaultloc', icon: '🗂', label: '切换知识库…', desc: '切换 / 新建另一个知识库（每个知识库是硬盘上一个独立文件夹，可分开存放不同主题；每张图谱一个文件夹，资源跟着图谱走）', run: () => openVaultLocationModal() },
     { id: 'import', icon: '📥', label: '导入 XMind…', desc: '导入 .xmind 文件（每张画布变成一张知识图谱）', run: () => pickXmindFile() },
     { sep: true },
     { id: 'save', icon: '💾', label: '保存', desc: '把当前 Weave 保存到本地 vault（平时也会自动保存）', key: 'Ctrl+S', run: () => manualSave() },

@@ -1209,7 +1209,7 @@ body.ml-node-dragging .me-tpc { cursor: grabbing; }
 .folder-item.is-default .fi-name { color: var(--accent); font-weight: 700; }
 .folder-item .fi-btn.fi-default-btn.on { color: var(--accent); background: var(--accent-soft); }
 
-/* ================= 知识库位置弹窗 / 每图文件夹定位 ================= */
+/* ================= 切换知识库弹窗 / 每图文件夹定位 ================= */
 .map-item .mi-reveal {
   position: absolute; top: 50%; transform: translateY(-50%); right: 84px;
   border: 0; background: transparent; cursor: pointer; color: #a9bdb0; font-size: 12px;
@@ -1248,7 +1248,7 @@ body.ml-node-dragging .me-tpc { cursor: grabbing; }
 .vault-pick-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
 .vault-pick-sp { flex: 1; }
 
-/* 知识库位置弹窗内按钮：不要吃全局 .btn.small 的整行虚线按钮样式 */
+/* 切换知识库弹窗内按钮：不要吃全局 .btn.small 的整行虚线按钮样式 */
 .vault-modal-box { max-height: 90vh; display: flex; flex-direction: column; }
 .vault-modal-body { overflow-y: auto; }
 .vault-modal-box .btn, .vault-modal-box .btn.small { width: auto; margin-top: 0; }

@@ -2297,7 +2297,7 @@ async function main() {
     }
   });
 
-  await step('C26', '顶栏「文件 ▾」文件菜单（新建 / 打开 / 知识库位置 / 导入 XMind / 保存 / 另存为 .lcyx / 历史版本 / 回收站，无导出全部）+ 「保存」按钮 + 菜单互斥 / Esc 关闭', async () => {
+  await step('C26', '顶栏「文件 ▾」文件菜单（新建 / 打开 / 切换知识库 / 导入 XMind / 保存 / 另存为 .lcyx / 历史版本 / 回收站，无导出全部）+ 「保存」按钮 + 菜单互斥 / Esc 关闭', async () => {
     const created = await mutApi('/api/maps', jsonOpt('POST', { title: '文件菜单测试', folder: '' }));
     const data = { nodeData: { id: 'fr', topic: '文件根', children: [{ id: 'f1', topic: '文件节点一' }, { id: 'f2', topic: '文件节点二' }] }, direction: 1 };
     await mutApi('/api/maps/' + created.id, jsonOpt('PUT', { title: '文件菜单测试', data, links: {} }));
@@ -2321,8 +2321,9 @@ async function main() {
         sep: document.querySelectorAll('.file-menu .dm-sep').length,
         text: document.querySelector('.file-menu')?.textContent || '',
       }));
-      assert(fm.open && fm.items.map((i) => i.id).join(',') === 'new,template,open,vaultloc,import,save,saveas,exportmd,history,trash' && fm.sep >= 2 && fm.items.every((i) => i.desc && !i.visibleDesc), 'File 菜单项不完整（应为 新建 / 从模板新建 / 打开 / 知识库位置 / 导入 XMind / 保存 / 另存为 / 导出 Markdown / 历史版本 / 回收站）或说明未改为悬停：' + JSON.stringify(fm));
+      assert(fm.open && fm.items.map((i) => i.id).join(',') === 'new,template,open,vaultloc,import,save,saveas,exportmd,history,trash' && fm.sep >= 2 && fm.items.every((i) => i.desc && !i.visibleDesc), 'File 菜单项不完整（应为 新建 / 从模板新建 / 打开 / 切换知识库 / 导入 XMind / 保存 / 另存为 / 导出 Markdown / 历史版本 / 回收站）或说明未改为悬停：' + JSON.stringify(fm));
       assert(!/导出全部|export/i.test(fm.text) && !fm.items.some((i) => i.id === 'export'), '「导出全部」已移除，不应出现在 File 菜单：' + fm.text);
+      assert(fm.items.find((i) => i.id === 'vaultloc')?.label === '切换知识库…', '文件菜单应叫「切换知识库…」（多知识库入口）：' + JSON.stringify(fm.items.find((i) => i.id === 'vaultloc')));
       assert(fm.items.find((i) => i.id === 'open').key === 'Ctrl+O' && fm.items.find((i) => i.id === 'save').key === 'Ctrl+S' && fm.items.find((i) => i.id === 'saveas').key === 'Ctrl+Shift+S', 'File 菜单快捷键标注缺失：' + JSON.stringify(fm.items.map((i) => [i.id, i.key])));
       // Esc 关闭菜单；点外面关闭菜单
       await p.keyboard.press('Escape'); await sleep(200);
@@ -4159,7 +4160,7 @@ async function main() {
     }
   });
 
-  await step('C45', '知识库位置与「一图一文件夹」：新图谱落进 分类/图名-id/ + 自有 assets · 带 mapId 上传资源随图落盘 · /api/reveal 指向图谱文件夹 · 知识库位置弹窗可打开/展开目录浏览/切换文件夹 · 地图行可打开所在文件夹', async () => {
+  await step('C45', '切换知识库与「一图一文件夹」：新图谱落进 分类/图名-id/ + 自有 assets · 带 mapId 上传资源随图落盘 · /api/reveal 指向图谱文件夹 · 切换知识库弹窗可打开/展开目录浏览/切换或新建空知识库 · 地图行可打开所在文件夹', async () => {
     const created = await mutApi('/api/maps', jsonOpt('POST', { title: 'C45位置布局', folder: 'C45分类/子' }));
     const locPort = 5245;
     const locVault = path.join(tmpRoot, 'c45-vault');
@@ -4192,7 +4193,7 @@ async function main() {
       // 4) 目录浏览接口：识别 Weave 知识库、返回磁盘根
       const br = await mutApi('/api/vault/browse?path=' + encodeURIComponent(tmpVault));
       assert(br.path === path.resolve(tmpVault) && br.looksLikeVault === true && br.roots.length >= 1, 'browse 返回异常：' + JSON.stringify(br).slice(0, 160));
-      // 5) 独立临时服务 + 浏览器：页脚 ⚙ → 知识库位置弹窗 → 更改位置展开目录浏览 → 填新路径切换 → 自动重载
+      // 5) 独立临时服务 + 浏览器：页脚 ⚙ → 切换知识库弹窗 → 切换知识库展开目录浏览 → 填新路径新建空库并切换 → 自动重载
       locSrv = await startServer(locPort, locVault);
       p = await newPage('http://127.0.0.1:' + locPort + '/');
       await p.waitForFunction(() => window.MindLinkHost && document.getElementById('vaultPath')?.textContent?.length > 3, { timeout: 15000 });
@@ -4204,9 +4205,16 @@ async function main() {
         hasOpen: !!document.getElementById('vaultOpenBtn'),
         hasChange: !!document.getElementById('vaultChangeBtn'),
         layoutHint: document.querySelector('.vault-layout-hint')?.textContent || '',
+        title: document.querySelector('#vaultModal .modal-head span')?.textContent || '',
+        changeText: document.getElementById('vaultChangeBtn')?.textContent?.trim() || '',
+        switchText: document.getElementById('vaultSwitchBtn')?.textContent?.trim() || '',
+        pickTitle: document.querySelector('.vault-pick-title')?.textContent || '',
+        aria: document.getElementById('vaultModal')?.getAttribute('aria-label') || '',
       }));
-      assert(modal.cur === locVault && modal.hasOpen && modal.hasChange, '知识库位置弹窗内容异常：' + JSON.stringify(modal));
+      assert(modal.cur === locVault && modal.hasOpen && modal.hasChange, '切换知识库弹窗内容异常：' + JSON.stringify(modal));
       assert(/每张知识图谱一个文件夹/.test(modal.layoutHint) && /assets/.test(modal.layoutHint), '弹窗缺少整理方式说明');
+      assert(/切换知识库/.test(modal.title) && modal.aria === '切换知识库' && /切换知识库/.test(modal.changeText), '多知识库入口文案应为「切换知识库」：' + JSON.stringify(modal));
+      assert(modal.switchText === '打开 / 新建知识库' && /新建一个空知识库/.test(modal.pickTitle), '弹窗应说明可打开已有知识库或新建空知识库：' + JSON.stringify(modal));
       await p.click('#vaultChangeBtn');
       await p.waitForFunction(() => !document.getElementById('vaultPickPane').classList.contains('hidden') && !document.getElementById('vaultBrowse').classList.contains('hidden'), { timeout: 8000 });
       await p.waitForFunction(() => document.querySelectorAll('.vault-root-btn').length >= 1 && document.getElementById('vaultBrowsePath').textContent.length > 0, { timeout: 8000 });
@@ -4222,10 +4230,12 @@ async function main() {
       await p.waitForNavigation({ waitUntil: 'domcontentloaded', timeout: 15000 }).catch(() => {});
       await sleep(900);
       const locInfo = await fetch('http://127.0.0.1:' + locPort + '/api/vault-info').then((r) => r.json());
-      assert(path.resolve(locInfo.dir) === path.resolve(locNew) && fs.existsSync(locNew), 'UI 切换知识库位置失败：' + JSON.stringify(locInfo));
+      assert(path.resolve(locInfo.dir) === path.resolve(locNew) && fs.existsSync(locNew), 'UI 切换知识库失败：' + JSON.stringify(locInfo));
+      const newVaultCount = await fetch('http://127.0.0.1:' + locPort + '/api/maps').then((r) => r.json());
+      assert(Array.isArray(newVaultCount.maps) && newVaultCount.maps.length === 0, '新建的空白知识库应是干净空库：' + JSON.stringify(newVaultCount).slice(0, 160));
       const footer = await p.evaluate(() => document.getElementById('vaultPath')?.textContent || '');
       assert(footer === locNew, '切换后页脚未显示新位置：' + footer);
-      return '分类/图名-id 文件夹 + 自有 assets ✓ · 带 mapId 上传随图落盘 ✓ · reveal 指向图谱文件夹 ✓ · browse ✓ · 弹窗切换位置并重载 ✓';
+      return '分类/图名-id 文件夹 + 自有 assets ✓ · 带 mapId 上传随图落盘 ✓ · reveal 指向图谱文件夹 ✓ · browse ✓ · 切换知识库弹窗文案 ✓ · 新建空知识库并重载 ✓';
     } finally {
       await p?.close?.().catch(() => {});
       try { locSrv?.kill('SIGTERM'); } catch { /* ignore */ }
