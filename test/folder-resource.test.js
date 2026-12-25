@@ -230,3 +230,62 @@ test('文件夹资源：Markdown 导出成文字（不打成链接）；Ctrl+K �
     fs.rmSync(dir, { recursive: true, force: true });
   }
 });
+
+test('文件夹搜索升级（v6）：/api/search 单独返回 folders 分组（完整 name+path 明细），不被 100 条标题命中挤占', async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'weave-folder-crowd-'));
+  const tok = rand();
+  const sub = path.join(dir, '被搜索的工程_' + tok);
+  fs.mkdirSync(sub);
+  const { base, stop } = await startServer(path.join(dir, 'vault'));
+  try {
+    const created = await fetch(base + '/api/maps', { method: 'POST', headers: jsonHeaders, body: JSON.stringify({ title: '挤占测试' }) }).then((r) => r.json());
+    // 105 个标题都含 tok 的普通节点：足以把 100 条标题命中额度全部占满
+    const children = Array.from({ length: 105 }, (_, i) => ({ id: 't' + i, topic: `标题命中 ${tok} 节点 ${i}` }));
+    children.push({ id: 'host', topic: '宿主节点（标题不含关键词）', media: [{ kind: 'folder', url: sub, name: '我的工程 ' + tok }] });
+    await fetch(`${base}/api/maps/${created.id}`, {
+      method: 'PUT',
+      headers: jsonHeaders,
+      body: JSON.stringify({ title: '挤占测试', data: { nodeData: { id: 'root', topic: '根', children }, direction: 1 }, links: {} }),
+    });
+
+    // 普通搜索：节点结果被 100 条标题命中占满，但 folders 分组仍然包含宿主节点 + 文件夹名称 / 完整路径
+    const r = await fetch(`${base}/api/search?q=${encodeURIComponent(tok)}`).then((x) => x.json());
+    assert.equal(r.results.length, 100, '普通结果应封顶 100 条：' + r.results.length);
+    assert.ok(r.results.every((h) => h.field === 'topic' && h.nodeId !== 'host'), '标题命中占满时宿主节点不在普通结果里（这正是旧版搜不到的原因）');
+    assert.equal(r.folders.length, 1, 'folders 分组应兜住宿主节点：' + JSON.stringify(r.folders));
+    const fh = r.folders[0];
+    assert.equal(fh.nodeId, 'host');
+    assert.equal(fh.field, 'folder');
+    assert.equal(fh.topic, '宿主节点（标题不含关键词）');
+    assert.equal(fh.mapTitle, '挤占测试');
+    assert.deepEqual(fh.folders, [{ name: '我的工程 ' + tok, path: path.resolve(sub) }]);
+    assert.match(fh.snippet, new RegExp(tok));
+
+    // 高级语法（短语 / tag: / in:）：structured 路径也返回 folders 分组
+    const adv = await fetch(`${base}/api/search?q=${encodeURIComponent('"' + tok + '"')}`).then((x) => x.json());
+    assert.equal(adv.folders.length, 1, '短语结构化搜索应返回 folders 分组：' + JSON.stringify(adv.folders));
+    assert.equal(adv.folders[0].nodeId, 'host');
+    assert.equal(adv.folders[0].folders[0].path, path.resolve(sub));
+    const inAdv = await fetch(`${base}/api/search?q=${encodeURIComponent('in:挤占测试 ' + tok + ' -不存在')}`).then((x) => x.json());
+    assert.equal(inAdv.folders.length, 1, 'in: / -排除 结构化搜索应返回 folders 分组');
+    assert.equal(inAdv.folders[0].folders[0].name, '我的工程 ' + tok);
+
+    // 返回副本不污染缓存：篡改 folders 后再次搜索仍完好
+    fh.folders[0].name = '被外部篡改';
+    fh.folders.push({ name: 'x', path: 'y' });
+    const again = await fetch(`${base}/api/search?q=${encodeURIComponent(tok)}`).then((x) => x.json());
+    assert.equal(again.folders[0].folders.length, 1);
+    assert.equal(again.folders[0].folders[0].name, '我的工程 ' + tok);
+
+    // vault.search() 旧接口保持返回数组，vault.searchDetailed() 返回 { results, folders }
+    const { Vault } = await import('../server/vault.js');
+    const v = new Vault(path.join(dir, 'vault'));
+    assert.equal(Array.isArray(v.search(tok)), true);
+    const det = v.searchDetailed(tok);
+    assert.equal(det.folders.length, 1);
+    assert.equal(det.results.length, 100);
+  } finally {
+    await stop();
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});

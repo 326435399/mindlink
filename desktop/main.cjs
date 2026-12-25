@@ -340,6 +340,24 @@ if (!gotLock) {
     if (vaultDir) await shell.openPath(vaultDir);
     return true;
   });
+  // 文件夹资源快速打开：主进程直接校验并调系统 Shell（省掉页面 → 本地 HTTP → explorer.exe 子进程的往返）
+  ipcMain.handle('neuron:open-folder-path', async (_e, rawPath) => {
+    let s = String(rawPath || '').trim();
+    if ((s.startsWith('"') && s.endsWith('"')) || (s.startsWith("'") && s.endsWith("'"))) s = s.slice(1, -1).trim();
+    if (!s || !path.isAbsolute(s)) return { ok: false, code: 'EINVAL', error: '请填写文件夹的完整绝对路径' };
+    const resolved = path.resolve(s);
+    try {
+      const st = await fs.promises.stat(resolved);
+      if (!st.isDirectory()) {
+        return { ok: false, code: 'ENOTDIR', exists: true, isDirectory: false, path: resolved, error: '这个路径是一个文件，不是文件夹' };
+      }
+    } catch {
+      return { ok: false, code: 'ENOENT', exists: false, path: resolved, error: '文件夹不存在（可能已被移动 / 删除，或磁盘未连接）' };
+    }
+    const err = await shell.openPath(resolved);
+    if (err) return { ok: false, code: 'EOPEN', opened: false, path: resolved, error: String(err) };
+    return { ok: true, opened: true, path: resolved };
+  });
   ipcMain.handle('neuron:pick-directory', async (_e, opts) => {
     const o = opts && typeof opts === 'object' ? opts : {};
     const res = await dialog.showOpenDialog(mainWindow, {

@@ -96,11 +96,22 @@ try {
   await sleep(400);
 
   console.log('桌面版冒烟测试：');
-  await step('DT1', '桌面预加载接口（isDesktop / 原生保存打开对话框）', async () => {
+  await step('DT1', '桌面预加载接口（isDesktop / 原生保存打开对话框 / 文件夹选择 / 快速打开文件夹校验）', async () => {
     const info = await page.evaluate(() => ({ desktop: !!window.neuronDesktop, isDesktop: window.neuronDesktop?.isDesktop, methods: Object.keys(window.neuronDesktop || {}).sort() }));
     assert(info.desktop && info.isDesktop, 'neuronDesktop 未注入');
-    for (const m of ['pickSavePath', 'pickOpenPath', 'openDataFolder', 'pickDirectory', 'getPathForFile']) assert(info.methods.includes(m), '缺少 ' + m);
-    return info.methods.join(', ');
+    for (const m of ['pickSavePath', 'pickOpenPath', 'openDataFolder', 'openFolderPath', 'pickDirectory', 'getPathForFile']) assert(info.methods.includes(m), '缺少 ' + m);
+    // openFolderPath 校验分支（不真正打开资源管理器）：非法 / 不存在 / 是文件 分别返回可读原因
+    const notFolder = path.join(tmp, 'not-a-folder.txt');
+    fs.writeFileSync(notFolder, 'x');
+    const checks = await page.evaluate(async (filePath, missingPath) => ({
+      invalid: await window.neuronDesktop.openFolderPath('relative/路径'),
+      missing: await window.neuronDesktop.openFolderPath(missingPath),
+      file: await window.neuronDesktop.openFolderPath(filePath),
+    }), notFolder, path.join(tmp, '不存在的目录'));
+    assert(checks.invalid?.ok === false && checks.invalid.code === 'EINVAL', '相对路径应拒绝：' + JSON.stringify(checks.invalid));
+    assert(checks.missing?.ok === false && checks.missing.code === 'ENOENT' && checks.missing.exists === false, '不存在目录应提示 ENOENT：' + JSON.stringify(checks.missing));
+    assert(checks.file?.ok === false && checks.file.code === 'ENOTDIR' && checks.file.isDirectory === false, '文件路径应拒绝：' + JSON.stringify(checks.file));
+    return info.methods.join(', ') + ' · 校验分支 EINVAL/ENOENT/ENOTDIR ✓';
   });
   await step('DT2', '点击「文件 ▾ → 新建知识图谱」弹出应用内对话框并创建知识图谱（Electron 无 prompt）', async () => {
     const before = (await api('/api/maps')).maps.length;

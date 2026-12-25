@@ -216,6 +216,8 @@ body.embed .search-wrap { width: min(260px, 34vw); }
 body.embed #btnOpenWin, body.embed #btnHelpWin, body.embed #btnDock, body.embed #btnTemplate,
 body.embed #btnNewFolder, body.embed .vault-foot,
 body.embed #topbar .nav { display: none !important; }
+/* 停靠面板 / 内嵌视图顶栏很窄：不显示顶栏快捷访问（主窗口与独立参考窗仍可用） */
+body.embed #quickBar { display: none !important; }
 body.embed #topbar { border-bottom-color: var(--border); }
 
 /* 停靠的「资料窗口」槽位（还没放入资料时的引导页） */

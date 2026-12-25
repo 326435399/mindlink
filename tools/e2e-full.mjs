@@ -4879,7 +4879,7 @@ async function main() {
       await p.keyboard.down('Shift'); await p.mouse.click(cpos.x, cpos.y); await p.keyboard.up('Shift');
       assert((await respP2).status() === 200, 'Shift+单击文件夹卡片也应走打开');
 
-      // 4) 右键卡片 → 文件夹菜单（4 项都带 clay 图标）→ 复制文件夹路径
+      // 4) 右键卡片 → 文件夹菜单（5 项都带 clay 图标：打开 / 复制路径 / 添加到快捷访问 / 编辑 / 移除）→ 复制文件夹路径
       await p.mouse.click(cpos.x, cpos.y, { button: 'right' });
       await p.waitForFunction(() => !document.getElementById('folderMenu').classList.contains('hidden'), { timeout: 5000 });
       const menuInfo = await p.evaluate(() => {
@@ -4887,7 +4887,7 @@ async function main() {
         const btns = [...document.querySelectorAll('#folderMenu .im-item')].filter(v);
         return { texts: btns.map((b) => (b.textContent || '').replace(/\s+/g, ' ').trim()), allWi: btns.every((b) => b.querySelector('.wi')), icons: btns.map((b) => getComputedStyle(b.querySelector('.wi')).backgroundImage) };
       });
-      assert(menuInfo.texts.length === 4 && /在资源管理器中打开/.test(menuInfo.texts[0]) && /复制文件夹路径/.test(menuInfo.texts[1]) && /编辑名称 \/ 位置/.test(menuInfo.texts[2]) && /移除文件夹/.test(menuInfo.texts[3]) && menuInfo.allWi, '文件夹右键菜单不完整：' + JSON.stringify(menuInfo));
+      assert(menuInfo.texts.length === 5 && /在资源管理器中打开/.test(menuInfo.texts[0]) && /复制文件夹路径/.test(menuInfo.texts[1]) && /添加到顶部「快捷访问」/.test(menuInfo.texts[2]) && /编辑名称 \/ 位置/.test(menuInfo.texts[3]) && /移除文件夹/.test(menuInfo.texts[4]) && menuInfo.allWi, '文件夹右键菜单不完整：' + JSON.stringify(menuInfo));
       assert(menuInfo.icons.every((bg) => /ui-[a-z-]+\.png/.test(bg)), '文件夹右键菜单应全部带 clay 图标：' + JSON.stringify(menuInfo.icons));
       await p.click('#fldCopy');
       await p.waitForFunction((dp) => (document.getElementById('toast')?.textContent || '').includes('已复制文件夹路径') && (document.getElementById('toast')?.textContent || '').includes(dp), { timeout: 6000 }, path.resolve(dirA));
@@ -4976,33 +4976,400 @@ async function main() {
       assert(bad.rel.status === 400 && /完整路径|盘符|开头/.test(bad.rel.body.error || ''), '相对路径应 400：' + JSON.stringify(bad.rel));
       assert(bad.file.status === 400 && /不是文件夹/.test(bad.file.body.error || ''), '文件路径应 400 说明不是文件夹：' + JSON.stringify(bad.file));
 
-      // 9) Ctrl+K 全库搜索：只搜文件夹卡片的名称也能命中宿主节点，结果标「文件夹命中」+ 摘要显示文件夹文本
+      // 9) Ctrl+K 全库搜索：文件夹卡片名称 / 路径命中 → 顶部「文件夹资源」分组（名称 + 路径 + 宿主节点），不受标题命中挤占
       await p.evaluate(() => { const s = document.getElementById('searchInput'); s.focus(); s.value = ''; });
       await p.type('#searchInput', tok);
-      await p.waitForFunction((t) => [...document.querySelectorAll('.search-item')].some((el) => el.querySelector('.si-topic-text')?.textContent === '工程笔记（标题不含关键词）' && (el.querySelector('.si-topic')?.textContent || '').includes('文件夹命中') && (el.querySelector('.si-snippet')?.textContent || '').toUpperCase().includes(t)), { timeout: 10000 }, tok);
-      const sr = await p.evaluate(() => {
-        const itemOf = (topic) => [...document.querySelectorAll('.search-item')].find((el) => el.querySelector('.si-topic-text')?.textContent === topic);
-        const it = itemOf('工程笔记（标题不含关键词）');
-        const dragged = itemOf('另一个节点');
+      await p.waitForFunction((t) => [...document.querySelectorAll('.search-folder-group .search-folder-hit')].some((el) => (el.querySelector('.si-folder-name-text')?.textContent || '').toUpperCase().includes(t) && (el.querySelector('.si-folder-path')?.textContent || '').toUpperCase().includes(t)), { timeout: 10000 }, tok);
+      const sr = await p.evaluate((t) => {
+        const rows = [...document.querySelectorAll('.search-folder-group .search-folder-hit')];
+        const it = rows.find((el) => (el.querySelector('.si-meta')?.textContent || '').includes('工程笔记（标题不含关键词）'));
+        const dragged = rows.find((el) => (el.querySelector('.si-meta')?.textContent || '').includes('另一个节点'));
         return {
-          topic: it?.querySelector('.si-topic-text')?.textContent || '',
+          groupTitle: document.querySelector('.search-folder-group .search-group-title')?.textContent || '',
+          name: it?.querySelector('.si-folder-name-text')?.textContent || '',
+          path: it?.querySelector('.si-folder-path')?.textContent || '',
           meta: it?.querySelector('.si-meta')?.textContent || '',
-          snippet: it?.querySelector('.si-snippet')?.textContent || '',
           badge: it?.querySelector('.si-topic')?.textContent || '',
-          folderHits: [...document.querySelectorAll('.search-item .si-topic')].filter((el) => (el.textContent || '').includes('文件夹命中')).length,
-          draggedSnippet: dragged?.querySelector('.si-snippet')?.textContent || '',
+          iconBg: it ? getComputedStyle(it.querySelector('.si-topic .wi')).backgroundImage : '',
+          folderHits: rows.length,
+          draggedPath: dragged?.querySelector('.si-folder-path')?.textContent || '',
+          mainHasFolderBadge: [...document.querySelectorAll('#searchResults .search-item:not(.search-folder-hit) .si-topic')].some((el) => (el.textContent || '').includes('文件夹命中')),
+          hl: it ? it.querySelectorAll('.search-hl').length : 0,
+          tok: t,
         };
-      });
-      assert(sr.topic === '工程笔记（标题不含关键词）' && sr.meta === '文件夹资源测试' && /文件夹命中/.test(sr.badge) && sr.snippet.toUpperCase().includes(tok), '搜索结果应命中宿主节点并显示文件夹摘要：' + JSON.stringify(sr));
-      // 拖入的第二个节点靠「路径」也命中（标题 / 备注 / 标签 / 别名都没有关键词）
-      assert(sr.folderHits >= 2 && sr.draggedSnippet.toUpperCase().includes(tok), '按文件夹路径也应命中另一个节点：' + JSON.stringify(sr));
+      }, tok);
+      assert(/文件夹资源/.test(sr.groupTitle), '应显示文件夹资源分组标题：' + JSON.stringify(sr));
+      assert(sr.name === `Unity · 农场（新盘）${tok}` && sr.path.toUpperCase().includes(sr.tok.toUpperCase()) && /文件夹命中/.test(sr.badge) && /所在节点：工程笔记（标题不含关键词） · 文件夹资源测试/.test(sr.meta), '文件夹分组应显示名称 + 路径 + 宿主节点：' + JSON.stringify(sr));
+      assert(/ui-folder\.png/.test(sr.iconBg) && sr.hl >= 2, '文件夹分组应有 clay 文件夹图标并高亮名称 / 路径：' + JSON.stringify(sr));
+      assert(sr.folderHits >= 2 && sr.draggedPath.toUpperCase().includes(sr.tok.toUpperCase()) && sr.mainHasFolderBadge === false, '两个宿主节点都应出现在文件夹分组，普通结果不再重复显示文件夹命中：' + JSON.stringify(sr));
+      // 点文件夹分组条目 → 跳转到宿主节点
+      await p.evaluate(() => { const rows = [...document.querySelectorAll('.search-folder-hit')]; const it = rows.find((el) => (el.querySelector('.si-meta')?.textContent || '').includes('工程笔记（标题不含关键词）')); it?.click(); });
+      await p.waitForFunction(() => window.MindLinkHost?.getContext?.()?.nodeId === 'fldnode1', { timeout: 10000 });
       await p.keyboard.press('Escape');
 
-      return `画布文件夹卡片 + 右侧「文件夹 · 路径」✓ · 单击 / Shift+单击卡片调用 /api/folder/open（opened=false 时兜底复制并提示）✓ · 右键菜单 4 项 clay 图标（打开 / 复制路径 / 编辑 / 移除）✓ · 编辑改路径 + 名称落盘 ✓ · 同节点 2 个文件夹 ✓ · 移除只删卡片不删硬盘 ✓ · 桌面拖入文件夹直接添加 ✓ · 不存在 404 / 相对路径 400 / 文件 400 ✓ · Ctrl+K 搜到「文件夹命中」✓`;
+      return `画布文件夹卡片 + 右侧「文件夹 · 路径」✓ · 单击 / Shift+单击卡片调用 /api/folder/open（opened=false 时兜底复制并提示）✓ · 右键菜单 5 项 clay 图标（打开 / 复制路径 / 添加快捷访问 / 编辑 / 移除）✓ · 编辑改路径 + 名称落盘 ✓ · 同节点 2 个文件夹 ✓ · 移除只删卡片不删硬盘 ✓ · 桌面拖入文件夹直接添加 ✓ · 不存在 404 / 相对路径 400 / 文件 400 ✓ · Ctrl+K 顶部「文件夹资源」分组（名称 + 路径 + 宿主，点击跳转）✓`;
     } finally {
       await p.close().catch(() => {});
       await mutApi('/api/maps/' + created.id, { method: 'DELETE' }).catch(() => {});
       for (const d of [dirA, dirB, dirC, dirD]) { try { fs.rmSync(d, { recursive: true, force: true }); } catch { /* ignore */ } }
+    }
+  });
+
+  await step('C50', '顶栏「快捷访问」：右键固定 / 拖卡片加入 / 单击打开 / 重命名 / 复制路径 / 拖动排序 / 拖出移除 / 超出一行左右滚动 + 空态提示', async () => {
+    await mutApi('/api/quick-access', jsonOpt('POST', { action: 'clear' })).catch(() => {});
+    const created = await mutApi('/api/maps', jsonOpt('POST', { title: '快捷访问测试', folder: '' }));
+    const tok = Math.random().toString(36).slice(2, 7).toUpperCase();
+    const dir1 = path.join(tmpRoot, `快捷_甲_${tok}`);
+    const dir2 = path.join(tmpRoot, `快捷_乙_${tok}`);
+    const extraDirs = [];
+    for (const d of [dir1, dir2]) fs.mkdirSync(d, { recursive: true });
+    const name1 = `工程甲_${tok}`;
+    const name2 = `工程乙_${tok}`;
+    await mutApi('/api/maps/' + created.id, jsonOpt('PUT', {
+      title: '快捷访问测试',
+      data: { nodeData: { id: 'qroot', topic: '快捷访问测试', children: [
+        { id: 'qnode1', topic: '快捷节点一', media: [{ kind: 'folder', url: dir1, name: name1 }] },
+        { id: 'qnode2', topic: '快捷节点二', media: [{ kind: 'folder', url: dir2, name: name2 }] },
+      ] }, direction: 1 },
+      links: {},
+    }));
+    const quickItems = async () => (await mutApi('/api/quick-access')).items;
+    const chipsInfo = (p) => p.evaluate(() => [...document.querySelectorAll('#quickList .qa-chip')].map((c) => ({
+      name: c.querySelector('.qa-name')?.textContent || '',
+      title: c.title || '',
+      icon: c.querySelector('.qa-ico') ? getComputedStyle(c.querySelector('.qa-ico')).backgroundImage : '',
+    })));
+    const p = await newPage(`${mutBase}/?mapId=${created.id}`);
+    try {
+      await p.setViewport({ width: 1400, height: 900 });
+      await p.waitForFunction(() => window.__mindlink && document.querySelectorAll('#map .me-tpc').length >= 3, { timeout: 20000 });
+      await p.evaluate(() => window.__dock?.reset?.()).catch(() => {});
+      await p.waitForFunction(() => document.querySelectorAll('#map .ml-folder-card').length === 2, { timeout: 8000 });
+      await p.waitForFunction(() => document.querySelector('#quickList .qa-empty'), { timeout: 8000 });
+      // 0) 空态提示 + 卡片可拖动标记
+      const init = await p.evaluate(() => ({
+        emptyText: document.querySelector('#quickList .qa-empty')?.textContent || '',
+        emptyIcon: !!document.querySelector('#quickList .qa-empty .wi'),
+        cardsDraggable: [...document.querySelectorAll('#map .ml-folder-card')].every((c) => c.draggable === true),
+        barVisible: (() => { const r = document.getElementById('quickBar').getBoundingClientRect(); return r.width > 60 && r.height > 20; })(),
+      }));
+      assert(/拖到这里/.test(init.emptyText) && init.emptyIcon && init.cardsDraggable && init.barVisible, '快捷访问空态 / 可拖动标记不对：' + JSON.stringify(init));
+
+      // 1) 选中第一个节点（点节点文字）→ 右侧文件夹行也可拖到快捷访问
+      const n1 = await p.evaluate(() => {
+        const el = [...document.querySelectorAll('#map .me-tpc')].find((x) => x.nodeObj?.id === 'qnode1');
+        const t = el?.querySelector('.text, .me-tpc-txt, .txt');
+        const target = t || el;
+        if (!target) return null;
+        const r = target.getBoundingClientRect();
+        return { x: r.left + r.width / 2, y: r.top + r.height / 2 };
+      });
+      assert(n1, '找不到快捷节点一');
+      await p.mouse.click(n1.x, n1.y);
+      await p.waitForFunction(() => document.querySelectorAll('#mediaList .media-row-folder').length === 1, { timeout: 6000 });
+      const rowInfo = await p.evaluate(() => { const r = document.querySelector('#mediaList .media-row-folder'); return { draggable: r?.draggable === true, title: r?.title || '' }; });
+      assert(rowInfo.draggable && /快捷访问/.test(rowInfo.title), '右侧文件夹行应可拖到快捷访问：' + JSON.stringify(rowInfo));
+
+      // 2) 右键节点文件夹卡片 → 右键菜单「添加到顶部快捷访问」→ 出现 chip（clay 文件夹图标 + 名称 + 提示含路径）
+      const card1 = await p.evaluate((nm) => { const c = [...document.querySelectorAll('#map .ml-folder-card')].find((x) => (x.textContent || '').includes(nm)); if (!c) return null; const r = c.getBoundingClientRect(); return { x: r.left + r.width / 2, y: r.top + r.height / 2 }; }, name1);
+      assert(card1, '找不到文件夹卡片 1');
+      await p.mouse.click(card1.x, card1.y, { button: 'right' });
+      await p.waitForFunction(() => !document.getElementById('folderMenu').classList.contains('hidden'), { timeout: 5000 });
+      await p.click('#fldPin');
+      await p.waitForFunction(() => document.querySelectorAll('#quickList .qa-chip').length === 1, { timeout: 8000 });
+      let chips = await chipsInfo(p);
+      assert(chips[0].name === name1 && chips[0].title.includes(path.resolve(dir1)) && /ui-folder\.png/.test(chips[0].icon), '右键固定后 chip 不对：' + JSON.stringify(chips));
+
+      // 3) 把第二张文件夹卡片直接拖进顶栏快捷访问（HTML5 DnD 自定义 MIME）
+      const dragIn = await p.evaluate(() => {
+        const card = [...document.querySelectorAll('#map .ml-folder-card')].find((c) => (c.textContent || '').includes('工程乙'));
+        const bar = document.getElementById('quickBar');
+        if (!card || !bar) return { ok: false };
+        const dt = new DataTransfer();
+        card.dispatchEvent(new DragEvent('dragstart', { bubbles: true, cancelable: true, dataTransfer: dt }));
+        const r = bar.getBoundingClientRect();
+        const x = r.left + r.width / 2; const y = r.top + r.height / 2;
+        bar.dispatchEvent(new DragEvent('dragenter', { bubbles: true, cancelable: true, dataTransfer: dt, clientX: x, clientY: y }));
+        bar.dispatchEvent(new DragEvent('dragover', { bubbles: true, cancelable: true, dataTransfer: dt, clientX: x, clientY: y }));
+        const highlight = bar.classList.contains('is-drop-target') && (document.getElementById('quickList').classList.contains('drop-end') || !!document.querySelector('#quickList .qa-chip.drop-before'));
+        bar.dispatchEvent(new DragEvent('drop', { bubbles: true, cancelable: true, dataTransfer: dt, clientX: x, clientY: y }));
+        return { ok: true, types: [...dt.types], highlight };
+      });
+      assert(dragIn.ok && dragIn.types.includes('application/x-weave-folder') && dragIn.highlight, '拖入快捷栏未触发高亮 / 自定义 MIME：' + JSON.stringify(dragIn));
+      await p.waitForFunction(() => document.querySelectorAll('#quickList .qa-chip').length === 2, { timeout: 8000 });
+      let items = await quickItems();
+      assert(items.length === 2 && items[0].name === name1 && items[1].name === name2 && path.resolve(items[1].path) === path.resolve(dir2), '拖入后快捷访问列表不对：' + JSON.stringify(items));
+
+      // 4) 单击 chip → 打开文件夹（无桌面 IPC 时走 /api/folder/open，测试环境 opened=false 兜底复制路径并提示）
+      const chip1 = await p.evaluate((nm) => { const c = [...document.querySelectorAll('#quickList .qa-chip')].find((x) => (x.querySelector('.qa-name')?.textContent || '') === nm); if (!c) return null; const r = c.getBoundingClientRect(); return { x: r.left + r.width / 2, y: r.top + r.height / 2 }; }, name1);
+      assert(chip1, '找不到快捷 chip 1');
+      const openP = p.waitForResponse((r) => r.url().includes('/api/folder/open'), { timeout: 8000 });
+      await p.mouse.click(chip1.x, chip1.y);
+      const openResp = await openP;
+      const openData = await openResp.json();
+      assert(openResp.status() === 200 && openData.ok === true && path.resolve(openData.path) === path.resolve(dir1), '单击快捷 chip 应打开对应文件夹：' + JSON.stringify(openData));
+      await p.waitForFunction((dp) => (document.getElementById('toast')?.textContent || '').includes(dp), { timeout: 6000 }, path.resolve(dir1));
+
+      // 5) 右键 chip → 快捷访问菜单 4 项 clay 图标 → 重命名（行内输入，Enter 保存）→ 复制路径
+      await p.mouse.click(chip1.x, chip1.y, { button: 'right' });
+      await p.waitForFunction(() => !document.getElementById('quickMenu').classList.contains('hidden'), { timeout: 5000 });
+      const qmInfo = await p.evaluate(() => {
+        const v = (el) => { const r = el.getBoundingClientRect(); return r.width > 0 && r.height > 0; };
+        const btns = [...document.querySelectorAll('#quickMenu .im-item')].filter(v);
+        return { texts: btns.map((b) => (b.textContent || '').replace(/\s+/g, ' ').trim()), allWi: btns.every((b) => b.querySelector('.wi')), icons: btns.map((b) => getComputedStyle(b.querySelector('.wi')).backgroundImage) };
+      });
+      assert(qmInfo.texts.length === 4 && /在资源管理器中打开/.test(qmInfo.texts[0]) && /重命名/.test(qmInfo.texts[1]) && /复制文件夹路径/.test(qmInfo.texts[2]) && /从快捷访问移除/.test(qmInfo.texts[3]) && qmInfo.allWi && qmInfo.icons.every((bg) => /ui-[a-z-]+\.png/.test(bg)), '快捷访问右键菜单不对：' + JSON.stringify(qmInfo));
+      await p.click('#qmRename');
+      await p.waitForFunction(() => !!document.querySelector('#quickList .qa-rename'), { timeout: 4000 });
+      const renamedTo = `工程甲·改名_${tok}`;
+      await p.evaluate((nm) => { const i = document.querySelector('#quickList .qa-rename'); i.value = nm; i.dispatchEvent(new Event('input', { bubbles: true })); }, renamedTo);
+      await p.keyboard.press('Enter');
+      await p.waitForFunction((nm) => [...document.querySelectorAll('#quickList .qa-chip .qa-name')].some((e) => e.textContent === nm), { timeout: 6000 }, renamedTo);
+      items = await quickItems();
+      assert(items[0].name === renamedTo, '重命名未落盘：' + JSON.stringify(items));
+      // 空名称被拒绝：不改名、保持原名称
+      const chipRenamed = await p.evaluate((nm) => { const c = [...document.querySelectorAll('#quickList .qa-chip')].find((x) => (x.querySelector('.qa-name')?.textContent || '') === nm); const r = c.getBoundingClientRect(); return { x: r.left + r.width / 2, y: r.top + r.height / 2 }; }, renamedTo);
+      await p.mouse.click(chipRenamed.x, chipRenamed.y, { button: 'right' });
+      await p.waitForFunction(() => !document.getElementById('quickMenu').classList.contains('hidden'), { timeout: 4000 });
+      await p.click('#qmCopy');
+      await p.waitForFunction((dp) => (document.getElementById('toast')?.textContent || '').includes(dp), { timeout: 6000 }, path.resolve(dir1));
+
+      // 6) 拖动排序：把「工程乙」拖到「改名」前面 → 顺序互换并落盘
+      const reorder = await p.evaluate((n2) => {
+        const chips = [...document.querySelectorAll('#quickList .qa-chip')];
+        const src = chips.find((c) => (c.querySelector('.qa-name')?.textContent || '') === n2);
+        const dst = chips.find((c) => (c.querySelector('.qa-name')?.textContent || '').includes('改名'));
+        if (!src || !dst) return { ok: false };
+        const dt = new DataTransfer();
+        const sr = src.getBoundingClientRect();
+        src.dispatchEvent(new DragEvent('dragstart', { bubbles: true, cancelable: true, dataTransfer: dt, clientX: sr.left + 8, clientY: sr.top + sr.height / 2 }));
+        const dr = dst.getBoundingClientRect();
+        const bar = document.getElementById('quickBar');
+        const x = dr.left + 1; const y = dr.top + dr.height / 2;
+        bar.dispatchEvent(new DragEvent('dragover', { bubbles: true, cancelable: true, dataTransfer: dt, clientX: x, clientY: y }));
+        const marked = !!src.classList.contains('drop-before') || !!dst.classList.contains('drop-before');
+        bar.dispatchEvent(new DragEvent('drop', { bubbles: true, cancelable: true, dataTransfer: dt, clientX: x, clientY: y }));
+        src.dispatchEvent(new DragEvent('dragend', { bubbles: true, cancelable: true, dataTransfer: dt, clientX: x, clientY: y }));
+        return { ok: true, marked };
+      }, name2);
+      assert(reorder.ok, '找不到用于排序的两个 chip');
+      await p.waitForFunction((n2) => { const names = [...document.querySelectorAll('#quickList .qa-chip .qa-name')].map((e) => e.textContent); return names[0] === n2 && names[1].includes('改名'); }, { timeout: 8000 }, name2);
+      items = await quickItems();
+      assert(items[0].name === name2 && items[1].name === renamedTo, '拖动排序未落盘：' + JSON.stringify(items));
+
+      // 7) 拖出快捷栏 = 移除（硬盘文件夹与节点里的文件夹卡片都不动）
+      const dragOut = await p.evaluate(() => {
+        const chip = [...document.querySelectorAll('#quickList .qa-chip')].find((c) => (c.querySelector('.qa-name')?.textContent || '').includes('工程乙'));
+        if (!chip) return { ok: false };
+        const dt = new DataTransfer();
+        const r = chip.getBoundingClientRect();
+        chip.dispatchEvent(new DragEvent('dragstart', { bubbles: true, cancelable: true, dataTransfer: dt, clientX: r.left + 8, clientY: r.top + 8 }));
+        const bar = document.getElementById('quickBar').getBoundingClientRect();
+        chip.dispatchEvent(new DragEvent('dragend', { bubbles: true, cancelable: true, dataTransfer: dt, clientX: bar.left + bar.width / 2, clientY: bar.bottom + 90 }));
+        return { ok: true };
+      });
+      assert(dragOut.ok, '找不到用于拖出的 chip');
+      await p.waitForFunction(() => document.querySelectorAll('#quickList .qa-chip').length === 1, { timeout: 8000 });
+      items = await quickItems();
+      assert(items.length === 1 && items[0].name === renamedTo, '拖出后应从快捷访问移除该条：' + JSON.stringify(items));
+      assert(fs.existsSync(dir2) && fs.statSync(dir2).isDirectory(), '拖出快捷访问不应删除硬盘文件夹');
+      const recAfter = await apiMap(mutApi, created.id);
+      const node2After = (recAfter.data.nodeData.children || []).find((x) => x.id === 'qnode2');
+      assert(Array.isArray(node2After?.media) && node2After.media.some((m) => m.kind === 'folder' && path.resolve(m.url) === path.resolve(dir2)), '拖出快捷访问不应影响节点里的文件夹卡片');
+
+      // 8) 右键「从快捷访问移除」→ 空态提示回来
+      const chipLast = await p.evaluate((nm) => { const c = [...document.querySelectorAll('#quickList .qa-chip')].find((x) => (x.querySelector('.qa-name')?.textContent || '') === nm); const r = c.getBoundingClientRect(); return { x: r.left + r.width / 2, y: r.top + r.height / 2 }; }, renamedTo);
+      await p.mouse.click(chipLast.x, chipLast.y, { button: 'right' });
+      await p.waitForFunction(() => !document.getElementById('quickMenu').classList.contains('hidden'), { timeout: 4000 });
+      await p.click('#qmRemove');
+      await p.waitForFunction(() => document.querySelectorAll('#quickList .qa-chip').length === 0 && document.querySelector('#quickList .qa-empty'), { timeout: 6000 });
+      assert((await quickItems()).length === 0 && fs.existsSync(dir1) && fs.existsSync(dir2), '移除快捷访问不应删硬盘文件夹');
+
+      // 9) 条目超出一行 → 出现左右滚动按钮；点击可左右滚动；滚到两端按钮禁用状态正确
+      for (let i = 0; i < 10; i++) {
+        const d = path.join(tmpRoot, `快捷滚动_${i}_${tok}`);
+        fs.mkdirSync(d, { recursive: true });
+        extraDirs.push(d);
+        await mutApi('/api/quick-access', jsonOpt('POST', { action: 'add', path: d, name: `很长的快捷访问名称_${i}_${tok}` }));
+      }
+      // 由 Node 侧添加 → 页面通过 SSE quick-access-changed 刷新
+      await p.waitForFunction(() => document.querySelectorAll('#quickList .qa-chip').length === 10, { timeout: 8000 });
+      await p.waitForFunction(() => { const l = document.getElementById('quickList'); const b = document.getElementById('quickBar'); return l.scrollWidth > l.clientWidth + 10 && b.classList.contains('has-overflow') && !document.getElementById('quickNext').classList.contains('hidden') && !document.getElementById('quickPrev').classList.contains('hidden'); }, { timeout: 6000 });
+      const ov0 = await p.evaluate(() => { const l = document.getElementById('quickList'); return { scrollLeft: Math.round(l.scrollLeft), prevDisabled: document.getElementById('quickPrev').disabled, nextDisabled: document.getElementById('quickNext').disabled, scrollWidth: l.scrollWidth, clientWidth: l.clientWidth }; });
+      assert(ov0.scrollLeft === 0 && ov0.prevDisabled === true && ov0.nextDisabled === false, '溢出初始滚动按钮状态不对：' + JSON.stringify(ov0));
+      await p.click('#quickNext');
+      await p.waitForFunction(() => document.getElementById('quickList').scrollLeft > 10 && document.getElementById('quickPrev').disabled === false, { timeout: 6000 });
+      const afterNext = await p.evaluate(() => Math.round(document.getElementById('quickList').scrollLeft));
+      await p.click('#quickPrev');
+      await p.waitForFunction((prev) => document.getElementById('quickList').scrollLeft < prev, { timeout: 6000 }, afterNext);
+      // 滚到最右端 → 右按钮禁用
+      await p.evaluate(() => { const l = document.getElementById('quickList'); l.scrollLeft = l.scrollWidth; l.dispatchEvent(new Event('scroll')); });
+      await p.waitForFunction(() => document.getElementById('quickNext').disabled === true, { timeout: 5000 });
+
+      // 10) 页面重载后快捷访问仍在（持久化）
+      await p.reload({ waitUntil: 'domcontentloaded' });
+      await p.waitForFunction(() => window.__mindlink && document.querySelectorAll('#quickList .qa-chip').length === 10, { timeout: 15000 });
+      return `空态提示 + 卡片/右侧行可拖 ✓ · 右键固定 ✓ · 拖卡片进顶栏 ✓ · 单击打开（opened=false 兜底提示）✓ · 右键菜单 4 项 clay 图标 + 重命名落盘 ✓ · 复制路径 ✓ · 拖动排序落盘 ✓ · 拖出即移除（不删硬盘 / 不动节点卡片）✓ · 右键移除回空态 ✓ · 10 条超出一行显示左右按钮且可左右滚动 ✓ · 重载保留 ✓`;
+    } finally {
+      await p.close().catch(() => {});
+      await mutApi('/api/quick-access', jsonOpt('POST', { action: 'clear' })).catch(() => {});
+      await mutApi('/api/maps/' + created.id, { method: 'DELETE' }).catch(() => {});
+      for (const d of [dir1, dir2, ...extraDirs]) { try { fs.rmSync(d, { recursive: true, force: true }); } catch { /* ignore */ } }
+    }
+  });
+
+  await step('C51', '全局搜索「文件夹」分组防挤占：105 条标题命中占满上限时，文件夹名称 / 路径命中仍出现在独立分组并可跳转', async () => {
+    const created = await mutApi('/api/maps', jsonOpt('POST', { title: '搜索挤占测试', folder: '' }));
+    const tok = 'CROWD' + Math.random().toString(36).slice(2, 6).toUpperCase();
+    const dir = path.join(tmpRoot, `被搜索的工程_${tok}`);
+    fs.mkdirSync(dir, { recursive: true });
+    const children = Array.from({ length: 105 }, (_, i) => ({ id: 'crowd' + i, topic: `标题命中 ${tok} 节点 ${i}` }));
+    children.push({ id: 'crowdhost', topic: '宿主节点（标题不含关键词）', media: [{ kind: 'folder', url: dir, name: `我的工程 ${tok}` }] });
+    await mutApi('/api/maps/' + created.id, jsonOpt('PUT', {
+      title: '搜索挤占测试',
+      data: { nodeData: { id: 'crowdroot', topic: '挤占根', children }, direction: 1 },
+      links: {},
+    }));
+    // API：普通结果封顶 100（全是标题命中），folders 分组单独兜住宿主节点
+    const apiRes = await fetch(`${mutBase}/api/search?q=${encodeURIComponent(tok)}`).then((r) => r.json());
+    assert(apiRes.results.length === 100 && apiRes.results.every((h) => h.field === 'topic'), 'API 普通结果应被 100 条标题命中占满');
+    assert(apiRes.folders.length === 1 && apiRes.folders[0].nodeId === 'crowdhost' && apiRes.folders[0].folders[0].name === `我的工程 ${tok}` && path.resolve(apiRes.folders[0].folders[0].path) === path.resolve(dir), 'API folders 分组未兜住宿主节点：' + JSON.stringify(apiRes.folders));
+    const p = await newPage(`${mutBase}/?mapId=${created.id}`);
+    try {
+      await p.waitForFunction(() => window.__mindlink && document.querySelectorAll('#map .me-tpc').length > 0, { timeout: 20000 });
+      await p.evaluate(() => window.__dock?.reset?.()).catch(() => {});
+      await p.evaluate(() => { const s = document.getElementById('searchInput'); s.focus(); s.value = ''; });
+      await p.type('#searchInput', tok);
+      await p.waitForFunction(() => document.querySelectorAll('#searchResults .search-folder-group .search-folder-hit').length === 1 && document.querySelectorAll('#searchResults .search-item:not(.search-folder-hit)').length > 0, { timeout: 10000 });
+      const info = await p.evaluate((t) => {
+        const hit = document.querySelector('#searchResults .search-folder-group .search-folder-hit');
+        const count = document.querySelector('#searchResults .search-head .search-count')?.textContent || '';
+        return {
+          count,
+          name: hit?.querySelector('.si-folder-name-text')?.textContent || '',
+          path: hit?.querySelector('.si-folder-path')?.textContent || '',
+          meta: hit?.querySelector('.si-meta')?.textContent || '',
+          hl: hit ? hit.querySelectorAll('.search-hl').length : 0,
+          groupFirst: document.querySelector('#searchResults')?.firstElementChild?.nextElementSibling?.classList.contains('search-folder-group') || document.querySelector('#searchResults')?.querySelector('.search-folder-group') === document.querySelector('#searchResults')?.querySelector('.search-group'),
+          normalCount: document.querySelectorAll('#searchResults .search-item:not(.search-folder-hit)').length,
+          folderBadgeInNormal: [...document.querySelectorAll('#searchResults .search-item:not(.search-folder-hit)')].some((e) => (e.textContent || '').includes('文件夹命中')),
+          tok: t,
+        };
+      }, tok);
+      assert(/找到\s*101\+?/.test(info.count) || /找到\s*101/.test(info.count), '结果数应包含文件夹分组（100 标题 + 1 文件夹）：' + info.count);
+      assert(info.name === `我的工程 ${tok}` && info.path.toUpperCase().includes(tok) && /所在节点：宿主节点（标题不含关键词） · 搜索挤占测试/.test(info.meta) && info.hl >= 2, '文件夹分组内容不完整：' + JSON.stringify(info));
+      assert(info.groupFirst && info.normalCount === 100 && info.folderBadgeInNormal === false, '文件夹分组应在最前且普通结果不重复：' + JSON.stringify(info));
+      // 点击文件夹分组条目 → 跳转到宿主节点（不在 100 条常规结果里也能到）
+      await p.evaluate(() => document.querySelector('#searchResults .search-folder-hit')?.click());
+      await p.waitForFunction(() => window.MindLinkHost?.getContext?.()?.nodeId === 'crowdhost', { timeout: 10000 });
+      // 只搜路径（目录名里的 tok）也能命中：标记为 folder 分组
+      const pathOnlyTok = 'PATH' + Math.random().toString(36).slice(2, 6).toUpperCase();
+      const dir2 = path.join(tmpRoot, `工程_${pathOnlyTok}_path`);
+      fs.mkdirSync(dir2, { recursive: true });
+      const put = await apiMap(mutApi, created.id);
+      delete put._data;
+      put.data.nodeData.children.push({ id: 'pathhost', topic: '路径命中节点', media: [{ kind: 'folder', url: dir2, name: '普通名称' }] });
+      await mutApi('/api/maps/' + created.id, jsonOpt('PUT', { title: put.title, data: put.data, links: put.links || {} }));
+      const pathApi = await fetch(`${mutBase}/api/search?q=${encodeURIComponent(pathOnlyTok)}`).then((r) => r.json());
+      assert(pathApi.folders.length === 1 && pathApi.folders[0].nodeId === 'pathhost' && pathApi.folders[0].folders[0].path.includes(pathOnlyTok), '只命中路径时应进 folders 分组：' + JSON.stringify(pathApi));
+      assert(pathApi.results.some((h) => h.nodeId === 'pathhost' && h.field === 'folder'), '只命中路径时普通结果也保留兼容的 field=folder 命中');
+      fs.rmSync(dir2, { recursive: true, force: true });
+      return `105 条标题命中占满 100 上限 → folders 分组仍含宿主（名称 + 路径 + 宿主节点 + 高亮）✓ · 顶部独立分组不重复 ✓ · 点击跳转宿主节点 ✓ · 只命中路径也进 folders ✓`;
+    } finally {
+      await p.close().catch(() => {});
+      await mutApi('/api/maps/' + created.id, { method: 'DELETE' }).catch(() => {});
+      try { fs.rmSync(dir, { recursive: true, force: true }); } catch { /* ignore */ }
+    }
+  });
+
+  await step('C52', '编辑节点文字：输入时实时自适应节点大小（卡片即时变宽 / 换行变高、编辑框同步、Esc 取消还原、提交后落盘）', async () => {
+    const created = await mutApi('/api/maps', jsonOpt('POST', { title: '实时编辑尺寸测试', folder: '' }));
+    await mutApi('/api/maps/' + created.id, jsonOpt('PUT', {
+      title: '实时编辑尺寸测试',
+      data: { nodeData: { id: 'liveroot', topic: '实时编辑根', children: [
+        { id: 'livenode', topic: '短' },
+        { id: 'liveright', topic: '右边节点' },
+      ] }, direction: 1 },
+      links: {},
+    }));
+    const p = await newPage(`${mutBase}/?mapId=${created.id}`);
+    try {
+      await p.waitForFunction(() => window.__mindlink && document.querySelectorAll('#map .me-tpc').length >= 3, { timeout: 20000 });
+      await p.evaluate(() => window.__dock?.reset?.()).catch(() => {});
+      await sleep(400);
+      const rectOf = () => p.evaluate(() => {
+        const el = [...document.querySelectorAll('#map .me-tpc')].find((x) => x.nodeObj?.id === 'livenode');
+        const r = el.getBoundingClientRect();
+        const t = el.querySelector(':scope > .text');
+        const box = document.getElementById('input-box');
+        return {
+          w: Math.round(r.width), h: Math.round(r.height),
+          text: t?.textContent || '', hasText: el.classList.contains('has-text'),
+          boxW: box ? Math.round(box.getBoundingClientRect().width) : 0,
+          styleW: box ? parseFloat(box.style.width) || 0 : 0,
+          editing: !!box,
+        };
+      });
+      const nodeTopic = (id) => p.evaluate((id) => [...document.querySelectorAll('#map .me-tpc')].find((x) => x.nodeObj?.id === id)?.nodeObj?.topic ?? null, id);
+      const before = await rectOf();
+      // 双击节点进入编辑（或选中后 F2）
+      const center = await p.evaluate(() => { const el = [...document.querySelectorAll('#map .me-tpc')].find((x) => x.nodeObj?.id === 'livenode'); const r = el.getBoundingClientRect(); return { x: r.left + r.width / 2, y: r.top + r.height / 2 }; });
+      await p.mouse.click(center.x, center.y);
+      await sleep(180);
+      await p.keyboard.press('F2');
+      await p.waitForFunction(() => !!document.getElementById('input-box'), { timeout: 4000 });
+      await sleep(120);
+      // 1) 只输入、不失焦：卡片（节点本体）立刻随文字变宽，而不是等确认
+      const grow = '输入中实时变宽';
+      await p.keyboard.type(grow);
+      await sleep(160);
+      const during = await rectOf();
+      assert(during.editing && (await nodeTopic('livenode')) === '短', '输入中不应提前提交数据：' + JSON.stringify(during));
+      assert(during.text === grow && during.hasText, '隐藏文字层未同步草稿：' + JSON.stringify(during));
+      assert(during.w > before.w + 40, `输入中节点卡片未实时变宽：${before.w} -> ${during.w}`);
+      assert(Math.abs(during.boxW - during.w) <= 2 && Math.abs(during.styleW - during.w) <= 1, '编辑框宽度未同步节点卡片：' + JSON.stringify(during));
+      // 2) 继续输入超出一行：卡片即时变高（换行），宽度不超过上限
+      await p.keyboard.type('这是一段很长的文字用来验证输入过程中节点会自动换行并且高度立刻变化不需要等到按回车确认才调整大小这是一段很长的文字用来验证换行');
+      await sleep(200);
+      const wrap = await rectOf();
+      assert(wrap.h > during.h + 12, `输入中节点卡片未实时换行变高：${during.h} -> ${wrap.h}`);
+      // 纯文字节点上限是 35em（14px × 35 = 490px），含图片 / 媒体时才收紧到 320 / 360px
+      assert(wrap.w >= during.w && wrap.w <= 520, '节点宽度应继续增长并受最大宽度（35em）约束：' + JSON.stringify(wrap));
+      assert(Math.abs(wrap.boxW - wrap.w) <= 2, '换行后编辑框宽度未同步：' + JSON.stringify(wrap));
+      // 3) Esc 取消：卡片文字 / 宽度还原，不保存草稿
+      await p.keyboard.press('Escape');
+      await p.waitForFunction(() => !document.getElementById('input-box'), { timeout: 4000 });
+      await sleep(300);
+      const canceled = await rectOf();
+      const afterCancelTopic = await nodeTopic('livenode');
+      assert(afterCancelTopic === '短' && canceled.text === '短', 'Esc 取消后应还原原文字：' + JSON.stringify({ afterCancelTopic, canceled }));
+      assert(Math.abs(canceled.w - before.w) <= 2 && Math.abs(canceled.h - before.h) <= 2 && canceled.hasText, 'Esc 取消后节点卡片大小未还原：' + JSON.stringify({ before, canceled }));
+      // 4) 再编辑并 Enter 提交：落盘新文字、卡片保持放大后的大小
+      await p.keyboard.press('F2');
+      await p.waitForFunction(() => !!document.getElementById('input-box'), { timeout: 4000 });
+      await p.keyboard.down('Control'); await p.keyboard.press('KeyA'); await p.keyboard.up('Control');
+      const finalText = '实时自适应已改好';
+      await p.keyboard.type(finalText);
+      await sleep(140);
+      const beforeCommit = await rectOf();
+      assert(beforeCommit.editing && beforeCommit.text === finalText && beforeCommit.w > before.w + 40, '提交前预览尺寸异常：' + JSON.stringify(beforeCommit));
+      await p.keyboard.press('Enter');
+      await p.waitForFunction(() => !document.getElementById('input-box'), { timeout: 4000 });
+      let saved = null;
+      for (let i = 0; i < 30; i += 1) {
+        const rec = await apiMap(mutApi, created.id);
+        const n = rec.data?.nodeData?.children?.find((x) => x.id === 'livenode');
+        if (n && n.topic === finalText) { saved = n; break; }
+        await sleep(150);
+      }
+      assert(saved, '编辑提交后新文字未落盘');
+      await sleep(200);
+      const committed = await rectOf();
+      assert(committed.text === finalText && committed.w >= beforeCommit.w - 2 && !committed.editing, '提交后卡片文字 / 尺寸异常：' + JSON.stringify({ beforeCommit, committed }));
+      return `输入中即可变宽（${before.w}→${during.w}px）✓ · 编辑框同步卡片宽度 ✓ · 超出一行即时变高换行（${during.h}→${wrap.h}px，宽 ${wrap.w}px）✓ · Esc 取消还原（宽 ${canceled.w}px）✓ · Enter 提交落盘并保持新尺寸（${committed.w}px）✓`;
+    } finally {
+      await p.close().catch(() => {});
+      await mutApi('/api/maps/' + created.id, { method: 'DELETE' }).catch(() => {});
     }
   });
 

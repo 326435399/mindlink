@@ -6,6 +6,8 @@ contextBridge.exposeInMainWorld('neuronDesktop', {
   pickSavePath: (defaultName) => ipcRenderer.invoke('neuron:pick-save-path', String(defaultName || '未命名.lcyx')),
   pickOpenPath: () => ipcRenderer.invoke('neuron:pick-open-path'),
   openDataFolder: () => ipcRenderer.invoke('neuron:open-data-folder'),
+  // 文件夹资源快速打开：主进程直接 stat + shell.openPath（比页面 fetch 本地服务更快）
+  openFolderPath: (dirPath) => ipcRenderer.invoke('neuron:open-folder-path', String(dirPath || '')),
   pickDirectory: (opts) => ipcRenderer.invoke('neuron:pick-directory', opts || {}),
   // 把从资源管理器拖进窗口的 File（含文件夹）取回硬盘上的真实绝对路径（Electron 专属；浏览器拿不到）
   getPathForFile: (file) => {

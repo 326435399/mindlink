@@ -18,6 +18,12 @@
         <button id="btnForward" class="icon-btn" title="前进 / 重做跳转（Ctrl+Y）" disabled><span class="wi wi-forward"></span></button>
       </div>
       <div id="mapTitle" class="map-title">未打开知识图谱</div>
+      <!-- 顶栏「快捷访问」：全局文件夹书签（可拖动排序 / 拖出移除 / 超出时左右滚动；只存路径不复制文件） -->
+      <div id="quickBar" class="quick-bar" aria-label="快捷访问">
+        <button id="quickPrev" class="quick-arrow quick-prev hidden" type="button" title="向左滚动快捷访问"><span class="wi wi-back no-mr"></span></button>
+        <div id="quickList" class="quick-list" role="list"></div>
+        <button id="quickNext" class="quick-arrow quick-next hidden" type="button" title="向右滚动快捷访问"><span class="wi wi-forward no-mr"></span></button>
+      </div>
       <div class="search-wrap">
         <input id="searchInput" type="search" placeholder="搜索 Weave  Ctrl+K" title="支持语法：tag:标签（精确标签）· in:图名/文件夹（限定范围）· -词（排除）· &quot;短语&quot; · OR（任一组命中）" autocomplete="off">
         <div id="searchResults" class="search-results hidden"></div>
@@ -122,7 +128,7 @@
                   <button id="btnPickAudio" class="btn small" type="button" data-tip="添加音频（mp3 / wav / m4a / aac / ogg / flac / opus）；也可把音频文件拖到节点上">＋ 音频</button>
                   <button id="btnPickDoc" class="btn small" type="button" data-tip="添加文档（Markdown / TXT / PDF / DOCX / DOC）；也可把文件拖到节点上">＋ 文档</button>
                 </div>
-                <button id="btnAddFolder" class="btn small wide" type="button" data-tip="添加「文件夹位置」资源：填一个硬盘上的绝对路径（如 E:\Unity\项目），节点里会多一张文件夹卡片，单击直接用资源管理器打开这个文件夹；只存位置、不复制文件，一个节点可放多个。桌面版也可把文件夹从资源管理器直接拖到节点上。">＋ 文件夹位置（硬盘上的任意文件夹，单击用资源管理器打开）</button>
+                <button id="btnAddFolder" class="btn small wide" type="button" data-tip="添加「文件夹位置」资源：填一个硬盘上的绝对路径（如 E:\Unity\项目），节点里会多一张文件夹卡片，单击直接用资源管理器打开这个文件夹；只存位置、不复制文件，一个节点可放多个。桌面版也可把文件夹从资源管理器直接拖到节点上。">＋ 文件夹位置</button>
                 <button id="btnAddUrl" class="btn small wide" type="button" data-tip="支持 B 站视频页、YouTube 链接和 mp4 / webm 直链；会在节点里生成一张链接卡片（单击在资料窗口播放；右键用浏览器打开网页）。B 站短链 b23.tv 请先打开取完整链接。">＋ 外部视频链接（B站 / YouTube / 直链）</button>
                 <input id="videoFileInput" type="file" accept="video/*,.mp4,.webm,.m4v,.mov,.mkv,.ts,.m2ts,.mts,.avi,.wmv,.flv,.ogv,.ogg,.3gp,.mpg,.mpeg" hidden>
                 <input id="audioFileInput" type="file" accept="audio/*,.mp3,.wav,.m4a,.aac,.ogg,.flac,.opus" hidden>
@@ -226,10 +232,21 @@
     <div id="folderMenu" class="img-menu hidden" role="menu">
       <button id="fldOpen" class="im-item" type="button"><span class="wi wi-folder"></span>在资源管理器中打开</button>
       <button id="fldCopy" class="im-item" type="button"><span class="wi wi-copy"></span>复制文件夹路径</button>
+      <button id="fldPin" class="im-item" type="button"><span class="wi wi-pin"></span>添加到顶部「快捷访问」</button>
       <button id="fldEdit" class="im-item" type="button"><span class="wi wi-pencil"></span>编辑名称 / 位置…</button>
       <div class="im-sep"></div>
       <button id="fldRemove" class="im-item im-danger" type="button"><span class="wi wi-close"></span>移除文件夹</button>
-      <div class="im-tip">文件夹资源只保存硬盘上的位置（不复制文件）：单击卡片直接用资源管理器打开；移动硬盘请先连接再打开</div>
+      <div class="im-tip">文件夹资源只保存硬盘上的位置（不复制文件）：单击卡片直接用资源管理器打开；也可以把卡片直接拖到顶栏「快捷访问」</div>
+    </div>
+
+    <!-- 顶栏快捷访问条目右键菜单 -->
+    <div id="quickMenu" class="img-menu hidden" role="menu">
+      <button id="qmOpen" class="im-item" type="button"><span class="wi wi-folder"></span>在资源管理器中打开</button>
+      <button id="qmRename" class="im-item" type="button"><span class="wi wi-pencil"></span>重命名</button>
+      <button id="qmCopy" class="im-item" type="button"><span class="wi wi-copy"></span>复制文件夹路径</button>
+      <div class="im-sep"></div>
+      <button id="qmRemove" class="im-item im-danger" type="button"><span class="wi wi-close"></span>从快捷访问移除</button>
+      <div class="im-tip">快捷访问只记录文件夹位置，移除不会动硬盘上的文件；拖动条目可排序，拖出快捷栏即移除</div>
     </div>
 
     <!-- 左侧库文件条目右键菜单 -->

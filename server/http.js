@@ -620,6 +620,22 @@ export function createHttpServer(vault, options = {}) {
         }
       }
 
+      // 顶栏「快捷访问」：全局文件夹书签（vault 级，增 / 改名 / 移除 / 排序；只存路径，不改硬盘文件）
+      if (pathname === '/api/quick-access') {
+        try {
+          if (method === 'GET') return sendJson(res, 200, { items: vault.listQuickAccess() });
+          if (method === 'POST') {
+            const body = await readJson(req);
+            const result = vault.quickAccessOp(body || {});
+            broadcast({ type: 'quick-access-changed' }, clientOf(req));
+            return sendJson(res, 200, result);
+          }
+          return sendJson(res, 405, { error: 'Method Not Allowed' });
+        } catch (err) {
+          return sendJson(res, err.status || 400, { error: err.message || '快捷访问操作失败' });
+        }
+      }
+
       const moveMatch = pathname.match(/^\/api\/maps\/([\w-]+)\/move$/);
       if (moveMatch && method === 'POST') {
         try {
@@ -741,7 +757,8 @@ export function createHttpServer(vault, options = {}) {
 
       if (method === 'GET' && pathname === '/api/search') {
         const q = url.searchParams.get('q') || '';
-        return sendJson(res, 200, { query: q, results: vault.search(q) });
+        const detailed = typeof vault.searchDetailed === 'function' ? vault.searchDetailed(q) : { results: vault.search(q), folders: [] };
+        return sendJson(res, 200, { query: q, results: detailed.results, folders: detailed.folders || [] });
       }
 
       // XMind 复制分支时图片只存在 XMind 本机剪贴板缓存里；按 HTML 片段 id 取回带图片的主题树

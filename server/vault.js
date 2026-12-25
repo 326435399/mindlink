@@ -4,11 +4,16 @@ import path from 'node:path';
 import crypto from 'node:crypto';
 import { spawn, spawnSync } from 'node:child_process';
 import os from 'node:os';
+import { fileURLToPath } from 'node:url';
 import { unzipSync, zipSync, strToU8, strFromU8 } from 'fflate';
 import { normalizeStudy, normalizePriority, normalizeIconTags } from '../public/badge-logic.js';
 
 const MAP_EXT = '.mind.json';
 export const FOLDERS_FILE = 'folders.json';
+// 顶栏「快捷访问」：硬盘文件夹的全局书签列表（vault 级，不随单张图谱进出，只存路径和显示名）
+export const QUICK_ACCESS_FILE = 'quick-access.json';
+const QUICK_ACCESS_MAX = 60;
+const QUICK_ACCESS_NAME_MAX = 60;
 // 软删除回收站：删除的知识图谱文件先移到这里（不进索引 / 搜索 / 备份），最多保留最近 TRASH_MAX 条
 export const TRASH_DIR = '.trash';
 const TRASH_MAX = 200;
@@ -29,9 +34,67 @@ const INDEX_VERSION = 2;
 // 全文检索索引（不参与导出/备份）：按文件存 [节点id, topic, 小写检索文本, 原始备注, 标签数组, 别名数组]，
 // 首次搜索时按需读取，之后搜索不再加载任何知识图谱正文；保存 / 删除时只让对应文件条目失效并按需重建
 const SEARCH_INDEX_FILE = '.neuron-search.json';
-const SEARCH_INDEX_VERSION = 5;
+// v5：检索行末列存文件夹文本；v6：再存原始文件夹明细 [{name, path}]（供 Ctrl+K 顶部「文件夹」分组展示名称 + 路径）
+const SEARCH_INDEX_VERSION = 6;
 const SEARCH_CACHE_MAX = 24;
 const SEARCH_HIT_LIMIT = 100;
+const SEARCH_FOLDER_HIT_LIMIT = 20;
+
+/** 快捷访问 / 文件夹卡片路径规范化（绝对路径；去两端引号，支持 file:// 链接） */
+function normalizeQuickPath(raw) {
+  let s = String(raw ?? '').trim();
+  if (!s) return { ok: false, error: '缺少文件夹路径' };
+  if (s.length > 2048) return { ok: false, error: '文件夹路径太长（最多 2048 个字符）' };
+  if ((s.startsWith('"') && s.endsWith('"')) || (s.startsWith("'") && s.endsWith("'"))) s = s.slice(1, -1).trim();
+  if (/^file:\/\//i.test(s)) {
+    try { s = fileURLToPath(s); } catch { return { ok: false, error: 'file:// 链接无法识别为文件夹路径' }; }
+  }
+  if (!s) return { ok: false, error: '缺少文件夹路径' };
+  if (process.platform === 'win32') {
+    const driveAbs = /^[a-zA-Z]:[\\/]/.test(s);
+    const uncAbs = /^\\\\[^\\/]+[\\/][^\\/]+/.test(s);
+    const deviceAbs = /^\\\\[?.][\\/]/.test(s);
+    if (!driveAbs && !uncAbs && !deviceAbs) return { ok: false, error: '请填写以盘符开头的完整路径（例如 E:\\Unity\\项目）' };
+  } else if (!s.startsWith('/')) {
+    return { ok: false, error: '请填写以 / 开头的完整路径' };
+  }
+  const resolved = path.resolve(s);
+  const trimmed = resolved.replace(/[\\/]+$/, '');
+  const name = path.basename(trimmed) || trimmed || resolved;
+  return { ok: true, path: resolved, name };
+}
+
+function quickAccessKey(p) {
+  return process.platform === 'win32' ? String(p || '').toLowerCase() : String(p || '');
+}
+
+function makeQuickId() {
+  return 'qa_' + crypto.randomBytes(4).toString('hex');
+}
+
+/** 读盘清洗快捷访问列表：丢弃非法路径 / 重复路径，补 id 与显示名 */
+function sanitizeQuickAccess(rawList) {
+  if (!Array.isArray(rawList)) return [];
+  const out = [];
+  const seenPaths = new Set();
+  const seenIds = new Set();
+  for (const raw of rawList) {
+    if (!raw || typeof raw !== 'object') continue;
+    const p = normalizeQuickPath(raw.path ?? raw.url);
+    if (!p.ok) continue;
+    const key = quickAccessKey(p.path);
+    if (seenPaths.has(key)) continue;
+    seenPaths.add(key);
+    let id = String(raw.id || '').trim().slice(0, 40);
+    if (!id || seenIds.has(id)) id = makeQuickId();
+    while (seenIds.has(id)) id = makeQuickId();
+    seenIds.add(id);
+    const name = String(raw.name ?? '').replace(/\s+/g, ' ').trim().slice(0, QUICK_ACCESS_NAME_MAX) || p.name;
+    out.push({ id, name, path: p.path });
+    if (out.length >= QUICK_ACCESS_MAX) break;
+  }
+  return out;
+}
 
 /** 归一化节点 tags / aliases：字符串或 {text} → 去空、去重（忽略大小写）的字符串数组 */
 export function normalizeNodeLabels(raw, maxItems = 40, maxLen = 40) {
@@ -1019,6 +1082,7 @@ export class Vault {
     this._assetIndex = new Map(); // 资源文件名 -> Set<绝对路径>（根 assets 共享池 + 每张图谱文件夹内的 assets）
     this._migrating = false;
     this.folders = new Set(); // 分类文件夹路径（"学习/Unity" 形式，已展开所有上级）
+    this.quickAccess = []; // 顶栏快捷访问：[{ id, name, path }]（全局，vault 级，见 quick-access.json）
     this.corruptFiles = []; // 解析失败被跳过的 .mind.json（loadAll 时收集；供 /api/health 与启动提示，原文件不动）
     // 派生索引（链接计数 / 反向索引 / 搜索结果缓存），随每次 write 增量更新
     this._outIndex = new Map(); // mapId -> Map(targetMapId -> 链接条目数)
@@ -1581,12 +1645,12 @@ export class Vault {
       const tags = normalizeNodeLabels(n.tags);
       const aliases = normalizeNodeLabels(n.aliases);
       // 文件夹资源（kind:'folder'）的名称 / 路径也进入检索文本：Ctrl+K 搜「Unity」「工程目录」能命中挂了文件夹卡片的节点
-      const folderText = (Array.isArray(n.media) ? n.media : [])
+      const folderItems = (Array.isArray(n.media) ? n.media : [])
         .filter((m) => m && String(m.kind || '').toLowerCase() === 'folder')
-        .map((m) => [m.name, m.title, m.url].filter(Boolean).join(' ').trim())
-        .filter(Boolean)
-        .join('\n');
-      // 行格式 [id, 原始标题, 小写检索文本（标题+备注+标签+别名+文件夹资源）, 原始备注, 标签数组, 别名数组, 原始文件夹检索文本]
+        .map((m) => ({ name: String(m.name || m.title || '').trim(), path: String(m.url || '').trim() }))
+        .filter((f) => f.name || f.path);
+      const folderText = folderItems.map((f) => [f.name, f.path].filter(Boolean).join(' ')).join('\n');
+      // 行格式 [id, 原始标题, 小写检索文本（标题+备注+标签+别名+文件夹资源）, 原始备注, 标签数组, 别名数组, 原始文件夹检索文本, 文件夹明细 [{name,path}]]
       nodes.push([
         n.id ?? null,
         topic,
@@ -1595,6 +1659,7 @@ export class Vault {
         tags,
         aliases,
         folderText,
+        folderItems,
       ]);
     });
     return { nodes };
@@ -1700,6 +1765,7 @@ export class Vault {
   loadAll() {
     this.maps.clear();
     this.folders.clear();
+    this.quickAccess = [];
     this.corruptFiles = [];
     this._outIndex = new Map();
     this._inIndex = new Map();
@@ -1720,6 +1786,14 @@ export class Vault {
       } catch (err) {
         console.warn(`[vault] 读取分类文件夹失败: ${err.message}`);
       }
+    }
+    // 顶栏快捷访问（全局文件夹书签）：读盘时容错，坏文件不影响其它数据
+    try {
+      const quickPath = path.join(this.dir, QUICK_ACCESS_FILE);
+      if (fs.existsSync(quickPath)) this.quickAccess = sanitizeQuickAccess(JSON.parse(fs.readFileSync(quickPath, 'utf8')));
+    } catch (err) {
+      console.warn(`[vault] 读取快捷访问失败: ${err.message}`);
+      this.quickAccess = [];
     }
     let cached = null;
     try {
@@ -1965,6 +2039,91 @@ export class Vault {
 
   listFolders() {
     return [...this.folders].sort((a, b) => a.localeCompare(b, 'zh-CN', { numeric: true }));
+  }
+
+  // ---------------- 顶栏「快捷访问」：全局文件夹书签（增 / 改名 / 移除 / 排序；不改硬盘文件） ----------------
+  listQuickAccess() {
+    return (this.quickAccess || []).map((it) => ({ ...it }));
+  }
+
+  writeQuickAccess() {
+    const full = path.join(this.dir, QUICK_ACCESS_FILE);
+    atomicWriteFileSync(full, JSON.stringify(this.quickAccess || [], null, 2) + '\n', { encoding: 'utf8' });
+  }
+
+  /**
+   * 快捷访问操作（单次原子操作，多窗口不会互相覆盖）：
+   *   add { path, name? } | rename { id, name } | remove { id } | move { id, toIndex } | reorder { ids } | clear
+   * 返回 { items, ... }；非法参数抛 status 400 / 找不到条目 404
+   */
+  quickAccessOp(op = {}) {
+    const action = String(op?.action || '').toLowerCase();
+    const items = this.quickAccess || (this.quickAccess = []);
+    const done = (extra = {}) => ({ items: this.listQuickAccess(), ...extra });
+    if (action === 'add') {
+      const p = normalizeQuickPath(op.path ?? op.url);
+      if (!p.ok) throw Object.assign(new Error(p.error), { status: 400 });
+      const key = quickAccessKey(p.path);
+      const existing = items.find((it) => quickAccessKey(it.path) === key);
+      if (existing) return done({ existed: true, item: { ...existing } });
+      if (items.length >= QUICK_ACCESS_MAX) {
+        throw Object.assign(new Error(`快捷访问最多保存 ${QUICK_ACCESS_MAX} 个文件夹，请先移除一些`), { status: 400 });
+      }
+      const name = String(op.name ?? '').replace(/\s+/g, ' ').trim().slice(0, QUICK_ACCESS_NAME_MAX) || p.name;
+      const item = { id: makeQuickId(), name, path: p.path };
+      items.push(item);
+      this.writeQuickAccess();
+      return done({ existed: false, item: { ...item } });
+    }
+    const findIndex = (id) => items.findIndex((it) => it.id === String(id || ''));
+    if (action === 'rename') {
+      const idx = findIndex(op.id);
+      if (idx < 0) throw Object.assign(new Error('快捷访问条目不存在（可能已在其它窗口移除）'), { status: 404 });
+      const name = String(op.name ?? '').replace(/\s+/g, ' ').trim().slice(0, QUICK_ACCESS_NAME_MAX);
+      if (!name) throw Object.assign(new Error('名称不能为空'), { status: 400 });
+      items[idx] = { ...items[idx], name };
+      this.writeQuickAccess();
+      return done({ item: { ...items[idx] } });
+    }
+    if (action === 'remove') {
+      const idx = findIndex(op.id);
+      if (idx < 0) throw Object.assign(new Error('快捷访问条目不存在（可能已在其它窗口移除）'), { status: 404 });
+      const [removed] = items.splice(idx, 1);
+      this.writeQuickAccess();
+      return done({ removed: { ...removed } });
+    }
+    if (action === 'move') {
+      const idx = findIndex(op.id);
+      if (idx < 0) throw Object.assign(new Error('快捷访问条目不存在（可能已在其它窗口移除）'), { status: 404 });
+      const rawTo = Number(op.toIndex);
+      if (!Number.isFinite(rawTo)) throw Object.assign(new Error('目标位置无效'), { status: 400 });
+      const to = Math.max(0, Math.min(items.length - 1, Math.trunc(rawTo)));
+      if (to !== idx) {
+        const [it] = items.splice(idx, 1);
+        items.splice(to, 0, it);
+        this.writeQuickAccess();
+      }
+      return done({ id: items[to].id, toIndex: to });
+    }
+    if (action === 'reorder') {
+      if (!Array.isArray(op.ids)) throw Object.assign(new Error('缺少排序后的 id 列表'), { status: 400 });
+      const byId = new Map(items.map((it) => [it.id, it]));
+      const next = [];
+      for (const raw of op.ids) {
+        const id = String(raw || '');
+        if (byId.has(id)) { next.push(byId.get(id)); byId.delete(id); }
+      }
+      for (const it of items) if (byId.has(it.id)) next.push(it);
+      this.quickAccess = next;
+      this.writeQuickAccess();
+      return done();
+    }
+    if (action === 'clear') {
+      this.quickAccess = [];
+      this.writeQuickAccess();
+      return done();
+    }
+    throw Object.assign(new Error('未知的快捷访问操作：' + action), { status: 400 });
   }
 
   createFolder(input) {
@@ -4082,7 +4241,7 @@ export class Vault {
     return out;
   }
 
-  _searchByTerms(terms, { loose = false } = {}) {
+  _searchByTerms(terms, { loose = false, folderSink = null } = {}) {
     // 宽松匹配（仅在精确搜索完全无结果时使用）：中文长词允许“按顺序包含每个字”，
     // 例：「插入骨骼」能找到「在两个骨骼中间增加一个插入的骨骼」（插入 … 骨骼，中间隔了“的”）。
     const cjkOrderedMatch = (haystack, term) => {
@@ -4170,15 +4329,19 @@ export class Vault {
             if (folderHit && !baseHit) field = 'folder';
           }
         }
-        offer({
+        const hit = {
           mapId: m.id,
           mapTitle: m.title,
           nodeId: row[0],
           topic,
           field,
           note: field === 'folder' ? String(row[6] || '') : row[3],
+          folderItems: row[7],
           seq: seq++,
-        });
+        };
+        // 文件夹命中额外收集：不受 SEARCH_HIT_LIMIT 挤占（常见词可能有 100+ 标题命中），由 /api/search 单独返回 folders 分组
+        if (field === 'folder' && folderSink) folderSink.push(hit);
+        offer(hit);
       }
     }
     heap.sort((a, b) => (better(a, b) ? -1 : better(b, a) ? 1 : 0));
@@ -4192,51 +4355,98 @@ export class Vault {
     }));
   }
 
+  /** 把收集到的文件夹资源命中整理为独立分组（保证展示：按宿主标题长度排序、去重、最多 SEARCH_FOLDER_HIT_LIMIT 条） */
+  _folderHitsFrom(list, terms = []) {
+    if (!Array.isArray(list) || !list.length) return [];
+    const sorted = [...list].sort((a, b) => (a.topic.length - b.topic.length)
+      || a.mapTitle.localeCompare(b.mapTitle, 'zh-CN')
+      || a.seq - b.seq);
+    const seen = new Set();
+    const out = [];
+    for (const h of sorted) {
+      const key = h.mapId + ':' + h.nodeId;
+      if (seen.has(key)) continue;
+      seen.add(key);
+      const text = String(h.note || '');
+      const folders = Array.isArray(h.folderItems)
+        ? h.folderItems.filter((f) => f && (f.name || f.path)).map((f) => ({ name: String(f.name || ''), path: String(f.path || '') }))
+        : [];
+      out.push({
+        mapId: h.mapId,
+        mapTitle: h.mapTitle,
+        nodeId: h.nodeId,
+        topic: h.topic,
+        field: 'folder',
+        snippet: text ? noteSnippet(text, terms) : '',
+        folders,
+      });
+      if (out.length >= SEARCH_FOLDER_HIT_LIMIT) break;
+    }
+    return out;
+  }
+
   search(query) {
+    return this.searchDetailed(query).results;
+  }
+
+  /**
+   * 全局搜索（详细）：返回 { results, folders }
+   *   results：节点命中（标题 / 备注 / 标签 / 别名 / 文件夹文本；标题优先，最多 SEARCH_HIT_LIMIT 条）
+   *   folders：只靠文件夹资源名称 / 路径命中的宿主节点分组（不受 100 条上限挤占，供 Ctrl+K 顶部「文件夹」分组展示名称与路径）
+   */
+  searchDetailed(query) {
     const raw = String(query ?? '').trim().toLowerCase();
-    if (!raw) return [];
-    // 返回浅拷贝的新对象（不把缓存内部数组 / 命中对象直接交给调用方，避免外部修改污染缓存）
-    const copyHits = (list) => list.map((h) => ({ ...h }));
+    if (!raw) return { results: [], folders: [] };
+    const copyDetailed = (d) => ({
+      results: d.results.map((h) => ({ ...h })),
+      folders: d.folders.map((f) => ({ ...f, folders: (f.folders || []).map((x) => ({ ...x })) })),
+    });
     const cached = this._searchCache.get(raw);
     if (cached) {
       // LRU：命中后移到队尾
       this._searchCache.delete(raw);
       this._searchCache.set(raw, cached);
-      return copyHits(cached);
+      return copyDetailed(cached);
     }
+    const commit = (results, folders) => {
+      const entry = { results, folders };
+      this._searchCache.set(raw, entry);
+      if (this._searchCache.size > SEARCH_CACHE_MAX) this._searchCache.delete(this._searchCache.keys().next().value);
+      return copyDetailed(entry);
+    };
     // 高级语法（tag: / in: / -排除 / OR / "短语"）：结构化匹配，不走自然语言兜底
     const parsed = parseSearchQuery(raw);
     if (parsed.advanced) {
-      const advHits = this._searchStructured(parsed);
-      this._searchCache.set(raw, advHits);
-      if (this._searchCache.size > SEARCH_CACHE_MAX) this._searchCache.delete(this._searchCache.keys().next().value);
-      return copyHits(advHits);
+      const sink = [];
+      const advHits = this._searchStructured(parsed, { folderSink: sink });
+      const advTerms = [...new Set((parsed.groups || []).flatMap((g) => [...(g.terms || []), ...(g.tags || [])]))];
+      return commit(advHits, this._folderHitsFrom(sink, advTerms));
     }
     const terms = [...new Set(raw.split(/\s+/).filter(Boolean))];
-    let results = this._searchByTerms(terms);
+    const runSimple = (tms, opts = {}) => {
+      const sink = [];
+      const results = this._searchByTerms(tms, { ...opts, folderSink: sink });
+      return { results, sink, terms: tms };
+    };
+    let attempt = runSimple(terms);
     // 自然语言式查询兜底：「Maya的全部吸附的方式」→ 去虚词后按「maya / 吸附」再搜一次
-    if (!results.length) {
+    if (!attempt.results.length) {
       const stripped = raw.replace(/[，,。.?？!！:：;；、]/g, ' ').replace(/(?:全部|所有|有哪些|有什么|怎么|如何|怎样|是什么|哪里|哪个|相关|一下|请问|的|吗|呢|方式|方法)/g, ' ').trim();
       if (stripped) {
         const spaced = stripped
           .replace(/([a-z0-9+#._-]+)(?=[\u4e00-\u9fff])/g, '$1 ')
           .replace(/([\u4e00-\u9fff])(?=[a-z0-9+#._-]+)/g, '$1 ');
         const simple = [...new Set(spaced.split(/\s+/).filter(Boolean))];
-        if (simple.length && simple.join(' ') !== terms.join(' ')) results = this._searchByTerms(simple);
-        if (!results.length && simple.length) results = this._searchByTerms(simple, { loose: true });
+        if (simple.length && simple.join(' ') !== terms.join(' ')) attempt = runSimple(simple);
+        if (!attempt.results.length && simple.length) attempt = runSimple(simple, { loose: true });
       }
     }
-    if (!results.length) results = this._searchByTerms(terms, { loose: true });
-    const out = results; // _searchByTerms 已按同一排序规则返回前 SEARCH_HIT_LIMIT 条
-    this._searchCache.set(raw, out);
-    if (this._searchCache.size > SEARCH_CACHE_MAX) {
-      this._searchCache.delete(this._searchCache.keys().next().value);
-    }
-    return copyHits(out);
+    if (!attempt.results.length) attempt = runSimple(terms, { loose: true });
+    return commit(attempt.results, this._folderHitsFrom(attempt.sink, attempt.terms));
   }
 
   /** 高级搜索语法执行：组内 AND（普通词 + tag: + in:），组间 OR；先剔除排除词，再按标题优先排序取前 SEARCH_HIT_LIMIT 条 */
-  _searchStructured(parsed) {
+  _searchStructured(parsed, { folderSink = null } = {}) {
     const groups = (parsed.groups || []).filter((g) => g.terms.length || g.tags.length);
     if (!groups.length) return [];
     const excludes = parsed.excludes || [];
@@ -4271,15 +4481,18 @@ export class Vault {
           const base = `${row[3] || ''}\n${(row[4] || []).join(' ')}\n${(row[5] || []).join(' ')}`.toLowerCase();
           if (folderText && via.terms.some((t) => folderText.includes(t)) && !via.terms.every((t) => base.includes(t))) field = 'folder';
         }
-        hits.push({
+        const hit = {
           mapId: m.id,
           mapTitle: m.title,
           nodeId: row[0],
           topic: row[1] || '（空主题）',
           field,
-          note: row[3],
+          note: field === 'folder' ? String(row[6] || '') : row[3],
+          folderItems: row[7],
           seq: seq++,
-        });
+        };
+        if (field === 'folder' && folderSink) folderSink.push(hit);
+        hits.push(hit);
       }
     }
     const rankField = (f) => (f === 'topic' ? 0 : 1);
@@ -4287,13 +4500,14 @@ export class Vault {
       || a.topic.length - b.topic.length
       || a.mapTitle.localeCompare(b.mapTitle, 'zh-CN')
       || a.seq - b.seq);
+    const structuredTerms = [...new Set(groups.flatMap((g) => [...(g.terms || []), ...(g.tags || [])]))];
     return hits.slice(0, SEARCH_HIT_LIMIT).map((h) => ({
       mapId: h.mapId,
       mapTitle: h.mapTitle,
       nodeId: h.nodeId,
       topic: h.topic,
       field: h.field,
-      snippet: h.note ? noteSnippet(h.note, []) : '',
+      snippet: h.note ? noteSnippet(h.note, structuredTerms) : '',
     }));
   }
 

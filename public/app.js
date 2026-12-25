@@ -174,9 +174,20 @@ const els = {
   folderMenu: $('folderMenu'),
   fldOpen: $('fldOpen'),
   fldCopy: $('fldCopy'),
+  fldPin: $('fldPin'),
   fldEdit: $('fldEdit'),
   fldRemove: $('fldRemove'),
   btnAddFolder: $('btnAddFolder'),
+  // 顶栏快捷访问
+  quickBar: $('quickBar'),
+  quickPrev: $('quickPrev'),
+  quickNext: $('quickNext'),
+  quickList: $('quickList'),
+  quickMenu: $('quickMenu'),
+  qmOpen: $('qmOpen'),
+  qmRename: $('qmRename'),
+  qmCopy: $('qmCopy'),
+  qmRemove: $('qmRemove'),
   assetMenu: $('assetMenu'),
   amOpen: $('amOpen'),
   amExternal: $('amExternal'),
@@ -238,6 +249,9 @@ const state = {
   imgMenuCtx: null,
   mediaRowMenuCtx: null,
   folderMenuCtx: null,
+  quickMenuCtx: null,
+  quickAccess: [], // 顶栏「快捷访问」：全局文件夹书签 [{id, name, path}]（vault 级持久化，见 /api/quick-access）
+  quickRenamingId: null,
   assetMenuCtx: null,
   mapItemMenuCtx: null,
   lightboxSrc: '',
@@ -397,10 +411,26 @@ function folderBaseName(p) {
   return s.split(/[\\/]+/).filter(Boolean).pop() || s;
 }
 
-/** 在系统资源管理器中打开文件夹资源（只打开位置，不复制文件）；失败提示原因，系统没弹出资源管理器时复制路径兜底 */
+/** 在系统资源管理器中打开文件夹资源（只打开位置，不复制文件）；桌面版优先走主进程 IPC 直开（更快） */
 async function openFolderResource(item) {
   const p = folderPathOf(item);
   if (!p) { toast('这个文件夹资源还没有填写路径（右键可编辑位置）', 3200); return; }
+  const desktop = window.neuronDesktop;
+  if (desktop?.isDesktop && typeof desktop.openFolderPath === 'function') {
+    try {
+      const r = await desktop.openFolderPath(p);
+      if (r?.ok) { toast('已在资源管理器中打开：' + (r.path || p), 2200); return; }
+      const code = r?.code || '';
+      if (code === 'ENOENT') { toast('文件夹不存在（可能已被移动 / 删除，或磁盘未连接）：' + (r?.path || p), 5200); return; }
+      if (code === 'ENOTDIR') { toast('这个路径是一个文件，不是文件夹：' + (r?.path || p), 4200); return; }
+      if (code === 'EINVAL') { toast('文件夹路径无效：' + (r?.error || p), 4200); return; }
+      // EOPEN：系统没有弹出资源管理器时复制路径兜底
+      const fallback = r?.path || p;
+      const ok = await copyText(fallback);
+      toast(ok ? '系统没有弹出资源管理器，已复制文件夹路径：' + fallback : '打开文件夹失败：' + (r?.error || '未知错误'), 6000);
+      return;
+    } catch { /* IPC 异常时回退到本地 HTTP 接口 */ }
+  }
   try {
     const res = await fetch('/api/folder/open', {
       method: 'POST',
@@ -419,6 +449,437 @@ async function openFolderResource(item) {
   } catch (err) {
     toast('打开文件夹失败：' + (err?.message || err), 4200);
   }
+}
+
+// ============================================================
+// 顶栏「快捷访问」：全局文件夹书签（vault 级持久化；只存路径，不复制文件）
+// 单击打开；右键菜单打开 / 重命名 / 复制路径 / 移除；拖动排序；拖出快捷栏即移除；
+// 把节点文件夹卡片 / 右侧文件夹行（或桌面版从资源管理器拖入文件夹）拖到顶栏即可添加；
+// 条目多到一行放不下时出现左右滚动按钮。
+// ============================================================
+const QUICK_FOLDER_MIME = 'application/x-weave-folder';
+const QUICK_ITEM_MIME = 'application/x-weave-quick';
+let quickDragId = null;
+let quickDragDropInside = false;
+let quickArrowTimer = null;
+
+function quickAccessItem(id) {
+  return (state.quickAccess || []).find((it) => it.id === id) || null;
+}
+
+async function loadQuickAccess() {
+  try {
+    const r = await api('/api/quick-access');
+    state.quickAccess = Array.isArray(r?.items) ? r.items : [];
+  } catch { /* 读取失败：保持空列表，不阻塞启动 */ }
+  renderQuickAccess();
+}
+
+async function refreshQuickAccess() {
+  try {
+    const r = await api('/api/quick-access');
+    if (Array.isArray(r?.items)) { state.quickAccess = r.items; renderQuickAccess(); }
+  } catch { /* ignore */ }
+}
+
+async function quickAccessOp(op) {
+  try {
+    const r = await api('/api/quick-access', jsonOptions('POST', op));
+    if (Array.isArray(r?.items)) { state.quickAccess = r.items; renderQuickAccess(); }
+    return r;
+  } catch (err) {
+    toast(err?.message || '快捷访问操作失败', 3600);
+    return null;
+  }
+}
+
+async function addToQuickAccess({ path: folderPath, name } = {}) {
+  const pathText = String(folderPath || '').trim();
+  if (!pathText) return null;
+  const r = await quickAccessOp({ action: 'add', path: pathText, name: String(name || '').trim() });
+  if (!r) return null;
+  const label = r.item?.name || String(name || '').trim() || folderBaseName(pathText) || pathText;
+  if (r.existed) toast('快捷访问里已经有这个文件夹：' + label, 2800);
+  else toast('已添加到顶部快捷访问：' + label, 2600);
+  return r;
+}
+
+async function removeQuickItem(id, { dragOut = false } = {}) {
+  const item = quickAccessItem(id);
+  if (!item) return;
+  const r = await quickAccessOp({ action: 'remove', id });
+  if (r) toast((dragOut ? '已拖出快捷栏并从快捷访问移除：' : '已从快捷访问移除：') + item.name + '（硬盘文件夹不动）', 3000);
+  else refreshQuickAccess();
+}
+
+async function moveQuickBy(id, delta) {
+  const arr = state.quickAccess || [];
+  const from = arr.findIndex((x) => x.id === id);
+  const to = from + delta;
+  if (from < 0 || to < 0 || to >= arr.length) return;
+  const ids = arr.map((x) => x.id);
+  const [mid] = ids.splice(from, 1);
+  ids.splice(to, 0, mid);
+  await quickAccessOp({ action: 'reorder', ids });
+}
+
+function quickUpdateArrowsLater() {
+  clearTimeout(quickArrowTimer);
+  quickArrowTimer = setTimeout(updateQuickArrows, 0);
+  setTimeout(updateQuickArrows, 120);
+}
+
+function updateQuickArrows() {
+  const bar = els.quickBar;
+  const list = els.quickList;
+  if (!bar || !list) return;
+  const maxScroll = Math.max(0, list.scrollWidth - list.clientWidth);
+  const hasOverflow = maxScroll > 2;
+  bar.classList.toggle('has-overflow', hasOverflow);
+  bar.classList.toggle('can-left', list.scrollLeft > 1);
+  bar.classList.toggle('can-right', hasOverflow && list.scrollLeft < maxScroll - 1);
+  if (els.quickPrev) {
+    els.quickPrev.classList.toggle('hidden', !hasOverflow);
+    els.quickPrev.disabled = list.scrollLeft <= 1;
+  }
+  if (els.quickNext) {
+    els.quickNext.classList.toggle('hidden', !hasOverflow);
+    els.quickNext.disabled = list.scrollLeft >= maxScroll - 1;
+  }
+}
+
+function openQuickMenu(item, x, y) {
+  if (!els.quickMenu || !item) return;
+  closeImgMenu();
+  closeMediaRowMenu();
+  closeAssetMenu();
+  closeFolderMenu();
+  closeQuickMenu();
+  state.quickMenuCtx = item;
+  els.quickMenu.classList.remove('hidden');
+  const rect = els.quickMenu.getBoundingClientRect();
+  els.quickMenu.style.left = Math.max(8, Math.min(x, window.innerWidth - rect.width - 8)) + 'px';
+  els.quickMenu.style.top = Math.max(8, Math.min(y, window.innerHeight - rect.height - 8)) + 'px';
+}
+
+function closeQuickMenu() {
+  els.quickMenu?.classList.add('hidden');
+  state.quickMenuCtx = null;
+}
+
+/** 快捷条目行内改名：双击？不——右键菜单 / F2 进入，Enter 或失焦保存，Esc 取消 */
+function startQuickRename(id) {
+  const item = quickAccessItem(id);
+  if (!item) return;
+  const chip = [...(els.quickList?.querySelectorAll('.qa-chip') || [])].find((c) => c.dataset.id === id);
+  if (!chip || chip.dataset.editing === '1') return;
+  const nameSpan = chip.querySelector('.qa-name');
+  if (!nameSpan) return;
+  chip.dataset.editing = '1';
+  chip.draggable = false;
+  const input = document.createElement('input');
+  input.className = 'qa-rename';
+  input.type = 'text';
+  input.maxLength = 60;
+  input.value = item.name || '';
+  input.setAttribute('aria-label', '重命名快捷访问：' + (item.name || ''));
+  nameSpan.style.display = 'none';
+  chip.appendChild(input);
+  input.focus();
+  input.select();
+  let finished = false;
+  const restore = () => {
+    chip.dataset.editing = '';
+    chip.draggable = true;
+    try { input.remove(); } catch { /* ignore */ }
+    nameSpan.style.display = '';
+  };
+  const finish = async (commit) => {
+    if (finished) return;
+    finished = true;
+    const next = input.value.replace(/\s+/g, ' ').trim();
+    if (!commit || next === item.name) { restore(); return; }
+    if (!next) { restore(); toast('名称不能为空', 2600); return; }
+    const r = await quickAccessOp({ action: 'rename', id, name: next });
+    if (!r) restore(); // 成功时 renderQuickAccess 已重建 DOM
+  };
+  input.addEventListener('click', (e) => e.stopPropagation());
+  input.addEventListener('mousedown', (e) => e.stopPropagation());
+  input.addEventListener('keydown', (e) => {
+    e.stopPropagation();
+    if (e.key === 'Enter') { e.preventDefault(); finish(true); }
+    else if (e.key === 'Escape') { e.preventDefault(); finish(false); }
+  });
+  input.addEventListener('blur', () => { finish(true); });
+}
+
+/** 节点文件夹卡片 / 右侧文件夹行开始拖动：写入自定义 MIME，拖到顶栏快捷访问即可添加 */
+function startFolderResourceDrag(e, item) {
+  const p = folderPathOf(item);
+  if (!p) return;
+  const payload = JSON.stringify({ path: p, name: String(item?.name || '').trim() || folderBaseName(p) || '文件夹' });
+  try {
+    e.stopPropagation();
+    e.dataTransfer.effectAllowed = 'copy';
+    e.dataTransfer.setData(QUICK_FOLDER_MIME, payload);
+  } catch { /* ignore */ }
+}
+
+function quickDragTypes(e) {
+  try { return [...(e.dataTransfer?.types || [])]; } catch { return []; }
+}
+
+function isQuickAcceptDrag(e) {
+  const types = quickDragTypes(e);
+  return types.includes(QUICK_ITEM_MIME) || types.includes(QUICK_FOLDER_MIME) || types.includes('Files');
+}
+
+function quickInsertIndexAt(clientX) {
+  const chips = [...(els.quickList?.querySelectorAll('.qa-chip') || [])];
+  for (let i = 0; i < chips.length; i++) {
+    const r = chips[i].getBoundingClientRect();
+    if (clientX < r.left + r.width / 2) return i;
+  }
+  return chips.length;
+}
+
+function markQuickDropIndex(idx) {
+  const list = els.quickList;
+  if (!list) return;
+  const chips = [...list.querySelectorAll('.qa-chip')];
+  chips.forEach((c, i) => c.classList.toggle('drop-before', i === idx));
+  list.classList.toggle('drop-end', chips.length > 0 && idx >= chips.length);
+}
+
+function clearQuickDropIndicator() {
+  const list = els.quickList;
+  if (!list) return;
+  list.querySelectorAll('.qa-chip.drop-before').forEach((c) => c.classList.remove('drop-before'));
+  list.classList.remove('drop-end');
+}
+
+function clearQuickDragState() {
+  els.quickList?.querySelector('.qa-dragging')?.classList.remove('qa-dragging');
+  els.quickBar?.classList.remove('is-drop-target');
+  clearQuickDropIndicator();
+  quickDragId = null;
+  quickDragDropInside = false;
+}
+
+function onQuickChipDragStart(e) {
+  const chip = e.currentTarget;
+  const id = chip?.dataset?.id || '';
+  if (!chip || chip.dataset.editing === '1' || !quickAccessItem(id)) { e.preventDefault(); return; }
+  quickDragId = id;
+  quickDragDropInside = false;
+  try {
+    e.dataTransfer.effectAllowed = 'move';
+    e.dataTransfer.setData(QUICK_ITEM_MIME, id);
+  } catch { /* ignore */ }
+  chip.classList.add('qa-dragging');
+}
+
+function onQuickChipDragEnd(e) {
+  const id = quickDragId;
+  const inside = quickDragDropInside;
+  clearQuickDragState();
+  if (!id || inside) return;
+  // 没有落在快捷栏内：指针在栏外松手 = 拖出移除（例如往下拖出顶栏）
+  const rect = els.quickBar?.getBoundingClientRect();
+  const x = Number(e.clientX);
+  const y = Number(e.clientY);
+  const outside = !rect || x < rect.left || x > rect.right || y < rect.top || y > rect.bottom;
+  if (outside) removeQuickItem(id, { dragOut: true });
+}
+
+function buildQuickChip(item) {
+  const chip = document.createElement('div');
+  chip.className = 'qa-chip';
+  chip.dataset.id = item.id;
+  chip.setAttribute('role', 'listitem');
+  chip.tabIndex = 0;
+  chip.draggable = true;
+  chip.title = `${item.name}\n${item.path}\n单击：在资源管理器中打开 · 右键：改名 / 复制路径 / 移除 · 拖动：调整顺序；拖出快捷栏即移除`;
+  const ico = wi('folder', 'no-mr');
+  ico.classList.add('qa-ico');
+  chip.appendChild(ico);
+  const name = document.createElement('span');
+  name.className = 'qa-name';
+  name.textContent = item.name || folderBaseName(item.path) || '文件夹';
+  chip.appendChild(name);
+  chip.addEventListener('click', (e) => {
+    if (chip.dataset.editing === '1' || e.target.closest?.('.qa-rename')) return;
+    openFolderResource(item);
+  });
+  chip.addEventListener('contextmenu', (e) => {
+    e.preventDefault();
+    e.stopPropagation();
+    openQuickMenu(item, e.clientX, e.clientY);
+  });
+  chip.addEventListener('keydown', (e) => {
+    if (chip.dataset.editing === '1' || e.target.closest?.('.qa-rename')) return;
+    if (e.key === 'Enter') { e.preventDefault(); openFolderResource(item); }
+    else if (e.key === 'F2') { e.preventDefault(); startQuickRename(item.id); }
+    else if (e.key === 'Delete' || e.key === 'Backspace') { e.preventDefault(); removeQuickItem(item.id); }
+    else if (e.key === 'ArrowLeft') { e.preventDefault(); moveQuickBy(item.id, -1); }
+    else if (e.key === 'ArrowRight') { e.preventDefault(); moveQuickBy(item.id, 1); }
+  });
+  chip.addEventListener('dragstart', onQuickChipDragStart);
+  chip.addEventListener('dragend', onQuickChipDragEnd);
+  return chip;
+}
+
+function renderQuickAccess() {
+  const list = els.quickList;
+  if (!list) return;
+  list.textContent = '';
+  const items = Array.isArray(state.quickAccess) ? state.quickAccess : [];
+  list.classList.toggle('is-empty', items.length === 0);
+  if (!items.length) {
+    const hint = document.createElement('div');
+    hint.className = 'qa-empty';
+    hint.title = '把节点里的文件夹卡片 / 右侧文件夹行拖到这里；桌面版也可以把资源管理器里的文件夹直接拖进来';
+    hint.appendChild(wi('folder-plus', 'no-mr'));
+    const txt = document.createElement('span');
+    txt.textContent = '把文件夹卡片拖到这里，做快捷访问';
+    hint.appendChild(txt);
+    list.appendChild(hint);
+  } else {
+    items.forEach((item) => list.appendChild(buildQuickChip(item)));
+  }
+  quickUpdateArrowsLater();
+}
+
+function setupQuickAccessUI() {
+  const bar = els.quickBar;
+  const list = els.quickList;
+  if (!bar || !list) return;
+  const scrollQuick = (dir) => {
+    const step = Math.max(120, Math.round(list.clientWidth * 0.65));
+    list.scrollBy({ left: dir * step, behavior: 'smooth' });
+  };
+  els.quickPrev?.addEventListener('click', () => scrollQuick(-1));
+  els.quickNext?.addEventListener('click', () => scrollQuick(1));
+  list.addEventListener('scroll', () => updateQuickArrows());
+  // 鼠标纵向滚轮在快捷栏上 = 横向滚动
+  list.addEventListener('wheel', (e) => {
+    if (!bar.classList.contains('has-overflow')) return;
+    if (Math.abs(e.deltaY) <= Math.abs(e.deltaX)) return;
+    const before = list.scrollLeft;
+    list.scrollLeft += e.deltaY;
+    if (list.scrollLeft !== before) { e.preventDefault(); updateQuickArrows(); }
+  }, { passive: false });
+  if (typeof ResizeObserver !== 'undefined') {
+    try {
+      const ro = new ResizeObserver(() => updateQuickArrows());
+      ro.observe(bar);
+      ro.observe(list);
+    } catch { /* ignore */ }
+  }
+  window.addEventListener('resize', () => updateQuickArrows());
+
+  // ---------- 拖入 / 排序 / 拖出 ----------
+  bar.addEventListener('dragenter', (e) => {
+    if (!isQuickAcceptDrag(e)) return;
+    e.preventDefault();
+    bar.classList.add('is-drop-target');
+  });
+  bar.addEventListener('dragover', (e) => {
+    if (!isQuickAcceptDrag(e)) return;
+    e.preventDefault();
+    const types = quickDragTypes(e);
+    try { e.dataTransfer.dropEffect = types.includes(QUICK_ITEM_MIME) ? 'move' : 'copy'; } catch { /* ignore */ }
+    bar.classList.add('is-drop-target');
+    if (types.includes(QUICK_ITEM_MIME)) {
+      if (quickDragId) markQuickDropIndex(quickInsertIndexAt(e.clientX));
+      else clearQuickDropIndicator();
+    } else {
+      markQuickDropIndex((state.quickAccess || []).length);
+    }
+  });
+  bar.addEventListener('dragleave', (e) => {
+    if (e.relatedTarget && bar.contains(e.relatedTarget)) return;
+    bar.classList.remove('is-drop-target');
+    clearQuickDropIndicator();
+  });
+  bar.addEventListener('drop', async (e) => {
+    if (!isQuickAcceptDrag(e)) return;
+    e.preventDefault();
+    e.stopPropagation();
+    const dt = e.dataTransfer;
+    const types = quickDragTypes(e);
+    bar.classList.remove('is-drop-target');
+    clearQuickDropIndicator();
+    if (types.includes(QUICK_ITEM_MIME)) {
+      quickDragDropInside = true; // 在栏内松手 = 排序，不触发拖出移除
+      const id = dt?.getData(QUICK_ITEM_MIME) || quickDragId;
+      const arr = state.quickAccess || [];
+      const from = arr.findIndex((x) => x.id === id);
+      if (from < 0) return;
+      let to = quickInsertIndexAt(e.clientX);
+      if (to > from) to -= 1;
+      to = Math.max(0, Math.min(arr.length - 1, to));
+      if (to !== from) {
+        const ids = arr.map((x) => x.id);
+        const [mid] = ids.splice(from, 1);
+        ids.splice(to, 0, mid);
+        await quickAccessOp({ action: 'reorder', ids });
+      }
+      return;
+    }
+    if (types.includes(QUICK_FOLDER_MIME)) {
+      let payload = null;
+      try { payload = JSON.parse(dt?.getData(QUICK_FOLDER_MIME) || 'null'); } catch { payload = null; }
+      if (payload?.path) await addToQuickAccess({ path: payload.path, name: payload.name });
+      return;
+    }
+    if (types.includes('Files')) {
+      // 桌面版：从资源管理器直接把文件夹拖进快捷访问（用 getPathForFile 取真实绝对路径）
+      const files = [...(dt?.files || [])];
+      const desktop = window.neuronDesktop;
+      let added = 0;
+      for (const file of files.slice(0, 6)) {
+        let p = '';
+        try {
+          if (desktop?.isDesktop && typeof desktop.getPathForFile === 'function') p = String(desktop.getPathForFile(file) || '').trim();
+        } catch { p = ''; }
+        if (!p) continue;
+        try {
+          const res = await fetch('/api/folder/info?path=' + encodeURIComponent(p));
+          const info = await res.json().catch(() => ({}));
+          if (!res.ok || !info.exists || !info.isDirectory) continue;
+          const r = await addToQuickAccess({ path: info.path, name: String(file.name || '').trim() || info.name || folderBaseName(info.path) });
+          if (r) added++;
+        } catch { /* ignore */ }
+      }
+      if (!added && files.length) toast('只能把文件夹拖进快捷访问（普通文件不会添加）', 3200);
+    }
+  });
+
+  // ---------- 快捷条目右键菜单 ----------
+  els.quickMenu?.addEventListener('mousedown', (e) => { e.preventDefault(); e.stopPropagation(); });
+  els.qmOpen?.addEventListener('click', () => {
+    const item = state.quickMenuCtx;
+    closeQuickMenu();
+    if (item) openFolderResource(item);
+  });
+  els.qmRename?.addEventListener('click', () => {
+    const item = state.quickMenuCtx;
+    closeQuickMenu();
+    if (item) startQuickRename(item.id);
+  });
+  els.qmCopy?.addEventListener('click', async () => {
+    const item = state.quickMenuCtx;
+    closeQuickMenu();
+    if (!item) return;
+    const ok = await copyText(item.path);
+    toast(ok ? '已复制文件夹路径：' + item.path : '文件夹路径：' + item.path, ok ? 4000 : 6000);
+  });
+  els.qmRemove?.addEventListener('click', () => {
+    const item = state.quickMenuCtx;
+    closeQuickMenu();
+    if (item) removeQuickItem(item.id);
+  });
 }
 
 // ---------------- 资料统一交互入口（规则全部来自 /static/materials.js 注册表） ----------------
@@ -2707,9 +3168,10 @@ function renderMediaSection(node) {
     row.appendChild(remove);
     // 右侧附件行：单击 / Shift+单击都在资料窗口内置查看 / 播放；文件夹资源单击 = 用系统资源管理器打开
     row.title = isFolder
-      ? materialInteractionHint(item) + ' · 路径：' + folderPathOf(item) + ' · 右键：更多'
+      ? materialInteractionHint(item) + ' · 路径：' + folderPathOf(item) + ' · 可拖到顶部「快捷访问」 · 右键：更多'
       : '单击 / Shift+单击：在资料窗口查看 / 播放 · 右键：用系统默认程序打开 / 移除';
-    row.draggable = false;
+    row.draggable = isFolder;
+    if (isFolder) row.addEventListener('dragstart', (e) => startFolderResourceDrag(e, item));
     row.addEventListener('click', (e) => { e.preventDefault(); if (isFolder) openFolderResource(item); else openMediaItem(item); });
     row.addEventListener('contextmenu', (e) => {
       e.preventDefault();
@@ -2729,6 +3191,7 @@ function openMediaRowMenu(ctx, x, y) {
   closeImgMenu();
   closeAssetMenu();
   closeFolderMenu();
+  closeQuickMenu();
   state.mediaRowMenuCtx = ctx;
   const isUrl = ctx.item.kind === 'url';
   if (els.mrExternal) {
@@ -2760,6 +3223,7 @@ function openAssetMenu(ctx, x, y) {
   closeImgMenu();
   closeMediaRowMenu();
   closeFolderMenu();
+  closeQuickMenu();
   state.assetMenuCtx = ctx;
   const item = ctx.item;
   const isUrl = item.kind === 'url';
@@ -2792,6 +3256,7 @@ function openFolderMenu(ctx, x, y) {
   closeImgMenu();
   closeMediaRowMenu();
   closeAssetMenu();
+  closeQuickMenu();
   state.folderMenuCtx = ctx;
   els.folderMenu.classList.remove('hidden');
   const rect = els.folderMenu.getBoundingClientRect();
@@ -3613,6 +4078,7 @@ function openImgMenu(ctx, x, y) {
   closeMediaRowMenu();
   closeAssetMenu();
   closeFolderMenu();
+  closeQuickMenu();
   updateEditMenuLabels();
   const local = isLocalAssetUrl(ctx?.src);
   els.imLocate?.classList.toggle('hidden', !local);
@@ -3757,6 +4223,64 @@ function fitEditBoxToNode() {
   if (!box.classList.contains('ml-edit-inline')) box.classList.add('ml-edit-inline');
   const w = Math.round(tpc.offsetWidth);
   if (w > 0 && Math.abs((parseFloat(box.style.width) || 0) - w) > 0.5) box.style.width = w + 'px';
+}
+
+// ---------------- 编辑节点文字时实时自适应节点大小 ----------------
+// MindElixir 进入编辑会把节点里的 .text 变透明，再在上面绝对定位一个 #input-box；
+// 卡片宽度 / 高度仍按旧文字算，所以输入过程中节点不会跟着变，要等 Enter / 失焦提交才调整。
+// 这里边输入边把草稿同步回隐藏的 .text，让 flex 布局即时重排；下一帧对齐编辑框宽度并重画连线。
+let liveEditFrame = 0;
+function restoreEditPreview(tpc) {
+  if (!tpc) return;
+  const textEl = tpc.querySelector(':scope > .text');
+  if (textEl) {
+    textEl.textContent = String(tpc.nodeObj?.topic ?? '');
+    delete textEl.dataset.mlRich;
+    renderRichInto(textEl, tpc.nodeObj);
+  }
+  tpc.classList.toggle('has-text', Boolean(String(tpc.nodeObj?.topic ?? '').trim()));
+}
+
+function syncEditLiveResize() {
+  const box = document.getElementById('input-box');
+  if (!box || !state.editingNodeId) return;
+  const tpc = findNodeElement(state.editingNodeId);
+  if (!tpc) return;
+  const textEl = tpc.querySelector(':scope > .text');
+  if (!textEl) return;
+  const raw = String(box.innerText ?? '').replace(/\u00a0/g, ' ');
+  const text = raw.trim();
+  if (textEl.textContent !== text) {
+    textEl.textContent = text;
+    delete textEl.dataset.mlRich; // 草稿是纯文本，别留下旧的富文本签名
+  }
+  const hasText = Boolean(text);
+  if (tpc.classList.contains('has-text') !== hasText) tpc.classList.toggle('has-text', hasText);
+  if (liveEditFrame) return;
+  liveEditFrame = requestAnimationFrame(() => {
+    liveEditFrame = 0;
+    if (!document.getElementById('input-box')) return;
+    fitEditBoxToNode();
+    try { mind?.linkDiv?.(); } catch { /* ignore */ }
+  });
+}
+
+function setupEditLiveResize() {
+  if (typeof document === 'undefined') return;
+  const onEdit = (e) => {
+    if (!e.target || e.target.id !== 'input-box') return;
+    syncEditLiveResize();
+  };
+  document.addEventListener('input', onEdit, true);
+  document.addEventListener('compositionupdate', onEdit, true);
+  // 失焦发生在库的 blur 处理器之前（捕获阶段）：先把卡片文字恢复成真实内容
+  // （提交成功时库随后会写入新文字；Esc 取消 / 没改动时就不会残留草稿预览）
+  document.addEventListener('blur', (e) => {
+    const box = e.target;
+    if (!(box instanceof Element) || box.id !== 'input-box') return;
+    const tpc = state.editingNodeId ? findNodeElement(state.editingNodeId) : null;
+    restoreEditPreview(tpc);
+  }, true);
 }
 
 function syncImageResizer() {
@@ -5351,10 +5875,14 @@ function renderNodeMedia(el, node) {
       // 文档 / 文件夹 / 其它（含以后扩展的）资料类型：统一附件卡片；单击 / Shift+单击按注册表策略
       const chip = make('div', 'ml-doc-chip');
       const isFolder = def.kind === 'folder';
-      if (isFolder) chip.classList.add('ml-folder-card');
+      if (isFolder) {
+        chip.classList.add('ml-folder-card');
+        chip.draggable = true; // 可拖到顶栏「快捷访问」
+        chip.addEventListener('dragstart', (e) => startFolderResourceDrag(e, item));
+      }
       chip.__mlItem = item;
       chip.title = isFolder
-        ? materialInteractionHint(item) + ' · 路径：' + folderPathOf(item) + ' · 右键：编辑位置 / 复制路径 / 移除'
+        ? materialInteractionHint(item) + ' · 路径：' + folderPathOf(item) + ' · 拖到顶部「快捷访问」可固定 · 右键：更多'
         : materialInteractionHint(item) + ' · 右键：默认程序打开 / 更多：' + (item.name || '');
       chip.appendChild(mediaWiEl(item));
       chip.appendChild(make('span', 'ml-name', isFolder ? (item.name || folderBaseName(folderPathOf(item)) || '文件夹') : (item.name || mediaLabel(item))));
@@ -6459,17 +6987,20 @@ async function runGlobalSearch() {
   if (!q) { showRecentSearches(); return; }
   const terms = searchTermsOf(q);
   try {
-    const { results } = await api('/api/search?q=' + encodeURIComponent(q));
+    const { results = [], folders = [] } = await api('/api/search?q=' + encodeURIComponent(q));
     if (seq !== searchSeq) return;
     els.searchResults.innerHTML = '';
     resetSearchEntries('results');
-    if (!results.length) {
+    // 文件夹资源命中单独成组（不受 100 条标题命中上限影响）→ 节点主列表里不再重复显示
+    const regular = results.filter((r) => r.field !== 'folder');
+    const total = folders.length + regular.length;
+    if (!total) {
       const item = make('div', 'search-item search-empty');
       item.appendChild(make('div', 'si-meta', '没有找到匹配的节点（可以试更短的关键词，或用空格分开多个词；也支持 tag:标签 · in:图名 · -排除 · "短语" · OR）'));
       els.searchResults.appendChild(item);
     } else {
       const head = make('div', 'search-head');
-      head.appendChild(make('span', 'search-count', `找到 ${results.length}${results.length >= 100 ? '+' : ''} 个节点`));
+      head.appendChild(make('span', 'search-count', `找到 ${total}${(results.length >= 100 || folders.length >= 20) ? '+' : ''} 个节点`));
       head.appendChild(make('span', 'search-keys', '方向键选择 · Enter 打开 · Shift+Enter 新窗口'));
       els.searchResults.appendChild(head);
       const pickHit = (r, shiftKey = false) => {
@@ -6479,7 +7010,57 @@ async function runGlobalSearch() {
         if (shiftKey) openRefWindow({ mapId: r.mapId, nodeId: r.nodeId });
         else jumpTo(r.mapId, r.nodeId);
       };
-      results.forEach((r) => {
+      // 顶部「文件夹」分组：命中节点里文件夹卡片 / 右侧文件夹行的名称或硬盘路径
+      if (folders.length) {
+        const group = make('div', 'search-group search-folder-group');
+        const gTitle = make('div', 'search-group-title');
+        gTitle.appendChild(wi('folder', 'no-mr'));
+        const gLabel = document.createElement('span');
+        gLabel.textContent = `文件夹资源（${folders.length}）`;
+        gTitle.appendChild(gLabel);
+        const gSub = document.createElement('span');
+        gSub.className = 'search-group-sub';
+        gSub.textContent = '名称 / 路径命中宿主节点';
+        gTitle.appendChild(gSub);
+        group.appendChild(gTitle);
+        folders.forEach((r) => {
+          const item = make('div', 'search-item search-folder-hit');
+          item.setAttribute('role', 'option');
+          item.dataset.mapId = r.mapId || '';
+          item.dataset.nodeId = r.nodeId || '';
+          const all = (Array.isArray(r.folders) ? r.folders : []).filter((f) => f && (f.name || f.path));
+          const matched = all.filter((f) => terms.some((t) => `${f.name || ''} ${f.path || ''}`.toLowerCase().includes(t)));
+          const shown = matched.length ? matched : all;
+          const first = shown[0] || { name: '', path: '' };
+          const title = make('div', 'si-topic');
+          title.appendChild(wi('folder', 'no-mr'));
+          const nameSpan = make('span', 'si-folder-name-text');
+          appendHighlighted(nameSpan, first.name || folderBaseName(first.path) || '文件夹', terms);
+          title.appendChild(nameSpan);
+          title.appendChild(make('span', 'badge note', '文件夹命中'));
+          item.appendChild(title);
+          if (first.path) {
+            const pathEl = make('div', 'si-folder-path');
+            appendHighlighted(pathEl, first.path, terms);
+            item.appendChild(pathEl);
+          }
+          if (shown.length > 1) {
+            const more = make('div', 'si-folder-extra');
+            more.textContent = `同一节点还有 ${shown.length - 1} 个匹配文件夹：` + shown.slice(1, 3).map((f) => f.name || folderBaseName(f.path)).join(' / ');
+            item.appendChild(more);
+          }
+          const meta = make('div', 'si-meta');
+          meta.textContent = `所在节点：${r.topic || '（空主题）'} · ${r.mapTitle || ''}`;
+          item.appendChild(meta);
+          item.title = '点击跳转到挂了这张文件夹卡片的节点 · Shift+点击在新窗口打开';
+          item.draggable = false;
+          item.addEventListener('click', (e) => pickHit(r, e.shiftKey));
+          group.appendChild(item);
+          searchEntries.push({ el: item, pick: (shiftKey) => pickHit(r, shiftKey) });
+        });
+        els.searchResults.appendChild(group);
+      }
+      regular.forEach((r) => {
         const item = make('div', 'search-item');
         item.setAttribute('role', 'option');
         const title = make('div', 'si-topic');
@@ -6488,7 +7069,6 @@ async function runGlobalSearch() {
         title.appendChild(topicSpan);
         if (r.field === 'tag') title.appendChild(make('span', 'badge note', '标签命中'));
         else if (r.field === 'note') title.appendChild(make('span', 'badge note', '备注命中'));
-        else if (r.field === 'folder') title.appendChild(make('span', 'badge note', '文件夹命中'));
         else title.appendChild(make('span', 'badge', '标题命中'));
         item.appendChild(title);
         item.appendChild(make('div', 'si-meta', r.mapTitle));
@@ -6678,6 +7258,7 @@ function openMapItemMenu(meta, x, y) {
   closeMediaRowMenu();
   closeAssetMenu();
   closeFolderMenu();
+  closeQuickMenu();
   state.mapItemMenuCtx = meta;
   els.mapItemMenu.classList.remove('hidden');
   const rect = els.mapItemMenu.getBoundingClientRect();
@@ -10816,6 +11397,12 @@ function bindEvents() {
     const ok = await copyText(p);
     toast(ok ? '已复制文件夹路径：' + p : '文件夹路径：' + p, ok ? 4000 : 6000);
   });
+  els.fldPin?.addEventListener('click', async () => {
+    const ctx = state.folderMenuCtx;
+    closeFolderMenu();
+    if (!ctx?.item) return;
+    await addToQuickAccess({ path: folderPathOf(ctx.item), name: ctx.item.name || folderBaseName(folderPathOf(ctx.item)) });
+  });
   els.fldEdit?.addEventListener('click', () => {
     const ctx = state.folderMenuCtx;
     closeFolderMenu();
@@ -11010,6 +11597,7 @@ function bindEvents() {
     if (!e.target.closest('#mediaRowMenu')) closeMediaRowMenu();
     if (!e.target.closest('#assetMenu')) closeAssetMenu();
     if (!e.target.closest('#folderMenu')) closeFolderMenu();
+    if (!e.target.closest('#quickMenu')) closeQuickMenu();
     if (!e.target.closest('#mapItemMenu')) closeMapItemMenu();
     if (!e.target.closest('.ml-ctx-flyout') && !e.target.closest('.ml-ctx-sub')) hideCtxFlyoutNow();
   });
@@ -11033,6 +11621,7 @@ function bindEvents() {
       closeMediaRowMenu();
       closeAssetMenu();
       closeFolderMenu();
+      closeQuickMenu();
       closeMindMenu();
       hideSearchResults();
       return;
@@ -11260,6 +11849,7 @@ function bindEvents() {
       else if (!els.urlModal.classList.contains('hidden')) closeUrlModal();
       else if (!folderModalEls().modal?.classList.contains('hidden')) closeFolderModal();
       else if (els.folderMenu && !els.folderMenu.classList.contains('hidden')) closeFolderMenu();
+      else if (els.quickMenu && !els.quickMenu.classList.contains('hidden')) closeQuickMenu();
       else if (!els.richMenu.classList.contains('hidden')) closeRichMenu();
       else if (!els.imgMenu.classList.contains('hidden')) closeImgMenu();
       else if (els.mediaRowMenu && !els.mediaRowMenu.classList.contains('hidden')) closeMediaRowMenu();
@@ -11466,6 +12056,8 @@ function setupSync() {
     } else if (msg.type === 'templates-changed') {
       customTemplatesCache = null;
       if (templateMenuEl) { closeTemplateMenu(); openTemplateMenu(); }
+    } else if (msg.type === 'quick-access-changed') {
+      refreshQuickAccess();
     } else if (msg.type === 'vault-changed') {
       // 知识库文件夹被切换 / 迁移：整个窗口换到新的知识库
       if (window.__weaveVaultReloading) return;
@@ -11489,6 +12081,7 @@ async function boot() {
   setupWindowChannel();
   setupLiveDraftSync();
   setupEmptyTopicCommit();
+  setupEditLiveResize();
   setupEditEndWatch();
   setupBadgeMenuDismiss();
   startBadgeTick();
@@ -11504,10 +12097,12 @@ async function boot() {
   setupTemplateMenuUI();
   setupVaultLocationUI();
   setupFolderModalUI();
+  setupQuickAccessUI();
   setupHelpMenuUI();
   setupMapItemMenuUI();
   setupSidebarUI();
   loadVaultInfo();
+  loadQuickAccess();
   checkVaultHealth();
   try {
     await loadMaps();
