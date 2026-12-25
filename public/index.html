@@ -115,13 +115,14 @@
                 <input id="imageFileInput" type="file" accept="image/png,image/jpeg,image/gif,image/webp,image/svg+xml,image/bmp" hidden>
               </div>
               <div class="field">
-                <div class="label" data-tip="视频：mp4 / webm / m4v / mov / mkv / ts / m2ts / mts / avi / wmv / flv / ogv / 3gp / mpg / mpeg（部分格式自动转 mp4 播放）；音频：mp3 / wav / m4a / aac / ogg / flac / opus；文档：Markdown / TXT / PDF / Word(.docx) / 旧版 .doc。也可把文件拖到节点上。单击节点里的音视频：原位播放 / 放大；Shift+单击或点展开按钮：进资料窗口；文档单击在资料窗口阅读；右键 = 更多菜单。">视频 / 音频与文档</div>
+                <div class="label" data-tip="视频：mp4 / webm / m4v / mov / mkv / ts / m2ts / mts / avi / wmv / flv / ogv / 3gp / mpg / mpeg（部分格式自动转 mp4 播放）；音频：mp3 / wav / m4a / aac / ogg / flac / opus；文档：Markdown / TXT / PDF / Word(.docx) / 旧版 .doc；文件夹位置：硬盘上任意文件夹的绝对路径（只存位置、不复制文件）。也可把文件 / 文件夹（桌面版）拖到节点上。单击节点里的音视频：原位播放 / 放大；Shift+单击或点展开按钮：进资料窗口；文档单击在资料窗口阅读；文件夹单击直接用资源管理器打开；右键 = 更多菜单。">视频 / 音频 / 文档 / 文件夹</div>
                 <div id="mediaList" class="media-list"></div>
                 <div class="media-actions">
                   <button id="btnPickVideo" class="btn small" type="button" data-tip="添加视频（mp4 / webm / mov / mkv / avi 等常见格式）；也可把视频文件拖到节点上">＋ 视频</button>
                   <button id="btnPickAudio" class="btn small" type="button" data-tip="添加音频（mp3 / wav / m4a / aac / ogg / flac / opus）；也可把音频文件拖到节点上">＋ 音频</button>
                   <button id="btnPickDoc" class="btn small" type="button" data-tip="添加文档（Markdown / TXT / PDF / DOCX / DOC）；也可把文件拖到节点上">＋ 文档</button>
                 </div>
+                <button id="btnAddFolder" class="btn small wide" type="button" data-tip="添加「文件夹位置」资源：填一个硬盘上的绝对路径（如 E:\Unity\项目），节点里会多一张文件夹卡片，单击直接用资源管理器打开这个文件夹；只存位置、不复制文件，一个节点可放多个。桌面版也可把文件夹从资源管理器直接拖到节点上。">＋ 文件夹位置（硬盘上的任意文件夹，单击用资源管理器打开）</button>
                 <button id="btnAddUrl" class="btn small wide" type="button" data-tip="支持 B 站视频页、YouTube 链接和 mp4 / webm 直链；会在节点里生成一张链接卡片（单击在资料窗口播放；右键用浏览器打开网页）。B 站短链 b23.tv 请先打开取完整链接。">＋ 外部视频链接（B站 / YouTube / 直链）</button>
                 <input id="videoFileInput" type="file" accept="video/*,.mp4,.webm,.m4v,.mov,.mkv,.ts,.m2ts,.mts,.avi,.wmv,.flv,.ogv,.ogg,.3gp,.mpg,.mpeg" hidden>
                 <input id="audioFileInput" type="file" accept="audio/*,.mp3,.wav,.m4a,.aac,.ogg,.flac,.opus" hidden>
@@ -221,6 +222,16 @@
       <div class="im-tip">打不开默认程序？用「打开文件所在位置」或「复制文件路径」手动找到文件再打开</div>
     </div>
 
+    <!-- 文件夹资源右键菜单（画布卡片 / 右侧附件行共用） -->
+    <div id="folderMenu" class="img-menu hidden" role="menu">
+      <button id="fldOpen" class="im-item" type="button"><span class="wi wi-folder"></span>在资源管理器中打开</button>
+      <button id="fldCopy" class="im-item" type="button"><span class="wi wi-copy"></span>复制文件夹路径</button>
+      <button id="fldEdit" class="im-item" type="button"><span class="wi wi-pencil"></span>编辑名称 / 位置…</button>
+      <div class="im-sep"></div>
+      <button id="fldRemove" class="im-item im-danger" type="button"><span class="wi wi-close"></span>移除文件夹</button>
+      <div class="im-tip">文件夹资源只保存硬盘上的位置（不复制文件）：单击卡片直接用资源管理器打开；移动硬盘请先连接再打开</div>
+    </div>
+
     <!-- 左侧库文件条目右键菜单 -->
     <div id="mapItemMenu" class="img-menu hidden" role="menu">
       <button id="miOpen" class="im-item" type="button"><span class="wi wi-folder"></span>打开这张知识图谱</button>
@@ -240,6 +251,32 @@
         <div class="url-actions">
           <button id="urlCancel" class="btn" type="button">取消</button>
           <button id="urlConfirm" class="btn primary" type="button">添加</button>
+        </div>
+      </div>
+    </div>
+
+    <!-- 添加 / 编辑文件夹资源（硬盘上的文件夹位置，单击用资源管理器打开） -->
+    <div id="folderModal" class="modal hidden" role="dialog" aria-label="文件夹位置资源">
+      <div class="modal-box folder-modal-box">
+        <div class="modal-head">
+          <span id="folderModalTitle">添加文件夹位置</span>
+          <button id="folderModalClose" class="icon-btn" type="button" title="关闭"><span class="wi wi-close no-mr"></span></button>
+        </div>
+        <div class="folder-field">
+          <label class="folder-label" for="folderNameInput">显示名称（可选）</label>
+          <input id="folderNameInput" class="folder-input" type="text" placeholder="留空就用文件夹名，例如 MyGame" autocomplete="off" spellcheck="false">
+        </div>
+        <div class="folder-field">
+          <label class="folder-label" for="folderPathInput">文件夹位置（硬盘上的完整路径）</label>
+          <div class="folder-path-row">
+            <input id="folderPathInput" class="folder-input" type="text" placeholder="例如 E:\Unity\Projects\MyGame（C / D / E 盘都可以）" autocomplete="off" spellcheck="false">
+            <button id="folderPickNative" class="btn small" type="button" title="用系统文件夹选择框挑一个文件夹">浏览…</button>
+          </div>
+        </div>
+        <div id="folderHint" class="folder-hint"></div>
+        <div class="url-actions">
+          <button id="folderCancel" class="btn" type="button">取消</button>
+          <button id="folderConfirm" class="btn primary" type="button">添加</button>
         </div>
       </div>
     </div>

@@ -103,6 +103,66 @@ function openWithDefaultApp(filePath, env = process.env) {
   }
 }
 
+// ============================================================
+// 文件夹资源（节点附件 kind:'folder'，只保存硬盘上的文件夹位置，不复制文件）
+// ============================================================
+// 把用户填的文件夹路径规范成绝对路径（去两端引号 / 支持 file:// 链接）；返回 { ok, path, name } 或 { ok:false, status, error }
+function normalizeFolderPath(raw) {
+  let s = String(raw ?? '').trim();
+  if (!s) return { ok: false, status: 400, error: '请填写文件夹的完整路径（例如 E:\\Unity\\项目）' };
+  if (s.length > 2048) return { ok: false, status: 400, error: '文件夹路径太长（最多 2048 个字符）' };
+  // 从资源管理器「复制文件地址」常带一对引号
+  if ((s.startsWith('"') && s.endsWith('"')) || (s.startsWith("'") && s.endsWith("'"))) s = s.slice(1, -1).trim();
+  if (/^file:\/\//i.test(s)) {
+    try { s = fileURLToPath(s); } catch { return { ok: false, status: 400, error: 'file:// 链接无法识别为文件夹路径' }; }
+  }
+  if (!s) return { ok: false, status: 400, error: '请填写文件夹的完整路径（例如 E:\\Unity\\项目）' };
+  if (process.platform === 'win32') {
+    const driveAbs = /^[a-zA-Z]:[\\/]/.test(s);
+    const uncAbs = /^\\\\[^\\/]+[\\/][^\\/]+/.test(s);
+    const deviceAbs = /^\\\\[?.][\\/]/.test(s);
+    if (!driveAbs && !uncAbs && !deviceAbs) {
+      return { ok: false, status: 400, error: '请填写以盘符开头的完整路径（例如 E:\\Unity\\项目 或 \\\\服务器\\共享\\文件夹）' };
+    }
+  } else if (!path.isAbsolute(s) || !s.startsWith('/')) {
+    return { ok: false, status: 400, error: '请填写以 / 开头的完整路径' };
+  }
+  const resolved = path.resolve(s);
+  return { ok: true, path: resolved, name: folderDisplayName(resolved) };
+}
+
+// 文件夹显示名：取最后一级目录名；磁盘根（如 E:\）退回盘符本身
+function folderDisplayName(p) {
+  const raw = String(p || '').replace(/[\\/]+$/, '');
+  return path.basename(raw) || raw || String(p || '文件夹');
+}
+
+// 探测路径：存在 / 是否为文件夹（路径不存在、盘符未连接都算不存在）
+function probeFolder(p) {
+  try {
+    const st = fs.statSync(p);
+    return { exists: true, isDirectory: st.isDirectory() };
+  } catch {
+    return { exists: false, isDirectory: false };
+  }
+}
+
+// 文件夹资源单击：用系统文件管理器打开这个文件夹（只打开位置，不读 / 不改文件；测试环境可用 MINDLINK_NO_OPEN / MINDLINK_NO_REVEAL 禁用）
+function openFolderInFileManager(dir, env = process.env) {
+  if (env.MINDLINK_NO_OPEN || env.MINDLINK_NO_REVEAL) return false;
+  try {
+    let child;
+    if (process.platform === 'win32') child = spawn('explorer.exe', [dir], { detached: true, stdio: 'ignore' });
+    else if (process.platform === 'darwin') child = spawn('open', [dir], { detached: true, stdio: 'ignore' });
+    else child = spawn('xdg-open', [dir], { detached: true, stdio: 'ignore' });
+    child.on('error', () => {});
+    child.unref();
+    return true;
+  } catch {
+    return false;
+  }
+}
+
 function sendJson(res, status, data) {
   const body = JSON.stringify(data);
   const headers = { 'Content-Type': 'application/json; charset=utf-8', 'Cache-Control': 'no-store' };
@@ -955,6 +1015,26 @@ export function createHttpServer(vault, options = {}) {
         return sendJson(res, 200, { ok: true, opened, file: m[1] });
       }
 
+      // ---------- 文件夹资源：校验 / 规范化路径（绝对路径、是否存在、是否为文件夹） ----------
+      if (method === 'GET' && pathname === '/api/folder/info') {
+        const norm = normalizeFolderPath(url.searchParams.get('path') || '');
+        if (!norm.ok) return sendJson(res, norm.status, { error: norm.error });
+        const st = probeFolder(norm.path);
+        return sendJson(res, 200, { ok: true, path: norm.path, name: norm.name, exists: st.exists, isDirectory: st.isDirectory });
+      }
+
+      // ---------- 文件夹资源：在系统资源管理器中打开这个文件夹（单击节点里的文件夹卡片） ----------
+      if (method === 'POST' && pathname === '/api/folder/open') {
+        const body = await readJson(req).catch(() => ({}));
+        const norm = normalizeFolderPath(body?.path || '');
+        if (!norm.ok) return sendJson(res, norm.status, { error: norm.error });
+        const st = probeFolder(norm.path);
+        if (!st.exists) return sendJson(res, 404, { error: '文件夹不存在：' + norm.path, exists: false, path: norm.path });
+        if (!st.isDirectory) return sendJson(res, 400, { error: '这个路径是一个文件，不是文件夹：' + norm.path, exists: true, isDirectory: false, path: norm.path });
+        const opened = openFolderInFileManager(norm.path);
+        return sendJson(res, 200, { ok: true, opened, path: norm.path, name: norm.name });
+      }
+
       // ---------- 备份导出 / 单文件另存 / 打开恢复 ----------
       if (method === 'GET' && pathname === '/api/export') {
         const mapId = url.searchParams.get('mapId') || null;
@@ -1076,4 +1156,4 @@ export function createHttpServer(vault, options = {}) {
   return server;
 }
 
-export { PUBLIC_DIR, VENDOR_DIR };
+export { PUBLIC_DIR, VENDOR_DIR, normalizeFolderPath };

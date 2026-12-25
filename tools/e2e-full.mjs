@@ -4790,6 +4790,222 @@ async function main() {
     }
   });
 
+  await step('C49', '文件夹资源（folder）：节点附件卡片 · 添加 / 编辑 / 移除 · 单击用系统资源管理器打开（失效给出原因）· 文件夹名称 / 路径进 Ctrl+K 全局搜索', async () => {
+    const created = await mutApi('/api/maps', jsonOpt('POST', { title: '文件夹资源测试', folder: '' }));
+    const tok = Math.random().toString(36).slice(2, 7).toUpperCase();
+    const dirA = path.join(tmpRoot, `工程_A_${tok}`);
+    const dirB = path.join(tmpRoot, `工程_B_${tok}`);
+    const dirC = path.join(tmpRoot, `素材_C_${tok}`);
+    const dirD = path.join(tmpRoot, `拖入工程_${tok}`);
+    for (const d of [dirA, dirB, dirC, dirD]) fs.mkdirSync(d, { recursive: true });
+    const nodeId = 'fldnode1';
+    await mutApi('/api/maps/' + created.id, jsonOpt('PUT', {
+      title: '文件夹资源测试',
+      data: { nodeData: { id: 'fldroot', topic: '项目入口', children: [
+        { id: nodeId, topic: '工程笔记（标题不含关键词）' },
+        { id: 'fldother', topic: '另一个节点' },
+      ] }, direction: 1 },
+      links: {},
+    }));
+    const folderMedia = async () => {
+      const rec = await apiMap(mutApi, created.id);
+      const findNode = (x) => {
+        if (!x) return null;
+        if (x.id === nodeId) return x;
+        for (const c of x.children || []) { const f = findNode(c); if (f) return f; }
+        return null;
+      };
+      const n = findNode(rec.data.nodeData);
+      return Array.isArray(n?.media) ? n.media.filter((m) => m.kind === 'folder') : [];
+    };
+    const p = await newPage(`${mutBase}/?mapId=${created.id}`);
+    try {
+      await p.waitForFunction(() => window.__mindlink && document.querySelectorAll('#map .me-tpc').length >= 3, { timeout: 20000 });
+      await p.evaluate(() => window.__dock?.reset?.()).catch(() => {});
+      await sleep(500);
+      // 选中测试节点
+      const nb = await p.evaluate((id) => { const el = [...document.querySelectorAll('#map .me-tpc')].find((x) => x.nodeObj?.id === id); if (!el) return null; const r = el.getBoundingClientRect(); return { x: r.left + r.width / 2, y: r.top + r.height / 2 }; }, nodeId);
+      assert(nb, '画布上找不到文件夹测试节点');
+      await p.mouse.click(nb.x, nb.y);
+      await sleep(350);
+      await p.waitForFunction(() => !document.getElementById('inspectorBody').classList.contains('hidden') && document.getElementById('btnAddFolder'), { timeout: 6000 });
+      const setFolderForm = async (dirPath, name) => {
+        await p.evaluate((pathVal, nameVal) => {
+          const pi = document.getElementById('folderPathInput');
+          const ni = document.getElementById('folderNameInput');
+          pi.value = pathVal; ni.value = nameVal;
+          pi.dispatchEvent(new Event('input', { bubbles: true }));
+          ni.dispatchEvent(new Event('input', { bubbles: true }));
+        }, dirPath, name);
+      };
+      const waitModal = async (open) => {
+        await p.waitForFunction((want) => !document.getElementById('folderModal').classList.contains('hidden') === want, { timeout: 5000 }, open);
+      };
+      const cardCenter = (name) => p.evaluate((nm) => { const c = [...document.querySelectorAll('#map .ml-folder-card')].find((x) => (x.textContent || '').includes(nm)); if (!c) return null; const r = c.getBoundingClientRect(); return { x: r.left + r.width / 2, y: r.top + r.height / 2 }; }, name);
+
+      // 1) 添加第一个文件夹资源：右侧「＋ 文件夹位置」→ 弹窗 → 路径 + 名称 → 落盘
+      await p.click('#btnAddFolder');
+      await waitModal(true);
+      assert((await p.$eval('#folderModalTitle', (e) => e.textContent.trim())) === '添加文件夹位置', '添加弹窗标题不对');
+      await setFolderForm(dirA, `Unity · 农场工程${tok}`);
+      await p.click('#folderConfirm');
+      await waitModal(false);
+      let fm = [];
+      for (let i = 0; i < 40; i++) { fm = await folderMedia(); if (fm.length === 1) break; await sleep(150); }
+      assert(fm.length === 1 && path.resolve(fm[0].url) === path.resolve(dirA) && fm[0].name === `Unity · 农场工程${tok}`, '文件夹资源未正确落盘：' + JSON.stringify(fm));
+
+      // 2) 画布卡片：clay 文件夹图标 + 自定义名 + 悬停提示带路径；右侧列表显示「文件夹 · 路径」
+      await p.waitForFunction((nm) => [...document.querySelectorAll('#map .ml-folder-card')].some((c) => (c.textContent || '').includes(nm)), { timeout: 8000 }, `Unity · 农场工程${tok}`);
+      const cardInfo = await p.evaluate((nm) => {
+        const c = [...document.querySelectorAll('#map .ml-folder-card')].find((x) => (x.textContent || '').includes(nm));
+        const wi = c?.querySelector('.media-wi .wi');
+        const row = document.querySelector('#mediaList .media-row-folder');
+        return { title: c?.title || '', bg: wi ? getComputedStyle(wi).backgroundImage : '', meta: row?.querySelector('.mr-meta')?.textContent || '', rowName: row?.querySelector('.mr-name')?.textContent || '' };
+      }, `Unity · 农场工程${tok}`);
+      assert(/在资源管理器中打开/.test(cardInfo.title) && cardInfo.title.includes(path.resolve(dirA)), '文件夹卡片悬停提示应含路径与交互说明：' + cardInfo.title);
+      assert(/ui-folder\.png/.test(cardInfo.bg), '文件夹卡片应使用 clay 文件夹图标：' + cardInfo.bg);
+      assert(cardInfo.meta === '文件夹 · ' + path.resolve(dirA) && cardInfo.rowName === `Unity · 农场工程${tok}`, '右侧列表应显示 文件夹 · 路径：' + JSON.stringify(cardInfo));
+
+      // 3) 单击卡片 → POST /api/folder/open（测试服务禁用弹窗 → opened:false → 兜底复制路径并提示）；Shift+单击同效
+      const cpos = await cardCenter(`Unity · 农场工程${tok}`);
+      assert(cpos, '画布上找不到文件夹卡片');
+      const respP = p.waitForResponse((r) => r.url().includes('/api/folder/open'), { timeout: 8000 });
+      await p.mouse.click(cpos.x, cpos.y);
+      const openResp = await respP;
+      const openData = await openResp.json();
+      assert(openResp.status() === 200 && openData.ok === true && openData.opened === false && path.resolve(openData.path) === path.resolve(dirA), '点击卡片应调用文件夹打开接口：' + JSON.stringify(openData));
+      await p.waitForFunction((dp) => (document.getElementById('toast')?.textContent || '').includes(dp), { timeout: 6000 }, path.resolve(dirA));
+      const respP2 = p.waitForResponse((r) => r.url().includes('/api/folder/open'), { timeout: 8000 });
+      await p.keyboard.down('Shift'); await p.mouse.click(cpos.x, cpos.y); await p.keyboard.up('Shift');
+      assert((await respP2).status() === 200, 'Shift+单击文件夹卡片也应走打开');
+
+      // 4) 右键卡片 → 文件夹菜单（4 项都带 clay 图标）→ 复制文件夹路径
+      await p.mouse.click(cpos.x, cpos.y, { button: 'right' });
+      await p.waitForFunction(() => !document.getElementById('folderMenu').classList.contains('hidden'), { timeout: 5000 });
+      const menuInfo = await p.evaluate(() => {
+        const v = (el) => { const r = el.getBoundingClientRect(); return r.width > 0 && r.height > 0; };
+        const btns = [...document.querySelectorAll('#folderMenu .im-item')].filter(v);
+        return { texts: btns.map((b) => (b.textContent || '').replace(/\s+/g, ' ').trim()), allWi: btns.every((b) => b.querySelector('.wi')), icons: btns.map((b) => getComputedStyle(b.querySelector('.wi')).backgroundImage) };
+      });
+      assert(menuInfo.texts.length === 4 && /在资源管理器中打开/.test(menuInfo.texts[0]) && /复制文件夹路径/.test(menuInfo.texts[1]) && /编辑名称 \/ 位置/.test(menuInfo.texts[2]) && /移除文件夹/.test(menuInfo.texts[3]) && menuInfo.allWi, '文件夹右键菜单不完整：' + JSON.stringify(menuInfo));
+      assert(menuInfo.icons.every((bg) => /ui-[a-z-]+\.png/.test(bg)), '文件夹右键菜单应全部带 clay 图标：' + JSON.stringify(menuInfo.icons));
+      await p.click('#fldCopy');
+      await p.waitForFunction((dp) => (document.getElementById('toast')?.textContent || '').includes('已复制文件夹路径') && (document.getElementById('toast')?.textContent || '').includes(dp), { timeout: 6000 }, path.resolve(dirA));
+
+      // 5) 右键 → 编辑名称 / 位置：改成另一个盘（dirB）+ 新名称；落盘与卡片同步更新
+      await p.mouse.click(cpos.x, cpos.y, { button: 'right' });
+      await p.waitForFunction(() => !document.getElementById('folderMenu').classList.contains('hidden'), { timeout: 5000 });
+      await p.click('#fldEdit');
+      await waitModal(true);
+      const editState = await p.evaluate(() => ({ title: document.getElementById('folderModalTitle').textContent.trim(), confirm: document.getElementById('folderConfirm').textContent.trim(), path: document.getElementById('folderPathInput').value, name: document.getElementById('folderNameInput').value }));
+      assert(editState.title === '编辑文件夹位置' && editState.confirm === '保存修改' && path.resolve(editState.path) === path.resolve(dirA) && editState.name === `Unity · 农场工程${tok}`, '编辑弹窗未回填：' + JSON.stringify(editState));
+      await setFolderForm(dirB, `Unity · 农场（新盘）${tok}`);
+      await p.click('#folderConfirm');
+      await waitModal(false);
+      for (let i = 0; i < 40; i++) { fm = await folderMedia(); if (fm.length === 1 && path.resolve(fm[0].url) === path.resolve(dirB)) break; await sleep(150); }
+      assert(fm.length === 1 && path.resolve(fm[0].url) === path.resolve(dirB) && fm[0].name === `Unity · 农场（新盘）${tok}`, '编辑文件夹位置未落盘更新：' + JSON.stringify(fm));
+      await p.waitForFunction((nm) => [...document.querySelectorAll('#map .ml-folder-card')].some((c) => (c.textContent || '').includes(nm)), { timeout: 8000 }, `Unity · 农场（新盘）${tok}`);
+
+      // 6) 同一节点再加第二个文件夹（dirC「素材库」）：两张卡片 + 右侧两行
+      await sleep(300);
+      await p.click('#btnAddFolder');
+      await waitModal(true);
+      await setFolderForm(dirC, '素材库');
+      await p.click('#folderConfirm');
+      await waitModal(false);
+      for (let i = 0; i < 40; i++) { fm = await folderMedia(); if (fm.length === 2) break; await sleep(150); }
+      assert(fm.length === 2 && fm.some((m) => path.resolve(m.url) === path.resolve(dirC) && m.name === '素材库'), '同一节点应有 2 个文件夹资源：' + JSON.stringify(fm));
+      await p.waitForFunction(() => document.querySelectorAll('#map .ml-folder-card').length === 2 && document.querySelectorAll('#mediaList .media-row-folder').length === 2, { timeout: 8000 });
+
+      // 7) 右键「素材库」→ 移除文件夹：只删节点里的卡片，不动硬盘文件夹
+      const cpos2 = await cardCenter('素材库');
+      assert(cpos2, '画布上找不到「素材库」卡片');
+      await p.mouse.click(cpos2.x, cpos2.y, { button: 'right' });
+      await p.waitForFunction(() => !document.getElementById('folderMenu').classList.contains('hidden'), { timeout: 5000 });
+      await p.click('#fldRemove');
+      for (let i = 0; i < 40; i++) { fm = await folderMedia(); if (fm.length === 1) break; await sleep(150); }
+      assert(fm.length === 1 && fm[0].name === `Unity · 农场（新盘）${tok}`, '移除文件夹资源后应只剩 1 个：' + JSON.stringify(fm));
+      assert(fs.statSync(dirC).isDirectory() && fs.existsSync(dirA) && fs.existsSync(dirB), '移除文件夹卡片不应删硬盘上的文件夹');
+
+      // 7b) 桌面版把文件夹从资源管理器拖到节点上直接添加（逻辑用 getPathForFile 桩在无头浏览器里验；真实取路径由桌面版 DT1 校验）
+      const selectRect = await p.evaluate(() => {
+        const el = [...document.querySelectorAll('#map .me-tpc')].find((x) => x.nodeObj?.id === 'fldother');
+        if (!el) return null;
+        const r = el.getBoundingClientRect();
+        return { x: r.left + r.width / 2, y: r.top + r.height / 2 };
+      });
+      assert(selectRect, '画布上找不到第二个节点');
+      await p.mouse.click(selectRect.x, selectRect.y);
+      await sleep(300);
+      await p.evaluate((d) => {
+        window.__realDesktop = window.neuronDesktop;
+        window.neuronDesktop = { ...(window.neuronDesktop || {}), isDesktop: true, getPathForFile: () => d };
+      }, dirD);
+      await p.evaluate((rect) => {
+        const dt = new DataTransfer();
+        dt.items.add(new File([''], '拖入工程文件夹', { type: '' }));
+        const ws = document.getElementById('workspace');
+        ws.dispatchEvent(new DragEvent('drop', { bubbles: true, cancelable: true, clientX: rect.x, clientY: rect.y, dataTransfer: dt }));
+      }, selectRect);
+      const otherFolders = async () => {
+        const rec = await apiMap(mutApi, created.id);
+        const findOther = (x) => {
+          if (!x) return null;
+          if (x.id === 'fldother') return x;
+          for (const c of x.children || []) { const f = findOther(c); if (f) return f; }
+          return null;
+        };
+        const n = findOther(rec.data.nodeData);
+        return Array.isArray(n?.media) ? n.media.filter((m) => m.kind === 'folder') : [];
+      };
+      let om = [];
+      for (let i = 0; i < 40; i++) { om = await otherFolders(); if (om.length === 1) break; await sleep(150); }
+      assert(om.length === 1 && path.resolve(om[0].url) === path.resolve(dirD) && om[0].name === '拖入工程文件夹', '桌面拖入文件夹应直接添加为文件夹资源：' + JSON.stringify(om));
+      await p.waitForFunction(() => document.querySelectorAll('#map .ml-folder-card').length === 2, { timeout: 8000 });
+      await p.evaluate(() => { window.neuronDesktop = window.__realDesktop; delete window.__realDesktop; });
+
+      // 8) 失效 / 非法路径的接口反馈：不存在 → 404 原因；相对路径 → 400；文件 → 400 不是文件夹
+      //    从 Node 侧请求（不在页面里 fetch 4xx，避免浏览器控制台留下「Failed to load resource」干扰 E1）
+      const missPath = path.join(tmpRoot, '不存在的文件夹_' + tok);
+      const postFolderOpen = async (q) => {
+        const r = await fetch(mutBase + '/api/folder/open', jsonOpt('POST', { path: q }));
+        return { status: r.status, body: await r.json().catch(() => ({})) };
+      };
+      const bad = { miss: await postFolderOpen(missPath), rel: await postFolderOpen('Unity/相对路径'), file: await postFolderOpen(PIC) };
+      assert(bad.miss.status === 404 && bad.miss.body.exists === false && /文件夹不存在/.test(bad.miss.body.error || ''), '不存在文件夹应 404 并说明：' + JSON.stringify(bad.miss));
+      assert(bad.rel.status === 400 && /完整路径|盘符|开头/.test(bad.rel.body.error || ''), '相对路径应 400：' + JSON.stringify(bad.rel));
+      assert(bad.file.status === 400 && /不是文件夹/.test(bad.file.body.error || ''), '文件路径应 400 说明不是文件夹：' + JSON.stringify(bad.file));
+
+      // 9) Ctrl+K 全库搜索：只搜文件夹卡片的名称也能命中宿主节点，结果标「文件夹命中」+ 摘要显示文件夹文本
+      await p.evaluate(() => { const s = document.getElementById('searchInput'); s.focus(); s.value = ''; });
+      await p.type('#searchInput', tok);
+      await p.waitForFunction((t) => [...document.querySelectorAll('.search-item')].some((el) => el.querySelector('.si-topic-text')?.textContent === '工程笔记（标题不含关键词）' && (el.querySelector('.si-topic')?.textContent || '').includes('文件夹命中') && (el.querySelector('.si-snippet')?.textContent || '').toUpperCase().includes(t)), { timeout: 10000 }, tok);
+      const sr = await p.evaluate(() => {
+        const itemOf = (topic) => [...document.querySelectorAll('.search-item')].find((el) => el.querySelector('.si-topic-text')?.textContent === topic);
+        const it = itemOf('工程笔记（标题不含关键词）');
+        const dragged = itemOf('另一个节点');
+        return {
+          topic: it?.querySelector('.si-topic-text')?.textContent || '',
+          meta: it?.querySelector('.si-meta')?.textContent || '',
+          snippet: it?.querySelector('.si-snippet')?.textContent || '',
+          badge: it?.querySelector('.si-topic')?.textContent || '',
+          folderHits: [...document.querySelectorAll('.search-item .si-topic')].filter((el) => (el.textContent || '').includes('文件夹命中')).length,
+          draggedSnippet: dragged?.querySelector('.si-snippet')?.textContent || '',
+        };
+      });
+      assert(sr.topic === '工程笔记（标题不含关键词）' && sr.meta === '文件夹资源测试' && /文件夹命中/.test(sr.badge) && sr.snippet.toUpperCase().includes(tok), '搜索结果应命中宿主节点并显示文件夹摘要：' + JSON.stringify(sr));
+      // 拖入的第二个节点靠「路径」也命中（标题 / 备注 / 标签 / 别名都没有关键词）
+      assert(sr.folderHits >= 2 && sr.draggedSnippet.toUpperCase().includes(tok), '按文件夹路径也应命中另一个节点：' + JSON.stringify(sr));
+      await p.keyboard.press('Escape');
+
+      return `画布文件夹卡片 + 右侧「文件夹 · 路径」✓ · 单击 / Shift+单击卡片调用 /api/folder/open（opened=false 时兜底复制并提示）✓ · 右键菜单 4 项 clay 图标（打开 / 复制路径 / 编辑 / 移除）✓ · 编辑改路径 + 名称落盘 ✓ · 同节点 2 个文件夹 ✓ · 移除只删卡片不删硬盘 ✓ · 桌面拖入文件夹直接添加 ✓ · 不存在 404 / 相对路径 400 / 文件 400 ✓ · Ctrl+K 搜到「文件夹命中」✓`;
+    } finally {
+      await p.close().catch(() => {});
+      await mutApi('/api/maps/' + created.id, { method: 'DELETE' }).catch(() => {});
+      for (const d of [dirA, dirB, dirC, dirD]) { try { fs.rmSync(d, { recursive: true, force: true }); } catch { /* ignore */ } }
+    }
+  });
+
   beginGroup('D. 真实库只读：Maya汇总 媒体卡片与文档预览（浏览器）');
   await step('D1', '真实 Maya汇总：文档单元格 / 视频卡片 / 图片节点渲染', async () => {
     const mediaMapMeta = pick('', 'Maya汇总');

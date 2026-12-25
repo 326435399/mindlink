@@ -40,6 +40,7 @@ import {
   materialLabel,
   materialIcon,
   materialDocSpec,
+  materialDocKind,
   materialInteractionHint,
   materialPanelKey,
   resolveMaterialAction,
@@ -169,6 +170,13 @@ const els = {
   mrLocate: $('mrLocate'),
   mrCopyPath: $('mrCopyPath'),
   mrRemove: $('mrRemove'),
+  // 文件夹资源右键菜单 + 添加按钮
+  folderMenu: $('folderMenu'),
+  fldOpen: $('fldOpen'),
+  fldCopy: $('fldCopy'),
+  fldEdit: $('fldEdit'),
+  fldRemove: $('fldRemove'),
+  btnAddFolder: $('btnAddFolder'),
   assetMenu: $('assetMenu'),
   amOpen: $('amOpen'),
   amExternal: $('amExternal'),
@@ -229,6 +237,7 @@ const state = {
   inlineDraft: null,
   imgMenuCtx: null,
   mediaRowMenuCtx: null,
+  folderMenuCtx: null,
   assetMenuCtx: null,
   mapItemMenuCtx: null,
   lightboxSrc: '',
@@ -375,12 +384,52 @@ async function openExternally(url, title = '') {
   }
 }
 
+// ---------------- 文件夹资源（硬盘上的文件夹位置）：单击直接用系统资源管理器打开 ----------------
+/** 文件夹资源取路径（保存时放在 url 字段；兼容旧数据里的 path 字段） */
+function folderPathOf(item) {
+  return String(item?.url || item?.path || '').trim();
+}
+
+/** 路径最后一级目录名（用于默认显示名 / 输入框提示；E:\Unity\游戏 → 游戏） */
+function folderBaseName(p) {
+  const s = String(p || '').trim().replace(/[\\/]+$/, '');
+  if (!s) return '';
+  return s.split(/[\\/]+/).filter(Boolean).pop() || s;
+}
+
+/** 在系统资源管理器中打开文件夹资源（只打开位置，不复制文件）；失败提示原因，系统没弹出资源管理器时复制路径兜底 */
+async function openFolderResource(item) {
+  const p = folderPathOf(item);
+  if (!p) { toast('这个文件夹资源还没有填写路径（右键可编辑位置）', 3200); return; }
+  try {
+    const res = await fetch('/api/folder/open', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ path: p }),
+    });
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok) {
+      if (res.status === 404) toast('文件夹不存在（可能已被移动 / 删除，或磁盘未连接）：' + (data.path || p), 5200);
+      else toast('打开文件夹失败：' + (data.error || ('HTTP ' + res.status)), 4200);
+      return;
+    }
+    if (data.opened) { toast('已在资源管理器中打开：' + (data.path || p), 2400); return; }
+    const ok = await copyText(data.path || p);
+    toast(ok ? '系统没有弹出资源管理器，已复制文件夹路径：' + (data.path || p) : '文件夹位置：' + (data.path || p), 6000);
+  } catch (err) {
+    toast('打开文件夹失败：' + (err?.message || err), 4200);
+  }
+}
+
 // ---------------- 资料统一交互入口（规则全部来自 /static/materials.js 注册表） ----------------
 // 单击 = 内嵌方式（视频节点内嵌播放；图片 / 文档 / 视频链接 → 资料窗口）；Shift+单击 = 资料窗口；
 // 「用系统默认程序打开 / 用浏览器打开」只在右键菜单里；「拖到资料窗口」已取消（drop = none）
 function openMaterialLocally(item) {
   const norm = normalizeMaterialItem(item);
-  if (!norm?.url) return false;
+  if (!norm) return false;
+  // 文件夹资源：单击 / Shift+单击 = 用系统资源管理器打开这个位置（只打开文件夹，不复制文件）
+  if (materialDocKind(norm) === 'folder') { openFolderResource(norm); return true; }
+  if (!norm.url) return false;
   // 统一交给 openExternally：同源 /assets/（含 img.src 的绝对地址）→ POST /api/open 用系统默认程序；
   // 外部 http(s) 链接（视频网站等）→ 浏览器新标签页
   openExternally(norm.url, materialTitle(norm) || materialLabel(norm));
@@ -388,6 +437,8 @@ function openMaterialLocally(item) {
 }
 
 function openMaterialInDoc(item) {
+  const norm = normalizeMaterialItem(item);
+  if (norm && materialDocKind(norm) === 'folder') { openFolderResource(norm); return null; }
   const spec = materialDocSpec(item);
   if (spec) return openDocPanel(spec);
   return null;
@@ -2609,7 +2660,7 @@ function mediaLabel(item) {
 function mediaIcon(item) {
   return item ? materialIcon(item) : '📎';
 }
-const MATERIAL_WI = { '📝': 'md', '📄': 'txt', '📕': 'pdf', '📘': 'word', '🖼': 'image', '🎬': 'video', '🎵': 'audio', '▶': 'video', '📎': 'doc' };
+const MATERIAL_WI = { '📝': 'md', '📄': 'txt', '📕': 'pdf', '📘': 'word', '🖼': 'image', '🎬': 'video', '🎵': 'audio', '▶': 'video', '📁': 'folder', '📎': 'doc' };
 function mediaWiName(item) { return MATERIAL_WI[mediaIcon(item)] || 'doc'; }
 function mediaWiEl(item) {
   const el = make('span', 'media-wi');
@@ -2629,34 +2680,42 @@ function renderMediaSection(node) {
   els.mediaList.innerHTML = '';
   const media = Array.isArray(node?.media) ? node.media : [];
   if (!media.length) {
-    els.mediaList.appendChild(make('div', 'media-empty', '还没有视频或文档'));
+    els.mediaList.appendChild(make('div', 'media-empty', '还没有视频、文档或文件夹'));
     return;
   }
   for (const item of media) {
-    const row = make('div', 'media-row');
+    const isFolder = item.kind === 'folder';
+    const row = make('div', 'media-row' + (isFolder ? ' media-row-folder' : ''));
     const mrIco = make('span', 'mr-ico'); mrIco.appendChild(mediaWiEl(item)); row.appendChild(mrIco);
     const label = make('div', 'mr-label');
-    label.appendChild(make('div', 'mr-name', item.name || item.title || item.url));
+    const displayName = isFolder ? (item.name || folderBaseName(folderPathOf(item)) || '文件夹') : (item.name || item.title || item.url);
+    label.appendChild(make('div', 'mr-name', displayName));
     const size = formatBytes(item.size);
     const clipMeta = getVideoClip(item);
-    label.appendChild(make('div', 'mr-meta', mediaLabel(item) + (clipMeta ? ` · 片段 ${formatClipTime(clipMeta.start)}–${formatClipTime(clipMeta.end)}` : '') + (size ? ' · ' + size : '')));
+    const metaText = isFolder
+      ? '文件夹 · ' + (folderPathOf(item) || '（路径为空）')
+      : mediaLabel(item) + (clipMeta ? ` · 片段 ${formatClipTime(clipMeta.start)}–${formatClipTime(clipMeta.end)}` : '') + (size ? ' · ' + size : '');
+    label.appendChild(make('div', 'mr-meta', metaText));
     row.appendChild(label);
     const remove = make('button', 'mr-x', '×');
     remove.type = 'button';
-    remove.title = '移除这个附件';
+    remove.title = isFolder ? '移除这个文件夹资源（硬盘上的文件夹不动）' : '移除这个附件';
     remove.addEventListener('click', (e) => {
       e.stopPropagation();
       removeMediaFromNode(node.id, item);
     });
     row.appendChild(remove);
-    // 右侧附件行：单击 / Shift+单击都在资料窗口内置查看 / 播放；右键菜单才有「用系统默认程序打开」
-    row.title = '单击 / Shift+单击：在资料窗口查看 / 播放 · 右键：用系统默认程序打开 / 移除';
+    // 右侧附件行：单击 / Shift+单击都在资料窗口内置查看 / 播放；文件夹资源单击 = 用系统资源管理器打开
+    row.title = isFolder
+      ? materialInteractionHint(item) + ' · 路径：' + folderPathOf(item) + ' · 右键：更多'
+      : '单击 / Shift+单击：在资料窗口查看 / 播放 · 右键：用系统默认程序打开 / 移除';
     row.draggable = false;
-    row.addEventListener('click', (e) => { e.preventDefault(); openMediaItem(item); });
+    row.addEventListener('click', (e) => { e.preventDefault(); if (isFolder) openFolderResource(item); else openMediaItem(item); });
     row.addEventListener('contextmenu', (e) => {
       e.preventDefault();
       e.stopPropagation();
-      openMediaRowMenu({ nodeId: node.id, item }, e.clientX, e.clientY);
+      if (isFolder) openFolderMenu({ nodeId: node.id, item }, e.clientX, e.clientY);
+      else openMediaRowMenu({ nodeId: node.id, item }, e.clientX, e.clientY);
     });
     els.mediaList.appendChild(row);
   }
@@ -2664,9 +2723,12 @@ function renderMediaSection(node) {
 
 // 右侧附件行右键菜单：内置查看 / 用系统默认程序打开 / 移除附件
 function openMediaRowMenu(ctx, x, y) {
-  if (!els.mediaRowMenu || !ctx?.item) return;
+  if (!ctx?.item) return;
+  if (ctx.item.kind === 'folder') { openFolderMenu(ctx, x, y); return; }
+  if (!els.mediaRowMenu) return;
   closeImgMenu();
   closeAssetMenu();
+  closeFolderMenu();
   state.mediaRowMenuCtx = ctx;
   const isUrl = ctx.item.kind === 'url';
   if (els.mrExternal) {
@@ -2692,9 +2754,12 @@ function closeMediaRowMenu() {
 
 // 画布附件（本地视频 / 文档 / 视频链接）右键菜单
 function openAssetMenu(ctx, x, y) {
-  if (!els.assetMenu || !ctx?.item) return;
+  if (!ctx?.item) return;
+  if (ctx.item.kind === 'folder') { openFolderMenu(ctx, x, y); return; }
+  if (!els.assetMenu) return;
   closeImgMenu();
   closeMediaRowMenu();
+  closeFolderMenu();
   state.assetMenuCtx = ctx;
   const item = ctx.item;
   const isUrl = item.kind === 'url';
@@ -2719,6 +2784,24 @@ function openAssetMenu(ctx, x, y) {
 function closeAssetMenu() {
   els.assetMenu?.classList.add('hidden');
   state.assetMenuCtx = null;
+}
+
+// 文件夹资源右键菜单（画布卡片 / 右侧附件行共用）：资源管理器打开 / 复制路径 / 编辑位置 / 移除
+function openFolderMenu(ctx, x, y) {
+  if (!els.folderMenu || !ctx?.item) return;
+  closeImgMenu();
+  closeMediaRowMenu();
+  closeAssetMenu();
+  state.folderMenuCtx = ctx;
+  els.folderMenu.classList.remove('hidden');
+  const rect = els.folderMenu.getBoundingClientRect();
+  els.folderMenu.style.left = Math.max(8, Math.min(x, window.innerWidth - rect.width - 8)) + 'px';
+  els.folderMenu.style.top = Math.max(8, Math.min(y, window.innerHeight - rect.height - 8)) + 'px';
+}
+
+function closeFolderMenu() {
+  els.folderMenu?.classList.add('hidden');
+  state.folderMenuCtx = null;
 }
 
 function addMediaToNode(nodeId, item) {
@@ -2757,7 +2840,7 @@ async function removeMediaFromNode(nodeId, item) {
   compensateNodeMotion(nodeId, beforeRect);
   await saveNow();
   renderInspector();
-  toast('已移除附件');
+  toast(item?.kind === 'folder' ? '已移除文件夹资源（硬盘上的文件夹和文件不动）' : '已移除附件');
 }
 
 function isVideoFile(file) {
@@ -3371,7 +3454,9 @@ function registerDocPanelKind() {
 }
 
 // 显式「在资料窗口打开」（菜单 / 按钮用；默认单击的本地打开走 activateMaterial）
+// 文件夹资源没有资料窗口：统一改为用系统资源管理器打开（右侧附件行单击 / 其它调用方都安全）
 function openMediaItem(item) {
+  if (item && materialDocKind(item) === 'folder') return openFolderResource(item);
   return openMaterialInDoc(item);
 }
 
@@ -3527,6 +3612,7 @@ function openImgMenu(ctx, x, y) {
   if (!els.imgMenu) return;
   closeMediaRowMenu();
   closeAssetMenu();
+  closeFolderMenu();
   updateEditMenuLabels();
   const local = isLocalAssetUrl(ctx?.src);
   els.imLocate?.classList.toggle('hidden', !local);
@@ -5262,12 +5348,16 @@ function renderNodeMedia(el, node) {
       });
       box.appendChild(card);
     } else {
-      // 文档与其它（含以后扩展的）资料类型：统一附件卡片；单击 / Shift+单击 → 资料窗口；右键才有默认程序打开
+      // 文档 / 文件夹 / 其它（含以后扩展的）资料类型：统一附件卡片；单击 / Shift+单击按注册表策略
       const chip = make('div', 'ml-doc-chip');
+      const isFolder = def.kind === 'folder';
+      if (isFolder) chip.classList.add('ml-folder-card');
       chip.__mlItem = item;
-      chip.title = materialInteractionHint(item) + ' · 右键：默认程序打开 / 更多：' + (item.name || '');
+      chip.title = isFolder
+        ? materialInteractionHint(item) + ' · 路径：' + folderPathOf(item) + ' · 右键：编辑位置 / 复制路径 / 移除'
+        : materialInteractionHint(item) + ' · 右键：默认程序打开 / 更多：' + (item.name || '');
       chip.appendChild(mediaWiEl(item));
-      chip.appendChild(make('span', 'ml-name', item.name || mediaLabel(item)));
+      chip.appendChild(make('span', 'ml-name', isFolder ? (item.name || folderBaseName(folderPathOf(item)) || '文件夹') : (item.name || mediaLabel(item))));
       chip.addEventListener('click', (e) => {
         e.preventDefault();
         e.stopPropagation();
@@ -6398,6 +6488,7 @@ async function runGlobalSearch() {
         title.appendChild(topicSpan);
         if (r.field === 'tag') title.appendChild(make('span', 'badge note', '标签命中'));
         else if (r.field === 'note') title.appendChild(make('span', 'badge note', '备注命中'));
+        else if (r.field === 'folder') title.appendChild(make('span', 'badge note', '文件夹命中'));
         else title.appendChild(make('span', 'badge', '标题命中'));
         item.appendChild(title);
         item.appendChild(make('div', 'si-meta', r.mapTitle));
@@ -6586,6 +6677,7 @@ function openMapItemMenu(meta, x, y) {
   closeImgMenu();
   closeMediaRowMenu();
   closeAssetMenu();
+  closeFolderMenu();
   state.mapItemMenuCtx = meta;
   els.mapItemMenu.classList.remove('hidden');
   const rect = els.mapItemMenu.getBoundingClientRect();
@@ -6709,6 +6801,145 @@ async function openVaultFolder(mapId = null) {
   } catch (err) {
     toast('打开文件夹失败：' + (err?.message || err));
   }
+}
+
+// ============================================================
+// 文件夹资源（硬盘上的文件夹位置）：添加 / 编辑弹窗（系统文件夹选择框） + 保存
+// ============================================================
+let folderModalState = { mode: 'add', nodeId: null, item: null, busy: false };
+const FOLDER_HINT_ADD = '单击节点里的文件夹卡片 = 直接用系统资源管理器打开这个文件夹（只保存位置，不复制文件）。一个节点可以放多个不同盘、不同位置的文件夹。';
+const FOLDER_HINT_EDIT = '改完点「保存修改」只更新这个节点里保存的名称 / 位置，硬盘上的文件不动。';
+
+function folderModalEls() {
+  const byId = (id) => document.getElementById(id);
+  return {
+    modal: byId('folderModal'), title: byId('folderModalTitle'), close: byId('folderModalClose'),
+    name: byId('folderNameInput'), path: byId('folderPathInput'), pick: byId('folderPickNative'),
+    hint: byId('folderHint'), cancel: byId('folderCancel'), confirm: byId('folderConfirm'),
+  };
+}
+
+function updateFolderNamePlaceholder(pathText) {
+  const m = folderModalEls();
+  if (!m.name) return;
+  const base = folderBaseName(pathText || m.path?.value || '');
+  m.name.placeholder = base ? '留空就叫「' + base + '」' : '留空就用文件夹名，例如 MyGame';
+}
+
+function openFolderModal({ mode = 'add', nodeId = null, item = null } = {}) {
+  const m = folderModalEls();
+  if (!m.modal) return;
+  folderModalState = { mode, nodeId: nodeId || state.selectedNodeId, item, busy: false };
+  const editing = mode === 'edit' && Boolean(item);
+  if (m.title) m.title.textContent = editing ? '编辑文件夹位置' : '添加文件夹位置';
+  if (m.confirm) m.confirm.textContent = editing ? '保存修改' : '添加';
+  if (m.name) m.name.value = editing ? String(item.name || '') : '';
+  if (m.path) m.path.value = editing ? folderPathOf(item) : '';
+  updateFolderNamePlaceholder(m.path?.value || '');
+  if (m.hint) m.hint.textContent = editing ? FOLDER_HINT_EDIT : FOLDER_HINT_ADD;
+  m.modal.classList.remove('hidden');
+  setTimeout(() => { m.path?.focus(); m.path?.select?.(); }, 0);
+}
+
+function closeFolderModal() {
+  const m = folderModalEls();
+  m.modal?.classList.add('hidden');
+  folderModalState = { mode: 'add', nodeId: null, item: null, busy: false };
+}
+
+/** 选文件夹：桌面版用系统原生「选择文件夹」对话框；网页测试 / 非桌面环境提示直接输入路径 */
+async function chooseFolderForResource() {
+  const m = folderModalEls();
+  const desktop = window.neuronDesktop;
+  if (desktop?.isDesktop && typeof desktop.pickDirectory === 'function') {
+    let picked = null;
+    try {
+      picked = await desktop.pickDirectory({
+        title: '选择文件夹位置',
+        defaultPath: String(m.path?.value || '').trim() || undefined,
+        buttonLabel: '使用这个文件夹',
+      });
+    } catch { picked = null; }
+    if (!picked) return;
+    if (m.path) m.path.value = picked;
+    updateFolderNamePlaceholder(picked);
+    return;
+  }
+  toast('请直接粘贴或输入文件夹路径（系统文件夹选择框只在桌面版可用）', 3200);
+  m.path?.focus();
+}
+
+async function updateFolderItemInNode(nodeId, oldItem, nextItem) {
+  const el = findNodeElement(nodeId);
+  if (!el?.nodeObj) { toast('节点已不存在'); return false; }
+  const list = Array.isArray(el.nodeObj.media) ? el.nodeObj.media : [];
+  let idx = list.indexOf(oldItem);
+  if (idx < 0) idx = list.findIndex((m) => m && m.kind === 'folder' && folderPathOf(m) === folderPathOf(oldItem) && String(m.name || '') === String(oldItem.name || ''));
+  if (idx < 0) { toast('这个文件夹资源已不存在（可能已被移除或被其它窗口修改）', 3600); return false; }
+  const beforeRect = el.getBoundingClientRect();
+  list[idx] = nextItem;
+  el.nodeObj.media = list;
+  try { applyNodeEnhancements(); } catch { scheduleApply(); }
+  compensateNodeMotion(nodeId, beforeRect);
+  scheduleApply();
+  await saveNow();
+  renderInspector();
+  toast('已更新文件夹位置：' + nextItem.name);
+  return true;
+}
+
+async function submitFolderModal() {
+  const m = folderModalEls();
+  if (folderModalState.busy) return;
+  const rawPath = String(m.path?.value || '').trim();
+  if (!rawPath) { toast('请填写文件夹路径，或点「浏览…」选一个文件夹'); m.path?.focus(); return; }
+  folderModalState.busy = true;
+  if (m.confirm) m.confirm.disabled = true;
+  try {
+    let info = null;
+    try {
+      const res = await fetch('/api/folder/info?path=' + encodeURIComponent(rawPath));
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) throw new Error(data.error || ('HTTP ' + res.status));
+      info = data;
+    } catch (err) {
+      toast('文件夹路径无效：' + (err?.message || err), 4200);
+      m.path?.focus();
+      return;
+    }
+    if (info.exists && info.isDirectory === false) {
+      toast('这个路径是一个文件，不是文件夹：' + info.path, 3800);
+      m.path?.focus();
+      return;
+    }
+    if (!info.exists) {
+      const ok = window.confirm('这个文件夹现在不存在（可能已被移动，或在未连接的移动硬盘里）：\n' + info.path + '\n\n仍然保存这个文件夹位置吗？');
+      if (!ok) return;
+    }
+    const customName = String(m.name?.value || '').trim();
+    const nextItem = { kind: 'folder', url: info.path, name: customName || info.name || folderBaseName(info.path) || '文件夹' };
+    const st = folderModalState;
+    const ok = st.mode === 'edit' && st.item
+      ? await updateFolderItemInNode(st.nodeId, st.item, nextItem)
+      : await addMediaAndSave(st.nodeId, nextItem, '已添加文件夹：单击卡片在资源管理器中打开 · 右键可编辑位置 / 复制路径');
+    if (ok !== false) closeFolderModal();
+  } finally {
+    folderModalState.busy = false;
+    if (m.confirm) m.confirm.disabled = false;
+  }
+}
+
+function setupFolderModalUI() {
+  const m = folderModalEls();
+  if (!m.modal) return;
+  m.close?.addEventListener('click', closeFolderModal);
+  m.cancel?.addEventListener('click', closeFolderModal);
+  m.modal.addEventListener('mousedown', (e) => { if (e.target === m.modal) closeFolderModal(); });
+  m.confirm?.addEventListener('click', submitFolderModal);
+  m.pick?.addEventListener('click', chooseFolderForResource);
+  m.path?.addEventListener('input', () => updateFolderNamePlaceholder(m.path.value));
+  m.path?.addEventListener('keydown', (e) => { if (e.key === 'Enter') { e.preventDefault(); submitFolderModal(); } });
+  m.name?.addEventListener('keydown', (e) => { if (e.key === 'Enter') { e.preventDefault(); submitFolderModal(); } });
 }
 
 // ============================================================
@@ -10566,6 +10797,36 @@ function bindEvents() {
     toggleEditMode(ctx?.nodeId || null, 'video');
   });
 
+  // ---------- 文件夹资源：添加按钮 + 右键菜单（资源管理器打开 / 复制路径 / 编辑位置 / 移除） ----------
+  els.btnAddFolder?.addEventListener('click', () => {
+    if (!state.selectedNodeId) return;
+    openFolderModal({ mode: 'add', nodeId: state.selectedNodeId });
+  });
+  els.folderMenu?.addEventListener('mousedown', (e) => { e.preventDefault(); e.stopPropagation(); });
+  els.fldOpen?.addEventListener('click', () => {
+    const ctx = state.folderMenuCtx;
+    closeFolderMenu();
+    if (ctx?.item) openFolderResource(ctx.item);
+  });
+  els.fldCopy?.addEventListener('click', async () => {
+    const ctx = state.folderMenuCtx;
+    closeFolderMenu();
+    const p = folderPathOf(ctx?.item);
+    if (!p) return;
+    const ok = await copyText(p);
+    toast(ok ? '已复制文件夹路径：' + p : '文件夹路径：' + p, ok ? 4000 : 6000);
+  });
+  els.fldEdit?.addEventListener('click', () => {
+    const ctx = state.folderMenuCtx;
+    closeFolderMenu();
+    if (ctx?.item) openFolderModal({ mode: 'edit', nodeId: ctx.nodeId, item: ctx.item });
+  });
+  els.fldRemove?.addEventListener('click', () => {
+    const ctx = state.folderMenuCtx;
+    closeFolderMenu();
+    if (ctx?.nodeId && ctx.item) removeMediaFromNode(ctx.nodeId, ctx.item);
+  });
+
   // ---------- 节点局部文字右键菜单 ----------
   els.richMenu.addEventListener('mousedown', (e) => {
     e.preventDefault(); // 避免点击菜单时把文字选区清掉
@@ -10655,7 +10916,26 @@ function bindEvents() {
       e.dataTransfer.dropEffect = 'copy';
     }
   });
-  workspace.addEventListener('drop', (e) => {
+  // 把资源管理器里拖进来的文件夹直接变成文件夹资源（桌面版专属：系统只对 Electron 开放拖入项的真实硬盘路径）
+  async function tryAttachDroppedFolder(nodeId, file) {
+    const api = window.neuronDesktop;
+    if (!api?.isDesktop || typeof api.getPathForFile !== 'function' || !file) return false;
+    let p = '';
+    try { p = String(api.getPathForFile(file) || '').trim(); } catch { p = ''; }
+    if (!p) return false;
+    try {
+      const res = await fetch('/api/folder/info?path=' + encodeURIComponent(p));
+      const info = await res.json().catch(() => ({}));
+      if (!res.ok || !info.exists || !info.isDirectory) return false;
+      const displayName = String(file.name || '').trim() || info.name || folderBaseName(info.path) || '文件夹';
+      await addMediaAndSave(nodeId, { kind: 'folder', url: info.path, name: displayName }, '已添加文件夹：单击卡片在资源管理器中打开 · 右键可编辑位置');
+      return true;
+    } catch {
+      return false;
+    }
+  }
+
+  workspace.addEventListener('drop', async (e) => {
     const all = [...(e.dataTransfer?.files || [])];
     if (!all.length) return;
     e.preventDefault();
@@ -10668,6 +10948,7 @@ function bindEvents() {
       return;
     }
     for (const file of all.slice(0, 6)) {
+      if (await tryAttachDroppedFolder(nodeId, file)) continue;
       if (isImageFile(file)) attachImageToNode(nodeId, file);
       else if (isVideoFile(file)) attachVideoToNode(nodeId, file);
       else if (isAudioFile(file)) attachAudioToNode(nodeId, file);
@@ -10728,6 +11009,7 @@ function bindEvents() {
     if (!e.target.closest('#imgMenu')) closeImgMenu();
     if (!e.target.closest('#mediaRowMenu')) closeMediaRowMenu();
     if (!e.target.closest('#assetMenu')) closeAssetMenu();
+    if (!e.target.closest('#folderMenu')) closeFolderMenu();
     if (!e.target.closest('#mapItemMenu')) closeMapItemMenu();
     if (!e.target.closest('.ml-ctx-flyout') && !e.target.closest('.ml-ctx-sub')) hideCtxFlyoutNow();
   });
@@ -10750,6 +11032,7 @@ function bindEvents() {
       closeImgMenu();
       closeMediaRowMenu();
       closeAssetMenu();
+      closeFolderMenu();
       closeMindMenu();
       hideSearchResults();
       return;
@@ -10975,6 +11258,8 @@ function bindEvents() {
       else if (closeBookmarkMenu()) { /* 已关闭书签菜单 */ }
       else if (closeTopDocLayer()) { /* 已关闭最上层浮动资料窗口 */ }
       else if (!els.urlModal.classList.contains('hidden')) closeUrlModal();
+      else if (!folderModalEls().modal?.classList.contains('hidden')) closeFolderModal();
+      else if (els.folderMenu && !els.folderMenu.classList.contains('hidden')) closeFolderMenu();
       else if (!els.richMenu.classList.contains('hidden')) closeRichMenu();
       else if (!els.imgMenu.classList.contains('hidden')) closeImgMenu();
       else if (els.mediaRowMenu && !els.mediaRowMenu.classList.contains('hidden')) closeMediaRowMenu();
@@ -11218,6 +11503,7 @@ async function boot() {
   setupFileMenuUI();
   setupTemplateMenuUI();
   setupVaultLocationUI();
+  setupFolderModalUI();
   setupHelpMenuUI();
   setupMapItemMenuUI();
   setupSidebarUI();

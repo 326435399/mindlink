@@ -373,6 +373,9 @@ body.side-collapsed .sidebar-resizer { display: none; }
   color: #26362c; text-align: left; user-select: none;
 }
 .ml-doc-chip:hover, .ml-link-card:hover { border-color: var(--accent); background: var(--accent-soft); color: var(--accent); }
+/* 文件夹资源卡片：只是硬盘文件夹的位置入口（不复制文件），用一点暖绿底色和文档卡片区分 */
+.ml-doc-chip.ml-folder-card { background: #f6f8ec; border-color: #d6e0bf; color: #3c5537; }
+.ml-doc-chip.ml-folder-card:hover { border-color: var(--accent); background: var(--accent-soft); color: var(--accent); }
 .ml-doc-chip .ml-ico, .ml-link-card .ml-ico { flex: none; font-size: 13px; }
 .ml-doc-chip .ml-name, .ml-link-card .ml-name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .ml-link-card { background: #f0f8f2; border-color: #c3ddcd; color: #2c5e45; }
@@ -427,7 +430,8 @@ body.shift-held .map-container .ml-video-wrap::after {
 .media-row .mr-ico { flex: none; font-size: 14px; width: 20px; text-align: center; }
 .media-row .mr-label { flex: 1; min-width: 0; }
 .media-row .mr-name { font-weight: 500; font-size: 12px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.media-row .mr-meta { font-size: 11px; color: var(--muted); }
+.media-row .mr-meta { font-size: 11px; color: var(--muted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.media-row-folder .mr-meta { font-family: Consolas, "Courier New", monospace; font-size: 10.5px; }
 .media-row .mr-x {
   border: 0; background: transparent; color: #8ba193; cursor: pointer; font-size: 14px; width: 20px; height: 20px;
   border-radius: 5px; flex: none; display: inline-flex; align-items: center; justify-content: center;
@@ -1170,6 +1174,27 @@ body.ml-node-dragging .me-tpc { cursor: grabbing; }
 .vault-modal-box .btn.small { border-style: solid; color: var(--text); }
 .vault-modal-box .btn.small:hover { color: var(--accent); border-color: var(--accent); }
 .vault-modal-box .btn.primary, .vault-modal-box .btn.small.primary { color: #fff; background: var(--accent); border-color: var(--accent); }
+
+#folderMenu { min-width: 220px; }
+
+/* ================= 文件夹位置资源弹窗（添加 / 编辑） ================= */
+.modal-box.folder-modal-box { width: 540px; max-width: calc(100vw - 32px); display: flex; flex-direction: column; gap: 11px; }
+.folder-field { display: flex; flex-direction: column; gap: 5px; }
+.folder-label { font-size: 12px; color: var(--muted); }
+.folder-modal-box .folder-input {
+  height: 32px; padding: 0 10px; border: 1px solid var(--border); border-radius: 8px; font: inherit; font-size: 12.5px;
+  background: #fff; color: var(--text); outline: none; width: 100%; box-sizing: border-box; min-width: 0;
+}
+.folder-modal-box .folder-input:focus { border-color: var(--accent); box-shadow: 0 0 0 3px var(--accent-soft); }
+.folder-modal-box #folderPathInput { font-family: Consolas, "Courier New", monospace; font-size: 12px; }
+.folder-path-row { display: flex; gap: 8px; align-items: center; }
+.folder-path-row .folder-input { flex: 1; }
+.folder-hint { font-size: 11.5px; color: var(--muted); line-height: 1.65; background: var(--accent-soft); border-radius: 8px; padding: 7px 9px; }
+.folder-modal-box .btn, .folder-modal-box .btn.small { width: auto; margin-top: 0; }
+.folder-modal-box .btn.small { border-style: solid; color: var(--text); }
+.folder-modal-box .btn.small:hover { color: var(--accent); border-color: var(--accent); }
+.folder-modal-box .btn.primary, .folder-modal-box .btn.small.primary { color: #fff; background: var(--accent); border-color: var(--accent); }
+.folder-path-row .btn.small { flex: none; }
 
 /* ================= 节点图示标签：节点卡片正上方最左边的一排 clay 图标徽章 ================= */
 /* 放在卡片上方（不压节点、不挡点选），从左往右排列 */

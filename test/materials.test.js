@@ -171,3 +171,37 @@ test('扩展新资料类型：注册后自动获得识别 / 策略 / 拖拽 / �
     });
   }
 });
+
+test('文件夹资源（folder）：单击 / Shift+单击 = 用系统资源管理器打开文件夹；不进资料窗口、没有默认程序回退', () => {
+  const kinds = materialKinds();
+  assert(kinds.includes('folder'), '注册表缺少文件夹资源类型');
+  const folder = { kind: 'folder', url: 'E://Unity//Projects//MyGame', name: 'Unity · 农场工程' };
+  assert.equal(normalizeMaterialKind('folder'), 'folder');
+  assert.equal(materialDef(folder).kind, 'folder');
+  assert.equal(materialLabel(folder), '文件夹');
+  assert.equal(materialLabel('folder'), '文件夹');
+  assert.equal(materialIcon(folder), '📁');
+  assert.equal(materialDocKind(folder), 'folder');
+  assert.equal(materialGroup(folder), 'folder');
+  assert.equal(materialTitle(folder), 'Unity · 农场工程');
+  // 没填名称时取路径最后一级目录名
+  assert.equal(materialTitle({ kind: 'folder', url: 'E://Unity//Projects//MyGame' }), 'MyGame');
+  assert.equal(materialTitle({ kind: 'folder', url: 'E://Unity//Projects//MyGame//' }), 'MyGame');
+  assert.equal(materialTitle({ kind: 'folder', url: 'E://' }), 'E:');
+  // 单击 / Shift+单击 / 显式打开都走本地（资源管理器）；拖到资料窗口仍取消；没有资料窗口规格
+  for (const trigger of ['click', 'modified', 'explicit']) {
+    assert.equal(resolveMaterialAction(folder, trigger), MATERIAL_ACTIONS.LOCAL, 'folder ' + trigger + ' 应走本地打开');
+    assert.equal(shouldOpenMaterialLocally(folder, trigger), true);
+  }
+  assert.equal(resolveMaterialAction(folder, 'drop'), MATERIAL_ACTIONS.NONE);
+  assert.equal(materialDocSpec(folder), null, '文件夹资源不应生成资料窗口');
+  const hint = materialInteractionHint(folder);
+  assert.match(hint, /在资源管理器中打开/);
+  assert.match(hint, /复制路径/);
+  assert.ok(!/默认程序/.test(hint) && !/资料窗口/.test(hint), '文件夹提示不应提默认程序 / 资料窗口：' + hint);
+  // 归一化保留 kind 与字段，未知 kind 仍安全回退附件
+  assert.equal(normalizeMaterialItem(folder).kind, 'folder');
+  assert.equal(materialDocSpec({ kind: 'folder', url: 'D://素材' }), null);
+  // 带 question / 普通文件的识别不受影响
+  assert.equal(classifyMaterialFile({ name: 'folder.zip' }), null);
+});

@@ -29,7 +29,7 @@ const INDEX_VERSION = 2;
 // 全文检索索引（不参与导出/备份）：按文件存 [节点id, topic, 小写检索文本, 原始备注, 标签数组, 别名数组]，
 // 首次搜索时按需读取，之后搜索不再加载任何知识图谱正文；保存 / 删除时只让对应文件条目失效并按需重建
 const SEARCH_INDEX_FILE = '.neuron-search.json';
-const SEARCH_INDEX_VERSION = 4;
+const SEARCH_INDEX_VERSION = 5;
 const SEARCH_CACHE_MAX = 24;
 const SEARCH_HIT_LIMIT = 100;
 
@@ -496,7 +496,7 @@ const NODE_FIELDS = [
   'media',
 ];
 
-const MEDIA_KINDS = new Set(['video', 'markdown', 'docx', 'pdf', 'txt', 'text', 'doc', 'url', 'file', 'embed']);
+const MEDIA_KINDS = new Set(['video', 'folder', 'markdown', 'docx', 'pdf', 'txt', 'text', 'doc', 'url', 'file', 'embed']);
 
 function sanitizeRich(raw) {
   if (!Array.isArray(raw)) return undefined;
@@ -585,7 +585,9 @@ function sanitizeMedia(raw) {
     // 资料类型向前兼容：已知类型原样保留；未来新增类型（如 audio）只要求安全标识符，原样保留不清洗成 file
     const rawKind = String(m.kind || '').trim().toLowerCase();
     const kind = MEDIA_KINDS.has(rawKind) ? rawKind : (/^[a-z][a-z0-9_-]{0,31}$/.test(rawKind) ? rawKind : 'file');
-    const item = { kind, url: m.url.slice(0, 4096) };
+    // 文件夹资源（kind:'folder'）的 url 存硬盘上的绝对路径：去首尾空白、最长 1024
+    const item = { kind, url: kind === 'folder' ? m.url.trim().slice(0, 1024) : m.url.slice(0, 4096) };
+    if (!item.url) continue;
     if (typeof m.name === 'string' && m.name) item.name = m.name.slice(0, 300);
     if (m.size) item.size = Number(m.size) || 0;
     if (typeof m.provider === 'string' && m.provider) item.provider = m.provider.slice(0, 32);
@@ -1578,14 +1580,21 @@ export class Vault {
       const note = String(n.note ?? '');
       const tags = normalizeNodeLabels(n.tags);
       const aliases = normalizeNodeLabels(n.aliases);
-      // 行格式 [id, 原始标题, 小写检索文本（标题+备注+标签+别名）, 原始备注, 标签数组, 别名数组]
+      // 文件夹资源（kind:'folder'）的名称 / 路径也进入检索文本：Ctrl+K 搜「Unity」「工程目录」能命中挂了文件夹卡片的节点
+      const folderText = (Array.isArray(n.media) ? n.media : [])
+        .filter((m) => m && String(m.kind || '').toLowerCase() === 'folder')
+        .map((m) => [m.name, m.title, m.url].filter(Boolean).join(' ').trim())
+        .filter(Boolean)
+        .join('\n');
+      // 行格式 [id, 原始标题, 小写检索文本（标题+备注+标签+别名+文件夹资源）, 原始备注, 标签数组, 别名数组, 原始文件夹检索文本]
       nodes.push([
         n.id ?? null,
         topic,
-        `${topic}\n${note}\n${tags.join(' ')}\n${aliases.join(' ')}`.toLowerCase(),
+        `${topic}\n${note}\n${tags.join(' ')}\n${aliases.join(' ')}${folderText ? '\n' + folderText : ''}`.toLowerCase(),
         note,
         tags,
         aliases,
+        folderText,
       ]);
     });
     return { nodes };
@@ -2179,6 +2188,12 @@ export class Vault {
       if (Array.isArray(node.media) && node.media.length) {
         for (const m of node.media) {
           const url = String(m?.url || '');
+          if (String(m?.kind || '').toLowerCase() === 'folder') {
+            // 文件夹资源只是位置引用：导出为文字（名称 + 路径），不做成打不开的链接
+            const nm = clean(m?.name) || clean(url) || '文件夹';
+            lines.push('- 文件夹：' + nm + (url ? '（' + url + '）' : ''));
+            continue;
+          }
           const name = clean(m?.name || m?.title || url.split('/').pop() || '附件');
           if (url) lines.push('- 附件：[' + name + '](' + url + ')');
         }
@@ -4143,13 +4158,25 @@ export class Vault {
         }
         const topic = row[1] || '（空主题）';
         const topicHit = terms.some((t) => row[1].toLowerCase().includes(t));
+        // 只命中文件夹资源的名称 / 路径（标题、备注、标签、别名里都没有）→ field='folder'，摘要用文件夹文本
+        let field = topicHit ? 'topic' : 'note';
+        if (!topicHit) {
+          const folderText = String(row[6] || '');
+          if (folderText) {
+            const folderLower = folderText.toLowerCase();
+            const folderHit = terms.some((t) => termHit(folderLower, t));
+            const base = `${row[3] || ''}\n${(row[4] || []).join(' ')}\n${(row[5] || []).join(' ')}`.toLowerCase();
+            const baseHit = terms.every((t) => base.includes(t) || (loose && cjkOrderedMatch(base, t)));
+            if (folderHit && !baseHit) field = 'folder';
+          }
+        }
         offer({
           mapId: m.id,
           mapTitle: m.title,
           nodeId: row[0],
           topic,
-          field: topicHit ? 'topic' : 'note',
-          note: row[3],
+          field,
+          note: field === 'folder' ? String(row[6] || '') : row[3],
           seq: seq++,
         });
       }
@@ -4238,7 +4265,12 @@ export class Vault {
         }
         if (!via) continue;
         const topicHit = via.terms.some((t) => topicLower.includes(t)) || via.tags.some((tg) => topicLower.includes(tg));
-        const field = topicHit ? 'topic' : (via.terms.length ? 'note' : 'tag');
+        let field = topicHit ? 'topic' : (via.terms.length ? 'note' : 'tag');
+        if (!topicHit && via.terms.length) {
+          const folderText = String(row[6] || '').toLowerCase();
+          const base = `${row[3] || ''}\n${(row[4] || []).join(' ')}\n${(row[5] || []).join(' ')}`.toLowerCase();
+          if (folderText && via.terms.some((t) => folderText.includes(t)) && !via.terms.every((t) => base.includes(t))) field = 'folder';
+        }
         hits.push({
           mapId: m.id,
           mapTitle: m.title,
