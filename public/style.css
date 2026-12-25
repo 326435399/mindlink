@@ -1270,43 +1270,6 @@ body.ml-node-dragging .me-tpc { cursor: grabbing; }
 .badge-progress i.cur { background: #a9d8b9; }
 
 /* ================= 界面通用 soft-clay 图标（Blender 渲染，与图示标签同一套风格） ================= */
-.wi { display: inline-flex; align-items: center; justify-content: center; flex: none; width: 18px; height: 18px; background-position: center; background-repeat: no-repeat; background-size: contain; vertical-align: -4px; margin-right: 6px; }
-.wi.no-mr { margin-right: 0; }
-.wi-audio { background-image: url('/static/icons/ui-audio.png'); }
-.wi-back { background-image: url('/static/icons/ui-back.png'); }
-.wi-bookmark { background-image: url('/static/icons/ui-bookmark.png'); }
-.wi-close { background-image: url('/static/icons/ui-close.png'); }
-.wi-copy { background-image: url('/static/icons/ui-copy.png'); }
-.wi-doc { background-image: url('/static/icons/ui-doc.png'); }
-.wi-download { background-image: url('/static/icons/ui-download.png'); }
-.wi-external { background-image: url('/static/icons/ui-external.png'); }
-.wi-eye { background-image: url('/static/icons/ui-eye.png'); }
-.wi-folder { background-image: url('/static/icons/ui-folder.png'); }
-.wi-folder-plus { background-image: url('/static/icons/ui-folder-plus.png'); }
-.wi-forward { background-image: url('/static/icons/ui-forward.png'); }
-.wi-gear { background-image: url('/static/icons/ui-gear.png'); }
-.wi-globe { background-image: url('/static/icons/ui-globe.png'); }
-.wi-home { background-image: url('/static/icons/ui-home.png'); }
-.wi-image { background-image: url('/static/icons/ui-image.png'); }
-.wi-link { background-image: url('/static/icons/ui-link.png'); }
-.wi-md { background-image: url('/static/icons/ui-md.png'); }
-.wi-package { background-image: url('/static/icons/ui-package.png'); }
-.wi-pause { background-image: url('/static/icons/ui-pause.png'); }
-.wi-pdf { background-image: url('/static/icons/ui-pdf.png'); }
-.wi-pencil { background-image: url('/static/icons/ui-pencil.png'); }
-.wi-pin { background-image: url('/static/icons/ui-pin.png'); }
-.wi-play { background-image: url('/static/icons/ui-play.png'); }
-.wi-refresh { background-image: url('/static/icons/ui-refresh.png'); }
-.wi-search { background-image: url('/static/icons/ui-search.png'); }
-.wi-sparkle { background-image: url('/static/icons/ui-sparkle.png'); }
-.wi-swap { background-image: url('/static/icons/ui-swap.png'); }
-.wi-tag { background-image: url('/static/icons/ui-tag.png'); }
-.wi-target { background-image: url('/static/icons/ui-target.png'); }
-.wi-trash { background-image: url('/static/icons/ui-trash.png'); }
-.wi-txt { background-image: url('/static/icons/ui-txt.png'); }
-.wi-video { background-image: url('/static/icons/ui-video.png'); }
-.wi-word { background-image: url('/static/icons/ui-word.png'); }
-.wi-up { transform: rotate(90deg); }
 
 /* 只有图标的按钮：不要右边距 */
 .icon-btn > .wi, .fi-btn > .wi, .map-item > button > .wi, .folder-item .fi-ico.wi, .fi-default.wi,
@@ -1325,7 +1288,6 @@ body.ml-node-dragging .me-tpc { cursor: grabbing; }
 #searchInput { padding-left: 30px; }
 .search-wrap::before { content: ''; position: absolute; left: 9px; top: 50%; width: 16px; height: 16px; transform: translateY(-50%); background: url('/static/icons/ui-search.png') center/contain no-repeat; opacity: .85; pointer-events: none; z-index: 1; }
 
-.wi-plus { background-image: url('/static/icons/ui-plus.png'); }
 
 /* ================= 顶栏「模板 ▾」下拉菜单 ================= */
 .dock-menu.template-menu { max-height: min(74vh, 640px); overflow-y: auto; width: 300px; }
@@ -1349,9 +1311,7 @@ body.ml-node-dragging .me-tpc { cursor: grabbing; }
 .map-container .context-menu .menu-list li .ml-ctx-label .wi { float: none !important; margin-right: 0; }
 
 /* ================= 新增三个 clay 图标（音量 / 静音 / 全屏） ================= */
-.wi-volume { background-image: url('/static/icons/ui-volume.png'); }
-.wi-mute { background-image: url('/static/icons/ui-mute.png'); }
-.wi-expand { background-image: url('/static/icons/ui-expand.png'); }
+/* 新增通用 UI 图标（0.11.0） */
 
 /* ================= 节点角标改用 clay 图标（替代 emoji） ================= */
 .map-container .me-tpc > .ml-link-badge {
@@ -1430,3 +1390,8 @@ body.ml-node-dragging .me-tpc { cursor: grabbing; }
 .np-chip > .wi { width: 15px; height: 15px; margin: 0; vertical-align: -3px; }
 .gn-item > .wi { width: 17px; height: 17px; margin-right: 6px; vertical-align: -4px; }
 .g-modebar > b > .wi, .g-linkbar > b > .wi { width: 15px; height: 15px; margin: 0 2px 0 0; vertical-align: -3px; }
+
+/* 右键菜单右侧提示位里的 clay 小图标 */
+.context-menu .menu-list li .key > .wi.key-wi { width: 13px; height: 13px; margin: 0; vertical-align: -2px; opacity: .8; }
+
+.badge-menu .bm-item .bm-check > .wi { width: 13px; height: 13px; margin: 0; vertical-align: middle; }

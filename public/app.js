@@ -13,6 +13,7 @@ import {
 import { assetPathOf, openWithSystemApp } from '/static/open-utils.js';
 import { parseCanvasTransform, formatCanvasTransform } from '/static/view-transform.js';
 import { initHoverTips } from '/static/hover-tip.js';
+import { EMOJI_TO_WI, splitLeadingIcon, stripIconGlyphs, makeWiEl } from '/static/icon-text.js';
 import {
   formatVideoTime,
   formatClipTime,
@@ -280,7 +281,7 @@ const jsonOptions = (method, body) => ({
 
 let toastTimer = null;
 function toast(message, ms = 2400) {
-  els.toast.textContent = message;
+  els.toast.textContent = stripIconGlyphs(message);
   els.toast.classList.remove('hidden');
   clearTimeout(toastTimer);
   toastTimer = setTimeout(() => els.toast.classList.add('hidden'), ms);
@@ -304,16 +305,13 @@ function nextFrame() {
 function make(tag, className, text) {
   const node = document.createElement(tag);
   if (className) node.className = className;
-  if (text !== undefined) node.textContent = text;
+  if (text !== undefined) setIconText(node, text);
   return node;
 }
 
-// ---------------- 界面 soft-clay 图标（/static/icons/ui-*.png，见 style.css .wi） ----------------
+// ---------------- 界面 soft-clay 图标（/static/icons/ui-*.png，见 style.css .wi；映射表与解析在 /static/icon-text.js） ----------------
 function wi(name, extra = '') {
-  const s = document.createElement('span');
-  s.className = 'wi wi-' + name + (extra ? ' ' + extra : '');
-  s.setAttribute('aria-hidden', 'true');
-  return s;
+  return makeWiEl(document, name, extra);
 }
 /** 给按钮 / 菜单项设置「图标 + 文字」（不把 emoji 塞进文案） */
 function setWiText(el, name, text) {
@@ -322,44 +320,39 @@ function setWiText(el, name, text) {
   if (name) el.appendChild(wi(name));
   el.appendChild(document.createTextNode(text || ''));
 }
-const EMOJI_TO_WI = {
-  '🆕': 'folder-plus', '🧩': 'bookmark', '📂': 'folder', '🗂': 'folder', '📥': 'download',
-  '💾': 'download', '📄': 'doc', '📝': 'md', '🕘': 'refresh', '🗑': 'trash',
-  '🔗': 'link', '🪟': 'external', '🌐': 'globe', '🎖': 'bookmark', '🏷': 'tag',
-  '✦': 'sparkle', '📦': 'package', '▶': 'play', '👁': 'eye', '🔍': 'eye',
-  '📋': 'copy', '✏️': 'pencil', '✏': 'pencil', '↗': 'external', '📁': 'folder',
-  '📌': 'pin', '📍': 'pin', '✎': 'pencil', '⇄': 'swap', '⬇': 'download',
-  '×': 'close', '＋': 'plus', '+': 'plus', '🏠': 'home', '🗒': 'doc', '📚': 'bookmark',
-  '🎓': 'bookmark', '🧭': 'sparkle', '✅': 'play', '📷': 'image', '💬': 'doc',
-  '🔁': 'refresh', '⤢': 'external', '⧉': 'copy', '🖼': 'image', '🎬': 'video', '🎵': 'audio',
-  '📕': 'pdf', '📘': 'word', '📎': 'doc', '🚀': 'play', '🕸': 'globe', '📖': 'md',
-  '🧠': 'target', '◀': 'back', '▶': 'forward', '⤒': 'download', '⤓': 'download',
-  '🔊': 'volume', '🔇': 'mute', '⛶': 'expand', '⏸': 'pause', '⇤': 'back', '⇥': 'forward',
-  '🔖': 'bookmark', '📍': 'pin', '💬': 'doc', '🔁': 'refresh', '📷': 'image', '✕': 'close',
-};
+/** 文本开头若是已知 emoji 图标，就换成 soft-clay 图标 + 剩余文字（保留旧函数名给菜单 / 工具条复用） */
+function splitLeadingEmoji(text) {
+  const { name, rest } = splitLeadingIcon(text);
+  return { icon: name, rest };
+}
+/** 把「图标 + 文字」写入任意元素（文案开头有已映射图标符号就换成 clay 图标；否则纯文字 / fallback 图标） */
+function setIconText(el, text, fallbackIcon = '') {
+  if (!el) return el;
+  const { name, rest } = splitLeadingIcon(text);
+  const icon = name || fallbackIcon;
+  el.textContent = '';
+  if (icon) el.appendChild(wi(icon));
+  if (rest) el.appendChild(document.createTextNode(rest));
+  return el;
+}
+/** 右键菜单右侧提示位：单个图标符号（↗ ⤢ ⇥ ⤓）→ clay 图标；其他文字（Tab / …）原样 */
+function fillKeyHint(el, text) {
+  if (!el) return;
+  const raw = String(text ?? '');
+  const { name, rest } = splitLeadingIcon(raw);
+  el.textContent = '';
+  if (name && !rest) { const ico = wi(name, 'no-mr'); ico.classList.add('key-wi'); el.appendChild(ico); return; }
+  el.textContent = raw;
+}
 /** 菜单行左侧图标：emoji → soft-clay 图标（未知 emoji 仍原样显示） */
 function menuIconEl(emoji, cls = '') {
-  const w = EMOJI_TO_WI[emoji];
+  const w = EMOJI_TO_WI[emoji] || splitLeadingIcon(emoji).name;
   const el = make('span', 'menu-wi' + (cls ? ' ' + cls : ''));
   if (w) el.appendChild(wi(w, 'no-mr'));
   else el.textContent = emoji || '';
   return el;
 }
 
-// 文本开头若是已知 emoji 图标，就换成 soft-clay 图标 + 剩余文字（供菜单 / 资料工具条 / 视频学习工具等复用）
-const LEADING_EMOJI_KEYS = Object.keys(EMOJI_TO_WI).sort((a, b) => b.length - a.length);
-function splitLeadingEmoji(text) {
-  const raw = String(text ?? '');
-  for (const key of LEADING_EMOJI_KEYS) {
-    if (!raw.startsWith(key)) continue;
-    const nextCh = raw.charAt(key.length);
-    // 只在 emoji 后是空白 / 中文 / 字母 / 结尾时替换，避免把「×」等符号误当图标
-    if (!nextCh || /[\sA-Za-z\u4e00-\u9fff]/.test(nextCh)) {
-      return { icon: EMOJI_TO_WI[key], rest: raw.slice(key.length).replace(/^\s+/, '') };
-    }
-  }
-  return { icon: '', rest: raw };
-}
 /** 把「图标 + 文字」填进按钮 / 菜单项（兼容带旧 emoji 前缀的文案；没前缀时用 fallback 图标名） */
 function setIconLabel(el, text, fallbackIcon) {
   if (!el) return;
@@ -665,7 +658,7 @@ function renderMapList() {
     frag.appendChild(more);
   }
   if (!folders.length && !direct.length) {
-    frag.appendChild(make('div', 'map-empty', cur ? '这个文件夹是空的。\n可以点左上角 📁＋ 新建子文件夹，或把知识图谱拖到这里。' : '还没有 Weave。点顶栏「新建」或「导入」开始。'));
+    frag.appendChild(make('div', 'map-empty', cur ? '这个文件夹是空的。\n可以点左上角「新建文件夹」按钮，或把知识图谱拖到这里。' : '还没有 Weave。点顶栏「新建」或「导入」开始。'));
   }
   els.mapList.appendChild(frag);
 }
@@ -1341,7 +1334,7 @@ function decorateNodeContextMenu(nodeId) {
       if (wico) { s1.appendChild(wi(wico)); s1.appendChild(document.createTextNode(label)); } else s1.textContent = `${ico} ${label}`;
       const s2 = document.createElement('span');
       s2.className = 'key';
-      s2.textContent = key;
+      fillKeyHint(s2, key);
       li.appendChild(s1);
       li.appendChild(s2);
       li.addEventListener('click', (e) => {
@@ -1764,7 +1757,7 @@ function bmItem({ icon, round, label, sub, on, danger, title, onClick, bare }) {
   b.appendChild(txt);
   const ck = document.createElement('span');
   ck.className = 'bm-check';
-  ck.textContent = on ? '✓' : '';
+  if (on) ck.appendChild(wi('check', 'no-mr'));
   b.appendChild(ck);
   b.addEventListener('click', (e) => { e.preventDefault(); e.stopPropagation(); if (onClick) onClick(); });
   return b;
@@ -4744,7 +4737,7 @@ function buildVideoStudyPanel({ item, video, owner, allowAdd = true }) {
     try { video.pause(); } catch { /* ignore */ }
     try { video.currentTime = clampVideoTime(b.start, video.duration || Infinity); } catch { /* ignore */ }
   });
-  addTool('jump-end', '结尾 ⇥', '跳到当前片段子节点 / 选中区域标签的最后一帧（暂停）', () => {
+  addTool('jump-end', '⇥ 结尾', '跳到当前片段子节点 / 选中区域标签的最后一帧（暂停）', () => {
     const b = jumpBounds();
     if (!b) { toast('进入片段子节点或点选一个区域标签后，再跳到它的结尾', 2600); return; }
     stopVideoSegment(video);
@@ -6408,7 +6401,7 @@ async function runGlobalSearch() {
     } else {
       const head = make('div', 'search-head');
       head.appendChild(make('span', 'search-count', `找到 ${results.length}${results.length >= 100 ? '+' : ''} 个节点`));
-      head.appendChild(make('span', 'search-keys', '↑↓ 选择 · Enter 打开 · Shift+Enter 新窗口'));
+      head.appendChild(make('span', 'search-keys', '方向键选择 · Enter 打开 · Shift+Enter 新窗口'));
       els.searchResults.appendChild(head);
       const pickHit = (r, shiftKey = false) => {
         rememberSearch(q);
@@ -6461,7 +6454,7 @@ async function createNewMap() {
     label: '新知识图谱的标题',
     value: '未命名知识图谱',
     placeholder: '知识图谱标题',
-    hint: `将保存到：${targetFolder ? '📁 ' + targetFolder : '根目录'}（左侧文件夹行悬停点 📌 可修改默认知识库文件夹）`,
+    hint: `将保存到：${targetFolder ? '「' + targetFolder + '」' : '根目录'}（左侧文件夹行悬停点图钉可修改默认知识库文件夹）`,
     okText: '创建',
   });
   if (title === null) return;
@@ -6498,7 +6491,7 @@ async function createMapFromTemplate(tpl) {
     closeListDialog();
     await loadMaps();
     await openMap(meta.id, { pushHistory: true });
-    toast(`已从模板创建：${tpl.icon || ''} ${tpl.name}`.trim());
+    toast(`已从模板创建：${tpl.name}`);
   } catch (err) {
     toast('创建失败：' + (err?.message || err));
   }
@@ -6510,7 +6503,7 @@ function openTemplateDialog() {
     id: 'templateModal',
     ariaLabel: '从模板新建',
     heading: `从模板新建 Weave（${PERSONAL_TEMPLATES.length} 个）`,
-    hint: '选一个个人场景模板，会新建并打开一张知识图谱（当前打开的 Weave 不受影响）；模板里的提示文字都可以直接改。' + (resolveDefaultFolder() ? `将保存到：📁 ${resolveDefaultFolder()}` : ''),
+    hint: '选一个个人场景模板，会新建并打开一张知识图谱（当前打开的 Weave 不受影响）；模板里的提示文字都可以直接改。' + (resolveDefaultFolder() ? `将保存到：${resolveDefaultFolder()}` : ''),
   });
   for (const tpl of PERSONAL_TEMPLATES) {
     const row = make('div', 'trash-row');
@@ -6907,7 +6900,8 @@ function renderVaultBrowse(data) {
     if (data.truncated) m.browseList.appendChild(make('div', 'vault-browse-empty', '子文件夹太多，仅显示前 600 个；可直接在上面的路径框输入完整路径。'));
   }
   if (m.browseFlag) {
-    m.browseFlag.textContent = data.looksLikeVault ? '✅ 这是一个 Weave 知识库' : (data.isCurrent ? '当前知识库位置' : '');
+    if (data.looksLikeVault) setIconText(m.browseFlag, '✅ 这是一个 Weave 知识库');
+  else m.browseFlag.textContent = data.isCurrent ? '当前知识库位置' : '';
   }
   if (m.browseUp) m.browseUp.disabled = !data.parent;
   updateVaultPickHint();
@@ -9524,7 +9518,7 @@ function openBookmarkMenu(bm, x, y) {
     });
   }
   if (page < pages - 1) {
-    add('next-page', `放到下一页（第 ${page + 2} 页开头）▶`, () => {
+    add('next-page', `▶ 放到下一页（第 ${page + 2} 页开头）`, () => {
       moveBookmarkToPage(bm.id, page + 1, 'start');
       toast(`已放到第 ${page + 2} 页`);
     });
@@ -9642,7 +9636,7 @@ function addBookmarkMenuItems(list, nodeId) {
     if (cls) li.className = cls;
     const s1 = document.createElement('span');
     s1.className = 'ml-ctx-label';
-    s1.textContent = text;
+    setIconText(s1, text);
     const s2 = document.createElement('span');
     s2.className = 'key';
     s2.textContent = '';

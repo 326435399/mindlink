@@ -1478,7 +1478,7 @@ async function main() {
     }));
     assert(ginfo.nodes === 1 && ginfo.edges === 0 && ginfo.hasOutline === false, '无链接文件的双链图谱应只显示 1 个标记最终节点，不显示父子节点 / 边：' + JSON.stringify(ginfo));
     assert(ginfo.node0[0]?.mark === '分支一' && ginfo.node0[0]?.terminal === true && ginfo.node0[0]?.degree === 0, '标记最终节点异常：' + JSON.stringify(ginfo.node0));
-    assert(/还没有任何跳转双链/.test(ginfo.stats) && /1 个 🏷 最终节点/.test(ginfo.stats), '标记最终节点统计缺失：' + JSON.stringify(ginfo.stats));
+    assert(/还没有任何跳转双链/.test(ginfo.stats) && /1 个最终节点/.test(ginfo.stats), '标记最终节点统计缺失：' + JSON.stringify(ginfo.stats));
     assert(/还没有建立任何「跳转双链」/.test(ginfo.detail) && /最终节点显示/.test(ginfo.detail), '空态提示缺失：' + JSON.stringify(ginfo.detail));
     assert(ginfo.checked === false, '「展开标记节点」应默认不勾选');
     // 手动勾选「展开标记节点」→ 触发重载（即使当前文件没有双链，标记节点仍为最终节点）
@@ -4724,6 +4724,134 @@ async function main() {
     }
     function newNodesSafe(rec) { return rec.data.nodeData.children || []; }
     function newNodesForLog(nodes) { return (nodes || []).map((n) => ({ id: n.id, topic: n.topic, children: n.children?.length || 0 })); }
+  });
+
+  await step('C48', '界面图标统一（soft-clay）：主窗口五个顶栏菜单 / 节点右键菜单 / 知识整理弹窗 / 新手指引页 / 播放器页 / 星空图谱详情与右键菜单 全部使用自绘 clay 图标（无旧 emoji 当图标）', async () => {
+    const p = await newPage(`${mutBase}/?mapId=${ids.zhishi}`);
+    const extra = [];
+    try {
+      await p.waitForFunction(() => window.MindLinkHost && document.querySelectorAll('#map .me-tpc').length > 0, { timeout: 20000 });
+      await sleep(600);
+      const noGlyphs = async (pg, label) => {
+        const left = await pg.evaluate(() => {
+          const skip = new Set([0x25be, 0x2192, 0x2190, 0x2191, 0x2193, 0x2194, 0x21c4, 0x2039, 0x203a, 0xfe0f]);
+          const bad = [];
+          const w = document.createTreeWalker(document.body, NodeFilter.SHOW_TEXT);
+          let n;
+          while ((n = w.nextNode())) {
+            const t = n.textContent || ''; const el = n.parentElement; if (!el) continue;
+            // 用户内容 / 节点正文 / 备注（可能本来就有 emoji）不算界面图标
+            if (el.closest('.np-node, .gh-note, .gd-topic, .gh-map, .gd-pair-btn, .gd-hit-title, .gd-hit-path, .gh-file-title, .gp-file-title, .outline-root, .txt, .mi-title')) continue;
+            const st = getComputedStyle(el); if (st.display === 'none' || st.visibility === 'hidden' || st.opacity === '0') continue;
+            const r = el.getBoundingClientRect(); if (r.width < 1 || r.height < 1) continue;
+            for (const ch of t) {
+              const c = ch.codePointAt(0); if (skip.has(c) || (c >= 0x2460 && c <= 0x24ff)) continue;
+              if ((c >= 0x1f000 && c <= 0x1faff) || c === 0xfe0f || (c >= 0x2300 && c <= 0x27bf) || (c >= 0x2b00 && c <= 0x2bff)) bad.push({ ch, t: t.trim().slice(0, 36), cls: String(el.className).slice(0, 30) });
+            }
+          }
+          return bad;
+        });
+        assert(left.length === 0, label + ' 仍把 emoji / 符号当图标：' + JSON.stringify(left.slice(0,6)));
+      };
+      await noGlyphs(p, '主窗口默认界面');
+      // 1) 五个顶栏菜单：每个可见菜单都打开，每行按钮都要有 .wi 图标，且不含旧 emoji
+      const menuCounts = {};
+      for (const [btn, name] of [['#btnFile', '文件'], ['#btnTemplate', '模板'], ['#btnOpenWin', '窗口'], ['#btnHelpWin', '帮助'], ['#btnDock', '布局']]) {
+        await p.click(btn); await sleep(380);
+        const m = await p.evaluate(() => {
+          const v = (el) => { const r = el.getBoundingClientRect(); const st = getComputedStyle(el); return r.width > 0 && r.height > 0 && st.display !== 'none' && st.visibility !== 'hidden' && st.opacity !== '0'; };
+          const menus = [...document.querySelectorAll('.dock-menu, .file-menu, .template-menu, .win-menu, .help-menu')].filter(v);
+          const rows = menus.flatMap((mm) => [...mm.querySelectorAll('.fm-row, .wm-row, .dm-item')]).filter(v);
+          return { open: menus.length, rows: rows.length, missing: rows.filter((r) => !r.querySelector('.wi')).map((r) => (r.textContent || '').trim().slice(0, 20)) };
+        });
+        assert(m.open === 1 && m.rows >= 4 && m.missing.length === 0, `${name}菜单应全部用 clay 图标：` + JSON.stringify(m));
+        await noGlyphs(p, name + '菜单');
+        menuCounts[name] = m.rows;
+        await p.keyboard.press('Escape'); await sleep(220);
+      }
+      // 2) 主视图节点右键菜单（含书签 / 图示标签 / 星空图谱 / 导出等）
+      const nb = await p.evaluate(() => { const el = document.querySelector('#map .me-tpc'); const r = el.getBoundingClientRect(); return { x: r.left + r.width / 2, y: r.top + r.height / 2 }; });
+      await p.mouse.click(nb.x, nb.y, { button: 'right' }); await sleep(450);
+      const ctx = await p.evaluate(() => {
+        const v = (el) => { const r = el.getBoundingClientRect(); return r.width > 0 && r.height > 0; };
+        const labels = [...document.querySelectorAll('.ml-ctx-label')].filter(v);
+        return { labels: labels.length, withIcon: labels.filter((l) => l.querySelector('.wi')).length, noIcon: labels.filter((l) => !l.querySelector('.wi')).map((l) => (l.textContent || '').trim().slice(0, 20)) };
+      });
+      assert(ctx.labels >= 6 && ctx.withIcon === ctx.labels, '主视图节点右键菜单应全部带 clay 图标：' + JSON.stringify(ctx));
+      await noGlyphs(p, '节点右键菜单');
+      await p.keyboard.press('Escape'); await sleep(220);
+      // 3) 知识整理弹窗：标题 + 3 个标签页都有 clay 图标；逐个切换内容非空
+      await p.click('#btnOrganize'); await sleep(700);
+      const org = await p.evaluate(() => {
+        const m = [...document.querySelectorAll('.modal')].find((x) => !x.classList.contains('hidden'));
+        if (!m) return null;
+        return {
+          headWi: Boolean(m.querySelector('.modal-head .wi')),
+          tabs: [...m.querySelectorAll('.org-tab')].map((t) => ({ text: (t.textContent || '').trim(), wi: Boolean(t.querySelector('.wi')) })),
+          bodyLen: (m.querySelector('.org-body')?.textContent || '').trim().length,
+        };
+      });
+      assert(org && org.headWi && org.tabs.length === 3 && org.tabs.every((t) => t.wi) && org.bodyLen > 0, '知识整理弹窗图标缺失：' + JSON.stringify(org));
+      await noGlyphs(p, '知识整理弹窗');
+      for (const i of [1, 2]) {
+        await p.evaluate((idx) => document.querySelectorAll('.org-tab')[idx]?.click(), i); await sleep(650);
+        const bodyLen = await p.evaluate(() => (document.querySelector('.org-body')?.textContent || '').trim().length);
+        assert(bodyLen > 0, `知识整理第 ${i + 1} 个标签页内容为空`);
+        await noGlyphs(p, `知识整理-${i}`);
+      }
+      await p.keyboard.press('Escape'); await sleep(250);
+      // 4) 新手指引页：所有图标为 clay 且图片真实可访问
+      const gp = await newPage(`${mutBase}/static/guide.html`);
+      extra.push(gp);
+      await gp.waitForFunction(() => [...document.querySelectorAll('.wi')].some((el) => /ui-[a-z-]+\.png/.test(getComputedStyle(el).backgroundImage || '')), { timeout: 12000 });
+      const gi = await gp.evaluate(() => ({
+        count: document.querySelectorAll('.wi').length,
+        urls: [...new Set([...document.querySelectorAll('.wi')].map((el) => { const m = /url\("?([^")]+)"?\)/.exec(getComputedStyle(el).backgroundImage || ''); return m ? m[1] : ''; }).filter(Boolean))],
+        loaded: [...document.querySelectorAll('.wi')].filter((el) => /ui-[a-z-]+\.png/.test(getComputedStyle(el).backgroundImage || '')).length,
+      }));
+      assert(gi.count >= 18 && gi.loaded === gi.count && gi.urls.length >= 8, '新手指引页应全部使用 clay 图标：' + JSON.stringify(gi));
+      for (const u of gi.urls) {
+        const r = await fetch(new URL(u, mutBase).href);
+        assert(r.status === 200 && /image\/png/.test(r.headers.get('content-type') || ''), '新手指引引用的图标无法访问：' + u + ' ' + r.status);
+      }
+      await noGlyphs(gp, '新手指引页');
+      // 5) 播放器页：头部播放 / 拼入按钮为 clay 图标
+      const pp = await newPage(`${mutBase}/player?title=C48&src=`);
+      extra.push(pp);
+      await pp.waitForFunction(() => document.querySelectorAll('header .wi').length >= 2, { timeout: 10000 });
+      const pi = await pp.evaluate(() => ({
+        icons: [...document.querySelectorAll('header .wi')].map((el) => (/ui-[a-z-]+\.png/.exec(getComputedStyle(el).backgroundImage || '') || [''])[0]),
+        text: (document.querySelector('header')?.textContent || '').replace(/\s+/g, ' ').trim(),
+      }));
+      assert(pi.icons.length === 2 && pi.icons.every(Boolean) && /拼入主窗口/.test(pi.text), '播放器页头部图标缺失：' + JSON.stringify(pi));
+      await noGlyphs(pp, '播放器页');
+      // 6) 星空图谱：文件星系详情按钮 / 右键菜单的 clay 图标 + 无旧 emoji
+      const g = await newPage(`${mutBase}/graph?mapId=${ids.zhishi}`);
+      extra.push(g);
+      await g.waitForFunction(() => window.__neuronGraph?.data?.scope === 'file', { timeout: 20000 });
+      await sleep(700);
+      const gd = await g.evaluate(() => {
+        const v = (el) => { const r = el.getBoundingClientRect(); return r.width > 0 && r.height > 0; };
+        const btns = [...document.querySelectorAll('#gDetail .btn')].filter(v);
+        return { btns: btns.length, withIcon: btns.filter((b) => b.querySelector('.wi')).length };
+      });
+      assert(gd.btns >= 2 && gd.withIcon === gd.btns, '星空图谱详情按钮缺少 clay 图标：' + JSON.stringify(gd));
+      await noGlyphs(g, '星空图谱详情');
+      const cpos = await g.evaluate(() => { const g2 = window.__neuronGraph; const n = g2.state.nodes.find((x) => x.isCenter) || g2.state.nodes.find((x) => x.kind === 'map') || g2.state.nodes[0]; return n ? g2.screenPos(n.id) : null; });
+      assert(cpos, '星空图谱找不到可右键的天体');
+      await g.mouse.click(cpos.x, cpos.y, { button: 'right' }); await sleep(500);
+      const gm = await g.evaluate(() => {
+        const v = (el) => { const r = el.getBoundingClientRect(); return r.width > 0 && r.height > 0; };
+        const items = [...document.querySelectorAll('#gNodeMenu .gn-item')].filter(v);
+        return { total: items.length, withIcon: items.filter((i) => i.querySelector('.wi')).length };
+      });
+      assert(gm.total >= 2 && gm.withIcon === gm.total, '星空图谱右键菜单缺少 clay 图标：' + JSON.stringify(gm));
+      await noGlyphs(g, '星空图谱右键菜单');
+      return `主窗口默认无旧 emoji ✓ · 顶栏五菜单图标覆盖 文件 ${menuCounts['文件']} / 模板 ${menuCounts['模板']} / 窗口 ${menuCounts['窗口']} / 帮助 ${menuCounts['帮助']} / 布局 ${menuCounts['布局']} 行 ✓ · 节点右键 ${ctx.withIcon}/${ctx.labels} 带 clay 图标 ✓ · 知识整理弹窗 3 个标签 + 标题 ✓ · 新手指引 ${gi.loaded} 个 clay 图标（${gi.urls.length} 种）可访问 ✓ · 播放器页 2 个 ✓ · 星空图谱详情 ${gd.withIcon}/${gd.btns} 按钮 + 右键菜单 ${gm.withIcon}/${gm.total} ✓`;
+    } finally {
+      for (const pg of extra) await pg.close().catch(() => {});
+      await p.close().catch(() => {});
+    }
   });
 
   beginGroup('D. 真实库只读：Maya汇总 媒体卡片与文档预览（浏览器）');

@@ -5,6 +5,7 @@
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>Weave 星空图谱</title>
   <link rel="stylesheet" href="/static/style.css">
+  <link rel="stylesheet" href="/static/wi.css">
   <link rel="stylesheet" href="/static/graph.css">
 </head>
 <body class="graph-body">
@@ -21,7 +22,7 @@
           <option value="domains">全部文件 · 领域总览</option>
         </select>
       </label>
-      <label class="g-check g-marks" title="默认关闭：打了 🏷 标记的节点作为星空图谱的最终节点（不展开它的子树 / 不沿它继续向外展开双链），可大幅减小星图规模。勾选后可临时展开标记节点的子树（仅当前文件 · 双链图谱生效）。"><input id="gExpandMarks" type="checkbox"> 展开标记节点</label>
+      <label class="g-check g-marks" title="默认关闭：打了标记的节点作为星空图谱的最终节点（不展开它的子树 / 不沿它继续向外展开双链），可大幅减小星图规模。勾选后可临时展开标记节点的子树（仅当前文件 · 双链图谱生效）。"><input id="gExpandMarks" type="checkbox"> 展开标记节点</label>
       <label class="g-check g-depth" title="聚焦时沿双链向外跳转的层数（1–6 层）">聚焦 <input id="gDepth" type="number" min="1" max="6" step="1" value="2"> 层</label>
       <button id="gBack" class="btn hidden" type="button" title="回到上一个文件 / 更大的星系（也可直接点画布上方层级路径里带箭头的项跳回）"><span class="wi wi-back wi-up"></span>上层</button>
       <div class="g-actions">
@@ -52,11 +53,11 @@
     <div id="gAssetMenu" class="g-node-menu hidden" role="menu"></div>
     <!-- 预览卡片里的图片 / 视频 / 文档：单击 = 在这里内置查看；Shift+单击 = 用系统默认程序打开 -->
     <div id="gLightbox" class="g-lightbox hidden">
-      <button id="gLbClose" class="g-lb-close" type="button" title="关闭 (Esc)">×</button>
+      <button id="gLbClose" class="g-lb-close" type="button" title="关闭 (Esc)"><span class="wi wi-close"></span></button>
       <img id="gLbImg" alt="图片预览">
       <div class="g-lb-bar">
         <span id="gLbCaption"></span>
-        <button id="gLbOpen" class="g-lb-open" type="button" title="用系统默认程序打开这张图片（等同 Shift+单击图片）">↗ 用系统默认程序打开</button>
+        <button id="gLbOpen" class="g-lb-open" type="button" title="用系统默认程序打开这张图片（等同 Shift+单击图片）"><span class="wi wi-external"></span>用系统默认程序打开</button>
         <span class="g-lb-hint">点空白 / Esc 关闭 · Shift+单击图片用系统默认程序打开</span>
       </div>
     </div>
@@ -65,8 +66,8 @@
         <div class="g-modal-head">
           <span id="gMediaTitle">预览</span>
           <span class="g-modal-tools">
-            <button id="gMediaExternal" class="g-mm-open hidden" type="button" title="用系统默认程序打开原文件（等同 Shift+单击）">↗ 用系统默认程序打开</button>
-            <button id="gMediaClose" class="g-mm-close" type="button" title="关闭 (Esc)">×</button>
+            <button id="gMediaExternal" class="g-mm-open hidden" type="button" title="用系统默认程序打开原文件（等同 Shift+单击）"><span class="wi wi-external"></span>用系统默认程序打开</button>
+            <button id="gMediaClose" class="g-mm-close" type="button" title="关闭 (Esc)"><span class="wi wi-close"></span></button>
           </span>
         </div>
         <div id="gMediaBody" class="g-modal-body"></div>

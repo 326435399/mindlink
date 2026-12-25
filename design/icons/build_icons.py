@@ -822,6 +822,111 @@ def ui_bookmark(ox):
     return ui_info('ui-bookmark.png')
 
 
+def ui_check(ox):
+    col = '#4FAE8E'
+    mk_disk(ox, col)
+    u_box(ox, -0.29, -0.13, 0.24, 0.46, ang=45, bevel=0.08)
+    u_box(ox, 0.15, 0.00, 0.24, 0.86, ang=-45, bevel=0.08)
+    return ui_info('ui-check.png')
+
+
+def ui_clock(ox):
+    col = '#5B7FD6'
+    mk_disk(ox, col)
+    u_ring(ox, 0, 0, 0.44, 0.085, n=30)
+    u_box(ox, 0, 0.14, 0.13, 0.46, bevel=0.05)
+    u_box(ox, 0.14, -0.04, 0.34, 0.13, bevel=0.05)
+    u_disc(ox, 0, -0.02, 0.115, y=-0.300)
+    return ui_info('ui-clock.png')
+
+
+def ui_save(ox):
+    col = '#4886DC'
+    mk_disk(ox, col)
+    u_box(ox, 0, 0, 0.88, 0.88, bevel=0.13, name='body')
+    u_box(ox, 0, 0.25, 0.42, 0.26, m=mat(col), y=-0.300, bevel=0.04)
+    u_box(ox, 0, -0.23, 0.56, 0.34, m=mat(col), y=-0.300, bevel=0.05)
+    return ui_info('ui-save.png')
+
+
+def ui_network(ox):
+    col = '#7C5CDB'
+    mk_disk(ox, col)
+    # 三个节点 + 连线：左上、右上、下方
+    u_box(ox, 0.02, 0.26, 0.62, 0.095, ang=0, bevel=0.04, y=-0.285)
+    u_box(ox, -0.15, -0.10, 0.56, 0.095, ang=-58, bevel=0.04, y=-0.285)
+    u_box(ox, 0.21, -0.08, 0.56, 0.095, ang=56, bevel=0.04, y=-0.285)
+    u_disc(ox, -0.36, 0.28, 0.155, y=-0.310)
+    u_disc(ox, 0.38, 0.28, 0.155, y=-0.310)
+    u_disc(ox, 0.0, -0.40, 0.17, y=-0.310)
+    return ui_info('ui-network.png')
+
+
+def ui_book(ox):
+    col = '#D98A1F'
+    mk_disk(ox, col)
+    u_poly(ox, [(-0.62, 0.40), (-0.06, 0.50), (-0.06, -0.34), (-0.62, -0.44)], bevel=0.05)
+    u_poly(ox, [(0.62, 0.40), (0.06, 0.50), (0.06, -0.34), (0.62, -0.44)], bevel=0.05)
+    u_box(ox, 0, 0.04, 0.08, 0.86, m=mat(col), y=-0.305, bevel=0.03)
+    return ui_info('ui-book.png')
+
+
+def ui_list(ox):
+    col = '#2BA6A0'
+    mk_disk(ox, col)
+    for dz in (0.34, 0.0, -0.34):
+        u_disc(ox, -0.44, dz, 0.085, m=mat(col), y=-0.305)
+        u_box(ox, 0.10, dz, 0.74, 0.14, bevel=0.05)
+    return ui_info('ui-list.png')
+
+
+def ui_camera(ox):
+    col = '#E2645C'
+    mk_disk(ox, col)
+    u_box(ox, -0.16, 0.32, 0.34, 0.18, bevel=0.05, name='bump')
+    u_box(ox, 0, -0.06, 0.96, 0.62, bevel=0.14, name='body')
+    u_disc(ox, 0.02, -0.06, 0.255, m=mat(col), y=-0.300)
+    u_disc(ox, 0.02, -0.06, 0.125, y=-0.325)
+    u_disc(ox, 0.34, 0.20, 0.062, m=mat(col), y=-0.300)
+    return ui_info('ui-camera.png')
+
+
+def ui_window(ox):
+    col = '#4E86D9'
+    mk_disk(ox, col)
+    u_box(ox, 0, 0, 0.96, 0.80, bevel=0.13, name='frame')
+    u_box(ox, 0, -0.09, 0.78, 0.48, m=mat(col), y=-0.300, bevel=0.07)
+    for dx in (-0.30, -0.14, 0.02):
+        u_disc(ox, dx, 0.275, 0.055, m=mat(col), y=-0.300)
+    return ui_info('ui-window.png')
+
+
+def ui_warn(ox):
+    col = '#E8A33A'
+    mk_disk(ox, col)
+    u_poly(ox, [(0.0, 0.56), (-0.60, -0.42), (0.58, -0.42)], bevel=0.09, smooth=False)
+    u_box(ox, 0.0, -0.04, 0.145, 0.34, m=mat(col), y=-0.310, bevel=0.06)
+    u_disc(ox, 0.0, -0.31, 0.092, m=mat(col), y=-0.310)
+    return ui_info('ui-warn.png')
+
+
+def ui_arrow_up(ox):
+    col = '#5C7B8F'
+    mk_disk(ox, col)
+    u_box(ox, 0, -0.14, 0.24, 0.62, bevel=0.08)
+    u_poly(ox, [(0, 0.62), (-0.42, 0.04), (0.42, 0.04)], bevel=0.06)
+    return ui_info('ui-arrow-up.png')
+
+
+def ui_arrow_down(ox):
+    col = '#5C7B8F'
+    mk_disk(ox, col)
+    u_box(ox, 0, 0.14, 0.24, 0.62, bevel=0.08)
+    u_poly(ox, [(0, -0.62), (0.42, -0.04), (-0.42, -0.04)], bevel=0.06)
+    return ui_info('ui-arrow-down.png')
+
+
+
 UI_ICONS = [
     ('ui-back', ui_back), ('ui-forward', ui_forward), ('ui-search', ui_search),
     ('ui-folder', ui_folder), ('ui-folder-plus', ui_folder_plus), ('ui-home', ui_home),
@@ -835,6 +940,9 @@ UI_ICONS = [
     ('ui-word', ui_word), ('ui-package', ui_package), ('ui-globe', ui_globe),
     ('ui-target', ui_target), ('ui-sparkle', ui_sparkle), ('ui-bookmark', ui_bookmark), ('ui-plus', ui_plus),
     ('ui-volume', ui_volume), ('ui-mute', ui_mute), ('ui-expand', ui_expand),
+    ('ui-check', ui_check), ('ui-clock', ui_clock), ('ui-save', ui_save), ('ui-network', ui_network),
+    ('ui-book', ui_book), ('ui-list', ui_list), ('ui-camera', ui_camera), ('ui-window', ui_window),
+    ('ui-warn', ui_warn), ('ui-arrow-up', ui_arrow_up), ('ui-arrow-down', ui_arrow_down),
 ]
 
 

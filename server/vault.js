@@ -4751,6 +4751,13 @@ export class Vault {
     let data;
     try { data = sanitizeData(input.data); } catch (err) { const e = new Error('模板内容不是有效的知识图谱：' + (err?.message || err)); e.status = 400; throw e; }
     if (!data?.nodeData) { const e = new Error('模板内容缺少节点数据'); e.status = 400; throw e; }
+    // 模板只保留结构 / 文案 / 标签 / 备注 / 图示标签 / 链接：图片、音视频附件与学习进度一律不入模板（客户端已去一次，服务端兜底）
+    const stripAssets = (n) => {
+      if (!n || typeof n !== 'object') return;
+      delete n.image; delete n.media; delete n.study;
+      if (Array.isArray(n.children)) for (const c of n.children) stripAssets(c);
+    };
+    stripAssets(data.nodeData);
     const links = input.links && typeof input.links === 'object' && !Array.isArray(input.links) ? input.links : {};
     const now = new Date().toISOString();
     const id = 'tpl-' + Date.now().toString(36) + '-' + Math.random().toString(36).slice(2, 7);

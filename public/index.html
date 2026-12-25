@@ -6,6 +6,7 @@
   <title>Weave · 本地知识库</title>
   <link rel="stylesheet" href="/vendor/mind-elixir/MindElixir.css">
   <link rel="stylesheet" href="/static/style.css">
+  <link rel="stylesheet" href="/static/wi.css">
   <link rel="stylesheet" href="/static/dock.css">
 </head>
 <body>
@@ -91,7 +92,7 @@
                 <div id="nodeTopic" class="topic-text"></div>
               </div>
               <div class="field">
-                <div class="label" data-tip="标签用于归类和检索：左栏 🏷 可按标签聚合查看；搜索框用 tag:标签 精确筛选。输入后回车添加，可用逗号一次加多个；空输入框按 Backspace 删最后一个。">标签</div>
+                <div class="label" data-tip="标签用于归类和检索：左栏知识整理可按标签聚合查看；搜索框用 tag:标签 精确筛选。输入后回车添加，可用逗号一次加多个；空输入框按 Backspace 删最后一个。">标签</div>
                 <div id="nodeTags" class="label-chips"></div>
                 <input id="nodeTagInput" class="label-input" type="text" placeholder="添加标签…" autocomplete="off" spellcheck="false">
               </div>
@@ -114,7 +115,7 @@
                 <input id="imageFileInput" type="file" accept="image/png,image/jpeg,image/gif,image/webp,image/svg+xml,image/bmp" hidden>
               </div>
               <div class="field">
-                <div class="label" data-tip="视频：mp4 / webm / m4v / mov / mkv / ts / m2ts / mts / avi / wmv / flv / ogv / 3gp / mpg / mpeg（部分格式自动转 mp4 播放）；音频：mp3 / wav / m4a / aac / ogg / flac / opus；文档：Markdown / TXT / PDF / Word(.docx) / 旧版 .doc。也可把文件拖到节点上。单击节点里的音视频：原位播放 / 放大；Shift+单击或 ⤢：进资料窗口；文档单击在资料窗口阅读；右键 = 更多菜单。">视频 / 音频与文档</div>
+                <div class="label" data-tip="视频：mp4 / webm / m4v / mov / mkv / ts / m2ts / mts / avi / wmv / flv / ogv / 3gp / mpg / mpeg（部分格式自动转 mp4 播放）；音频：mp3 / wav / m4a / aac / ogg / flac / opus；文档：Markdown / TXT / PDF / Word(.docx) / 旧版 .doc。也可把文件拖到节点上。单击节点里的音视频：原位播放 / 放大；Shift+单击或点展开按钮：进资料窗口；文档单击在资料窗口阅读；右键 = 更多菜单。">视频 / 音频与文档</div>
                 <div id="mediaList" class="media-list"></div>
                 <div class="media-actions">
                   <button id="btnPickVideo" class="btn small" type="button" data-tip="添加视频（mp4 / webm / mov / mkv / avi 等常见格式）；也可把视频文件拖到节点上">＋ 视频</button>

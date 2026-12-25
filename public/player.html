@@ -4,6 +4,7 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>Weave 播放器</title>
+  <link rel="stylesheet" href="/static/wi.css">
   <style>
     html, body { height: 100%; margin: 0; background: #eef4ef; color: #1f2d25; font-family: "Microsoft YaHei", "PingFang SC", "Noto Sans SC", system-ui, sans-serif; }
     body { display: flex; flex-direction: column; }
@@ -20,7 +21,7 @@
   </style>
 </head>
 <body>
-  <header><span class="ico">▶</span><span class="t" id="ptitle">Weave 播放器</span><span class="hint">可拖到副屏 / 与主窗口并排</span><button id="pDock" type="button" title="把这份视频作为「资料窗口」拼进主窗口（像 Unity 一样停靠 / 分屏）">⧉ 拼入主窗口</button></header>
+  <header><span class="wi wi-play"></span><span class="t" id="ptitle">Weave 播放器</span><span class="hint">可拖到副屏 / 与主窗口并排</span><button id="pDock" type="button" title="把这份视频作为「资料窗口」拼进主窗口（像 Unity 一样停靠 / 分屏）"><span class="wi wi-copy"></span>拼入主窗口</button></header>
   <main id="pstage"></main>
   <script>
     (function () {
