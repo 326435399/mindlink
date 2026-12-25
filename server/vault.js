@@ -35,7 +35,7 @@ const INDEX_VERSION = 2;
 // 首次搜索时按需读取，之后搜索不再加载任何知识图谱正文；保存 / 删除时只让对应文件条目失效并按需重建
 const SEARCH_INDEX_FILE = '.neuron-search.json';
 // v5：检索行末列存文件夹文本；v6：再存原始文件夹明细 [{name, path}]（供 Ctrl+K 顶部「文件夹」分组展示名称 + 路径）
-const SEARCH_INDEX_VERSION = 6;
+const SEARCH_INDEX_VERSION = 7;
 const SEARCH_CACHE_MAX = 24;
 const SEARCH_HIT_LIMIT = 100;
 const SEARCH_FOLDER_HIT_LIMIT = 20;
@@ -559,7 +559,7 @@ const NODE_FIELDS = [
   'media',
 ];
 
-const MEDIA_KINDS = new Set(['video', 'folder', 'markdown', 'docx', 'pdf', 'txt', 'text', 'doc', 'url', 'file', 'embed']);
+const MEDIA_KINDS = new Set(['video', 'folder', 'link', 'markdown', 'docx', 'pdf', 'txt', 'text', 'doc', 'url', 'file', 'embed']);
 
 function sanitizeRich(raw) {
   if (!Array.isArray(raw)) return undefined;
@@ -648,9 +648,16 @@ function sanitizeMedia(raw) {
     // 资料类型向前兼容：已知类型原样保留；未来新增类型（如 audio）只要求安全标识符，原样保留不清洗成 file
     const rawKind = String(m.kind || '').trim().toLowerCase();
     const kind = MEDIA_KINDS.has(rawKind) ? rawKind : (/^[a-z][a-z0-9_-]{0,31}$/.test(rawKind) ? rawKind : 'file');
-    // 文件夹资源（kind:'folder'）的 url 存硬盘上的绝对路径：去首尾空白、最长 1024
-    const item = { kind, url: kind === 'folder' ? m.url.trim().slice(0, 1024) : m.url.slice(0, 4096) };
+    // 文件夹资源（kind:'folder'）的 url 存硬盘上的绝对路径：去首尾空白、最长 1024；
+    // 网页链接资源（kind:'link'）只接受 http(s) 网页地址（去首尾空白，最长 4096），其它协议（javascript: / file: 等）丢弃
+    const item = { kind, url: kind === 'folder' ? m.url.trim().slice(0, 1024) : kind === 'link' ? m.url.trim().slice(0, 4096) : m.url.slice(0, 4096) };
     if (!item.url) continue;
+    if (kind === 'link') {
+      try {
+        const u = new URL(item.url);
+        if (u.protocol !== 'http:' && u.protocol !== 'https:') continue;
+      } catch { continue; }
+    }
     if (typeof m.name === 'string' && m.name) item.name = m.name.slice(0, 300);
     if (m.size) item.size = Number(m.size) || 0;
     if (typeof m.provider === 'string' && m.provider) item.provider = m.provider.slice(0, 32);
@@ -1650,16 +1657,25 @@ export class Vault {
         .map((m) => ({ name: String(m.name || m.title || '').trim(), path: String(m.url || '').trim() }))
         .filter((f) => f.name || f.path);
       const folderText = folderItems.map((f) => [f.name, f.path].filter(Boolean).join(' ')).join('\n');
-      // 行格式 [id, 原始标题, 小写检索文本（标题+备注+标签+别名+文件夹资源）, 原始备注, 标签数组, 别名数组, 原始文件夹检索文本, 文件夹明细 [{name,path}]]
+      // 网页链接资源（kind:'link'）的名称 / 网址也进入检索文本：Ctrl+K 搜「GDC」「教程链接」能命中挂了网页链接卡片的节点
+      const linkItems = (Array.isArray(n.media) ? n.media : [])
+        .filter((m) => m && String(m.kind || '').toLowerCase() === 'link')
+        .map((m) => ({ name: String(m.name || m.title || '').trim(), url: String(m.url || '').trim() }))
+        .filter((f) => f.name || f.url);
+      const linkText = linkItems.map((f) => [f.name, f.url].filter(Boolean).join(' ')).join('\n');
+      const allExtra = [folderText, linkText].filter(Boolean).join('\n');
+      // 行格式 [id, 原始标题, 小写检索文本（标题+备注+标签+别名+文件夹/网页链接资源）, 原始备注, 标签数组, 别名数组, 原始文件夹检索文本, 文件夹明细 [{name,path}], 原始网页链接检索文本, 网页链接明细 [{name,url}]]
       nodes.push([
         n.id ?? null,
         topic,
-        `${topic}\n${note}\n${tags.join(' ')}\n${aliases.join(' ')}${folderText ? '\n' + folderText : ''}`.toLowerCase(),
+        `${topic}\n${note}\n${tags.join(' ')}\n${aliases.join(' ')}${allExtra ? '\n' + allExtra : ''}`.toLowerCase(),
         note,
         tags,
         aliases,
         folderText,
         folderItems,
+        linkText,
+        linkItems,
       ]);
     });
     return { nodes };
@@ -2351,6 +2367,12 @@ export class Vault {
             // 文件夹资源只是位置引用：导出为文字（名称 + 路径），不做成打不开的链接
             const nm = clean(m?.name) || clean(url) || '文件夹';
             lines.push('- 文件夹：' + nm + (url ? '（' + url + '）' : ''));
+            continue;
+          }
+          if (String(m?.kind || '').toLowerCase() === 'link') {
+            // 网页链接资源（学习资料所在网页）：导出为 Markdown 链接
+            const nm = clean(m?.name || m?.title) || clean(url) || '网页链接';
+            lines.push('- 网页链接：[' + nm + '](' + url + ')');
             continue;
           }
           const name = clean(m?.name || m?.title || url.split('/').pop() || '附件');
@@ -4241,7 +4263,7 @@ export class Vault {
     return out;
   }
 
-  _searchByTerms(terms, { loose = false, folderSink = null } = {}) {
+  _searchByTerms(terms, { loose = false, folderSink = null, linkSink = null } = {}) {
     // 宽松匹配（仅在精确搜索完全无结果时使用）：中文长词允许“按顺序包含每个字”，
     // 例：「插入骨骼」能找到「在两个骨骼中间增加一个插入的骨骼」（插入 … 骨骼，中间隔了“的”）。
     const cjkOrderedMatch = (haystack, term) => {
@@ -4317,16 +4339,19 @@ export class Vault {
         }
         const topic = row[1] || '（空主题）';
         const topicHit = terms.some((t) => row[1].toLowerCase().includes(t));
-        // 只命中文件夹资源的名称 / 路径（标题、备注、标签、别名里都没有）→ field='folder'，摘要用文件夹文本
+        // 只命中文件夹 / 网页链接资源的名称或路径（标题、备注、标签、别名里都没有）→ field='folder' | 'link'，摘要用对应资源文本
         let field = topicHit ? 'topic' : 'note';
         if (!topicHit) {
-          const folderText = String(row[6] || '');
-          if (folderText) {
+          const base = `${row[3] || ''}\n${(row[4] || []).join(' ')}\n${(row[5] || []).join(' ')}`.toLowerCase();
+          const baseHit = terms.every((t) => base.includes(t) || (loose && cjkOrderedMatch(base, t)));
+          if (!baseHit) {
+            const folderText = String(row[6] || '');
             const folderLower = folderText.toLowerCase();
-            const folderHit = terms.some((t) => termHit(folderLower, t));
-            const base = `${row[3] || ''}\n${(row[4] || []).join(' ')}\n${(row[5] || []).join(' ')}`.toLowerCase();
-            const baseHit = terms.every((t) => base.includes(t) || (loose && cjkOrderedMatch(base, t)));
-            if (folderHit && !baseHit) field = 'folder';
+            if (folderText && terms.some((t) => termHit(folderLower, t))) field = 'folder';
+            else {
+              const linkText = String(row[8] || '');
+              if (linkText && terms.some((t) => termHit(linkText.toLowerCase(), t))) field = 'link';
+            }
           }
         }
         const hit = {
@@ -4335,12 +4360,14 @@ export class Vault {
           nodeId: row[0],
           topic,
           field,
-          note: field === 'folder' ? String(row[6] || '') : row[3],
+          note: field === 'folder' ? String(row[6] || '') : field === 'link' ? String(row[8] || '') : row[3],
           folderItems: row[7],
+          linkItems: row[9],
           seq: seq++,
         };
-        // 文件夹命中额外收集：不受 SEARCH_HIT_LIMIT 挤占（常见词可能有 100+ 标题命中），由 /api/search 单独返回 folders 分组
+        // 文件夹 / 网页链接命中额外收集：不受 SEARCH_HIT_LIMIT 挤占（常见词可能有 100+ 标题命中），由 /api/search 单独返回分组
         if (field === 'folder' && folderSink) folderSink.push(hit);
+        if (field === 'link' && linkSink) linkSink.push(hit);
         offer(hit);
       }
     }
@@ -4385,21 +4412,53 @@ export class Vault {
     return out;
   }
 
+  /** 把收集到的网页链接资源命中整理为独立分组（与文件夹分组同一套排序 / 去重 / 上限） */
+  _linkHitsFrom(list, terms = []) {
+    if (!Array.isArray(list) || !list.length) return [];
+    const sorted = [...list].sort((a, b) => (a.topic.length - b.topic.length)
+      || a.mapTitle.localeCompare(b.mapTitle, 'zh-CN')
+      || a.seq - b.seq);
+    const seen = new Set();
+    const out = [];
+    for (const h of sorted) {
+      const key = h.mapId + ':' + h.nodeId;
+      if (seen.has(key)) continue;
+      seen.add(key);
+      const text = String(h.note || '');
+      const links = Array.isArray(h.linkItems)
+        ? h.linkItems.filter((f) => f && (f.name || f.url)).map((f) => ({ name: String(f.name || ''), url: String(f.url || '') }))
+        : [];
+      out.push({
+        mapId: h.mapId,
+        mapTitle: h.mapTitle,
+        nodeId: h.nodeId,
+        topic: h.topic,
+        field: 'link',
+        snippet: text ? noteSnippet(text, terms) : '',
+        links,
+      });
+      if (out.length >= SEARCH_FOLDER_HIT_LIMIT) break;
+    }
+    return out;
+  }
+
   search(query) {
     return this.searchDetailed(query).results;
   }
 
   /**
-   * 全局搜索（详细）：返回 { results, folders }
-   *   results：节点命中（标题 / 备注 / 标签 / 别名 / 文件夹文本；标题优先，最多 SEARCH_HIT_LIMIT 条）
-   *   folders：只靠文件夹资源名称 / 路径命中的宿主节点分组（不受 100 条上限挤占，供 Ctrl+K 顶部「文件夹」分组展示名称与路径）
+   * 全局搜索（详细）：返回 { results, folders, links }
+   *   results：节点命中（标题 / 备注 / 标签 / 别名 / 文件夹 / 网页链接文本；标题优先，最多 SEARCH_HIT_LIMIT 条）
+   *   folders：只靠文件夹资源名称 / 路径命中的宿主节点分组（不受 100 条上限挤占，供 Ctrl+K 顶部「文件夹资源」分组展示名称与路径）
+   *   links：只靠网页链接资源名称 / 网址命中的宿主节点分组（同样不受上限挤占，供 Ctrl+K「网页链接资源」分组展示）
    */
   searchDetailed(query) {
     const raw = String(query ?? '').trim().toLowerCase();
-    if (!raw) return { results: [], folders: [] };
+    if (!raw) return { results: [], folders: [], links: [] };
     const copyDetailed = (d) => ({
       results: d.results.map((h) => ({ ...h })),
       folders: d.folders.map((f) => ({ ...f, folders: (f.folders || []).map((x) => ({ ...x })) })),
+      links: (d.links || []).map((f) => ({ ...f, links: (f.links || []).map((x) => ({ ...x })) })),
     });
     const cached = this._searchCache.get(raw);
     if (cached) {
@@ -4408,8 +4467,8 @@ export class Vault {
       this._searchCache.set(raw, cached);
       return copyDetailed(cached);
     }
-    const commit = (results, folders) => {
-      const entry = { results, folders };
+    const commit = (results, folders, links) => {
+      const entry = { results, folders, links };
       this._searchCache.set(raw, entry);
       if (this._searchCache.size > SEARCH_CACHE_MAX) this._searchCache.delete(this._searchCache.keys().next().value);
       return copyDetailed(entry);
@@ -4418,15 +4477,17 @@ export class Vault {
     const parsed = parseSearchQuery(raw);
     if (parsed.advanced) {
       const sink = [];
-      const advHits = this._searchStructured(parsed, { folderSink: sink });
+      const linkSink = [];
+      const advHits = this._searchStructured(parsed, { folderSink: sink, linkSink });
       const advTerms = [...new Set((parsed.groups || []).flatMap((g) => [...(g.terms || []), ...(g.tags || [])]))];
-      return commit(advHits, this._folderHitsFrom(sink, advTerms));
+      return commit(advHits, this._folderHitsFrom(sink, advTerms), this._linkHitsFrom(linkSink, advTerms));
     }
     const terms = [...new Set(raw.split(/\s+/).filter(Boolean))];
     const runSimple = (tms, opts = {}) => {
       const sink = [];
-      const results = this._searchByTerms(tms, { ...opts, folderSink: sink });
-      return { results, sink, terms: tms };
+      const linkSink = [];
+      const results = this._searchByTerms(tms, { ...opts, folderSink: sink, linkSink });
+      return { results, sink, linkSink, terms: tms };
     };
     let attempt = runSimple(terms);
     // 自然语言式查询兜底：「Maya的全部吸附的方式」→ 去虚词后按「maya / 吸附」再搜一次
@@ -4442,11 +4503,11 @@ export class Vault {
       }
     }
     if (!attempt.results.length) attempt = runSimple(terms, { loose: true });
-    return commit(attempt.results, this._folderHitsFrom(attempt.sink, attempt.terms));
+    return commit(attempt.results, this._folderHitsFrom(attempt.sink, attempt.terms), this._linkHitsFrom(attempt.linkSink, attempt.terms));
   }
 
   /** 高级搜索语法执行：组内 AND（普通词 + tag: + in:），组间 OR；先剔除排除词，再按标题优先排序取前 SEARCH_HIT_LIMIT 条 */
-  _searchStructured(parsed, { folderSink = null } = {}) {
+  _searchStructured(parsed, { folderSink = null, linkSink = null } = {}) {
     const groups = (parsed.groups || []).filter((g) => g.terms.length || g.tags.length);
     if (!groups.length) return [];
     const excludes = parsed.excludes || [];
@@ -4480,6 +4541,10 @@ export class Vault {
           const folderText = String(row[6] || '').toLowerCase();
           const base = `${row[3] || ''}\n${(row[4] || []).join(' ')}\n${(row[5] || []).join(' ')}`.toLowerCase();
           if (folderText && via.terms.some((t) => folderText.includes(t)) && !via.terms.every((t) => base.includes(t))) field = 'folder';
+          else {
+            const linkText = String(row[8] || '').toLowerCase();
+            if (linkText && via.terms.some((t) => linkText.includes(t)) && !via.terms.every((t) => base.includes(t))) field = 'link';
+          }
         }
         const hit = {
           mapId: m.id,
@@ -4487,11 +4552,13 @@ export class Vault {
           nodeId: row[0],
           topic: row[1] || '（空主题）',
           field,
-          note: field === 'folder' ? String(row[6] || '') : row[3],
+          note: field === 'folder' ? String(row[6] || '') : field === 'link' ? String(row[8] || '') : row[3],
           folderItems: row[7],
+          linkItems: row[9],
           seq: seq++,
         };
         if (field === 'folder' && folderSink) folderSink.push(hit);
+        if (field === 'link' && linkSink) linkSink.push(hit);
         hits.push(hit);
       }
     }

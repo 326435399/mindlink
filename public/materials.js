@@ -6,6 +6,7 @@
 //   · Shift+单击 = 在「资料窗口」里打开（视频 / 音频等内嵌播放类资料会从节点内播放升级为资料窗口）；
 //   · 右键菜单 = 「用系统默认程序打开」（本地附件）或「用浏览器打开」（外链）；
 //   · 文件夹资源（kind:'folder'）= 硬盘上的文件夹位置（只存路径、不复制文件）：单击 / Shift+单击都直接用系统资源管理器打开，没有资料窗口；
+//   · 网页链接资源（kind:'link'）= 学习资料所在的普通网页地址（http/https）：单击 / Shift+单击都用系统浏览器打开网页，没有资料窗口；
 //   · 「拖到资料窗口打开」已直接取消（drop = none），资料卡不再可拖动；
 //   · 显式按钮（如视频卡右上角 ⤢）/ 右键「在资料窗口查看」= 资料窗口。
 //
@@ -112,6 +113,20 @@ const MATERIAL_DEFS = [
     docTitle: (item) => item.title || '视频链接',
     buildDocSpec(item, extra = {}) {
       return { docKind: 'url', title: item.title || '视频链接', item: { ...item }, ...extra };
+    },
+  },
+  {
+    // 网页链接资源：url 存 http(s) 网址（学习资料所在的网页），name 是显示名；不抓取不保存网页内容，单击直接用系统浏览器打开
+    kind: 'link',
+    label: '网页链接',
+    icon: '🔗',
+    docKind: 'link',
+    group: 'link',
+    activation: {
+      click: MATERIAL_ACTIONS.LOCAL,
+      modified: MATERIAL_ACTIONS.LOCAL,
+      explicit: MATERIAL_ACTIONS.LOCAL,
+      drop: MATERIAL_ACTIONS.NONE,
     },
   },
   {
@@ -250,6 +265,10 @@ export function materialTitle(item) {
     const tail = raw.split(/[\\/]/).filter(Boolean).pop();
     return tail || raw || '文件夹';
   }
+  if (normalizeMaterialKind(item.kind) === 'link' && item.url) {
+    // 网页链接没填名称：用网页域名（https://example.com/a → example.com）
+    try { return new URL(String(item.url)).hostname || String(item.url); } catch { return String(item.url); }
+  }
   if (item.kind === 'url' && item.url) {
     try { return new URL(item.url).hostname; } catch { /* ignore */ }
   }
@@ -323,6 +342,9 @@ export function materialInteractionHint(kindOrItem) {
   if (def.kind === 'folder' || def.docKind === 'folder') {
     return '单击 / Shift+单击：在资源管理器中打开这个文件夹 · 右键：复制路径 / 编辑位置 / 移除';
   }
+  if (def.kind === 'link' || def.docKind === 'link') {
+    return '单击 / Shift+单击：用系统浏览器打开这个网页 · 右键：复制网页链接 / 编辑名称·网址 / 移除';
+  }
   const clickAction = resolveMaterialAction(kindOrItem, 'click');
   const isUrl = def.docKind === 'url' || def.group === 'link';
   const menuText = isUrl ? '用浏览器打开' : '用系统默认程序打开';
@@ -340,6 +362,8 @@ export function materialDocSpec(item, extra = {}) {
   const def = materialDef(norm);
   // 文件夹资源没有资料窗口：点击直接打开系统资源管理器（由 app.js 的 openFolderResource 处理）
   if (def.kind === 'folder' || def.docKind === 'folder') return null;
+  // 网页链接资源没有资料窗口：点击直接用系统浏览器打开网页（由 app.js 的 openLinkResource 处理）
+  if (def.kind === 'link' || def.docKind === 'link') return null;
   const title = def.docTitle ? def.docTitle(norm) : (materialTitle(norm) || def.label || '资料');
   if (def.buildDocSpec) return def.buildDocSpec(norm, { title, ...extra });
   if (def.docKind === 'image') {

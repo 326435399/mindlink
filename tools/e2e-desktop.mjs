@@ -149,7 +149,9 @@ try {
     await page.waitForFunction(() => !document.getElementById('imgMenu').classList.contains('hidden'), { timeout: 4000 });
     const menu = await page.evaluate(() => ({ edit: !document.getElementById('imEdit').classList.contains('hidden'), del: !document.getElementById('imRemove').classList.contains('hidden') }));
     assert(menu.edit && menu.del, '图片菜单缺编辑/删除：' + JSON.stringify(menu));
-    await page.click('#imEdit'); await sleep(400);
+    // 用真实鼠标点菜单项（Electron + 长菜单项上 page.click 的自动稳定等待会卡到 protocolTimeout）
+    const imEditBox = await page.evaluate(() => { const b = document.getElementById('imEdit'); const r = b.getBoundingClientRect(); return { x: r.left + r.width / 2, y: r.top + r.height / 2 }; });
+    await page.mouse.click(imEditBox.x, imEditBox.y); await sleep(400);
     assert(await page.evaluate(() => document.body.classList.contains('edit-mode') && !document.getElementById('editBadge')), '编辑模式未开启');
     el = (await page.evaluateHandle(() => [...document.querySelectorAll('#map .me-tpc')].find((e) => (e.nodeObj?.topic || '').includes('桌面图文视频')))).asElement();
     const handle = await el.$('.img-resizer');

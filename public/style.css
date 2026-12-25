@@ -872,22 +872,21 @@ body.fp-dragging { user-select: none; cursor: move; }
    最左 / 最右边缘箭头：收起 ↔ 展开 Weave 库（左）与节点面板（右）
    （取代原来的顶栏「☰ 库」「◧ 节点」与面板头里的 « / » 按钮）
 ------------------------------------------------------------ */
+/* 边缘箭头：极简 —— 只有一枚圆润的 clay 折线箭头（无底框 / 无投影），悬停时出现淡淡的薄荷圆角底 */
 .edge-toggle {
   position: fixed; top: 50%; transform: translateY(-50%); z-index: 48;
-  width: 16px; height: 64px; padding: 0; margin: 0;
+  width: 24px; height: 44px; padding: 0; margin: 0;
   display: flex; align-items: center; justify-content: center;
-  border: 1px solid var(--border); border-radius: 9px;
-  background: rgba(255, 255, 255, .88); color: var(--muted);
-  font-size: 16px; font-weight: 700; line-height: 1; cursor: pointer;
-  box-shadow: 0 2px 8px rgba(31, 61, 44, .10);
-  opacity: .8; transition: width .15s ease, opacity .15s ease, background .15s ease, color .15s ease, box-shadow .15s ease;
+  border: 0; border-radius: 12px;
+  background: transparent; cursor: pointer;
+  opacity: .82; transition: background .15s ease, opacity .15s ease, transform .15s ease;
 }
-.edge-toggle.edge-left { left: 0; border-left: 0; border-radius: 0 9px 9px 0; }
-.edge-toggle.edge-right { position: absolute; right: 0; border-right: 0; border-radius: 9px 0 0 9px; }
-.edge-toggle:hover { width: 23px; opacity: 1; background: var(--accent-soft); color: var(--accent-strong); border-color: var(--accent-border); box-shadow: 0 4px 14px rgba(31, 61, 44, .16); }
-.edge-toggle.is-collapsed { width: 18px; opacity: 1; background: var(--accent); color: #fff; border-color: var(--accent); box-shadow: 0 3px 10px rgba(47, 122, 82, .28); }
-.edge-toggle.is-collapsed:hover { width: 24px; background: var(--accent-strong); color: #fff; border-color: var(--accent-strong); }
-.edge-toggle:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+.edge-toggle.edge-left { left: 0; border-radius: 0 12px 12px 0; }
+.edge-toggle.edge-right { position: absolute; right: 0; border-radius: 12px 0 0 12px; }
+.edge-toggle:hover { opacity: 1; background: var(--accent-soft); }
+.edge-toggle.is-collapsed { opacity: 1; background: rgba(227, 242, 232, .75); }
+.edge-toggle.is-collapsed:hover { background: var(--accent-soft); }
+.edge-toggle:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; }
 
 /* ---------- 图片 / GIF：单击在知识图谱原位放大（不离开画布） ---------- */
 .inline-img-zoom { position: fixed; inset: 0; z-index: 66; display: none; }
@@ -1123,18 +1122,18 @@ body.fp-dragging { user-select: none; cursor: move; }
 .map-container .me-children .me-parent { padding-top: 0; padding-bottom: 0; }
 
 /* 折叠按钮：贴在节点右侧垂直中点（连线从同一点出发），带白色圆底压住连线 */
-/* 折叠按钮：用自绘 soft-clay 小圆图标（ui-fold 收起 / ui-unfold 展开），15px 小巧尺寸；
-   默认隐藏，鼠标移到节点卡片上（或移到按钮本身）才显示；贴在节点右侧垂直中点（连线从同一点出发） */
+/* 折叠按钮：常显（加号 / 减号），淡薄荷小圆 + 深绿细符号（ui-fold 收起 / ui-unfold 展开），16px 小巧轻盈；
+   贴在节点右侧垂直中点（连线从同一点出发），悬停时轻微放大 */
 .map-container .me-parent > .me-epd,
 .map-container .me-main > .me-wrapper > .me-parent > .me-epd,
 .map-container .rhs > .me-wrapper > .me-parent > .me-epd,
 .map-container .lhs > .me-wrapper > .me-parent > .me-epd {
-  top: calc(50% - 7.5px);
+  top: calc(50% - 8px);
   left: auto;
-  right: -17px; /* 按钮在节点右缘之外（中心 = 右缘 + 9.5px），不压住节点 */
-  width: 15px;
-  height: 15px;
-  opacity: 0 !important;
+  right: -18px; /* 按钮在节点右缘之外（中心 = 右缘 + 10px），不压住节点 */
+  width: 16px;
+  height: 16px;
+  opacity: 1 !important;
   background-color: transparent !important;
   background-image: url('/static/icons/ui-fold.png') !important;
   background-position: center;
@@ -1142,25 +1141,21 @@ body.fp-dragging { user-select: none; cursor: move; }
   background-size: contain;
   border-radius: 50%;
   box-shadow: none;
-  filter: drop-shadow(0 1px 2px rgba(15, 30, 22, .22));
-  transition: opacity .15s ease, transform .15s ease;
+  filter: drop-shadow(0 1px 1.5px rgba(15, 30, 22, .14));
+  transition: transform .15s ease, filter .15s ease;
 }
 .map-container .me-parent > .me-epd.ml-folded { background-image: url('/static/icons/ui-unfold.png') !important; }
 /* 嵌套节点的 .me-parent 自带左右 26px 内边距：右缘要回到 .me-tpc 的右边缘 */
 .map-container .me-children .me-parent > .me-epd {
-  top: calc(50% - 7.5px);
+  top: calc(50% - 8px);
   left: auto;
-  right: calc(var(--node-gap-x, 26px) - 17px);
+  right: calc(var(--node-gap-x, 26px) - 18px);
 }
-/* 悬停节点卡片（或直接移到按钮上 / 键盘聚焦）才显示折叠按钮 */
 .map-container .me-parent > .me-tpc:hover ~ .me-epd,
 .map-container .me-parent > .me-epd:hover,
 .map-container .me-parent > .me-epd:focus-visible {
-  opacity: 1 !important;
-  transform: scale(1.15);
-}
-@media (hover: none) {
-  .map-container .me-parent > .me-epd { opacity: .8 !important; }
+  transform: scale(1.12);
+  filter: drop-shadow(0 1px 2px rgba(15, 30, 22, .24));
 }
 
 /* 拖动源节点半透明 + 悬浮幽灵卡片 */
@@ -1282,6 +1277,18 @@ body.ml-node-dragging .me-tpc { cursor: grabbing; }
 .folder-modal-box .btn.primary, .folder-modal-box .btn.small.primary { color: #fff; background: var(--accent); border-color: var(--accent); }
 .folder-path-row .btn.small { flex: none; }
 
+/* 网页链接资源：独立卡片 / 列表行 / 紧凑的双按钮行（文件夹位置 + 网页链接） */
+.media-links-row { display: flex; gap: 6px; margin-top: 6px; }
+.media-links-row .btn.small { flex: 1 1 0; width: auto; min-width: 0; margin-top: 0; padding: 0 8px; }
+.ml-doc-chip.ml-web-card { background: #f1f7fc; border-color: #c9ddee; color: #284b63; }
+.ml-doc-chip.ml-web-card:hover { border-color: var(--accent); background: var(--accent-soft); color: var(--accent); }
+.media-row-link .mr-meta { font-size: 10.5px; }
+.search-item.search-link-hit { background: #f1f7fc; border: 1px solid #d3e3f0; margin: 3px 4px; }
+.search-item.search-link-hit:hover, .search-item.search-link-hit.active { background: var(--accent-soft); border-color: #b9d3bf; }
+.search-item .si-link-url { font-family: inherit; font-size: 11px; color: #456179; }
+.folder-modal-box #linkUrlInput { font-family: Consolas, "Courier New", monospace; font-size: 12px; }
+
+
 /* ================= 节点图示标签：节点卡片正上方最左边的一排 clay 图标徽章 ================= */
 /* 放在卡片上方（不压节点、不挡点选），从左往右排列 */
 .map-container .me-tpc > .ml-ibadges {
@@ -1391,7 +1398,7 @@ body.ml-node-dragging .me-tpc { cursor: grabbing; }
 .fi-btn > .wi { width: 16px; height: 16px; vertical-align: middle; }
 .map-item > button > .wi { width: 17px; height: 17px; vertical-align: middle; }
 .side-head .wi, .vault-foot .wi { vertical-align: middle; }
-.edge-toggle > .wi { width: 20px; height: 20px; vertical-align: middle; }
+.edge-toggle > .wi { width: 18px; height: 18px; vertical-align: middle; }
 /* 菜单项里图标与文字垂直居中 */
 .img-menu .im-item > .wi, .rich-menu .rm-item > .wi { vertical-align: -4px; }
 /* 搜索框左侧的放大镜 */

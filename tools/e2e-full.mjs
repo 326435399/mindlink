@@ -979,17 +979,17 @@ async function main() {
     const sideW0 = a.side.sideW;
     await page.click('#edgeSideToggle'); await sleep(220);
     a = await arrows();
-    assert(a.side.sideCollapsed && a.side.sideW === 0 && /wi-forward/.test(a.side.text) && a.side.collapsed && /展开/.test(a.side.title), '最左箭头未收起侧栏：' + JSON.stringify(a.side));
+    assert(a.side.sideCollapsed && a.side.sideW === 0 && /wi-chevron-right/.test(a.side.text) && a.side.collapsed && /展开/.test(a.side.title), '最左箭头未收起侧栏：' + JSON.stringify(a.side));
     await page.click('#edgeSideToggle'); await sleep(220);
     a = await arrows();
-    assert(!a.side.sideCollapsed && Math.abs(a.side.sideW - sideW0) <= 2 && /wi-back/.test(a.side.text) && !a.side.collapsed && /收起/.test(a.side.title), '最左箭头未展开侧栏：' + JSON.stringify(a.side));
+    assert(!a.side.sideCollapsed && Math.abs(a.side.sideW - sideW0) <= 2 && /wi-chevron-left/.test(a.side.text) && !a.side.collapsed && /收起/.test(a.side.title), '最左箭头未展开侧栏：' + JSON.stringify(a.side));
     const inspW0 = a.insp.inspW;
     await page.click('#edgeInspToggle'); await sleep(220);
     a = await arrows();
-    assert(a.insp.inspCollapsed && a.insp.inspW === 0 && /wi-back/.test(a.insp.text) && a.insp.collapsed && /展开/.test(a.insp.title), '最右箭头未收起节点面板：' + JSON.stringify(a.insp));
+    assert(a.insp.inspCollapsed && a.insp.inspW === 0 && /wi-chevron-left/.test(a.insp.text) && a.insp.collapsed && /展开/.test(a.insp.title), '最右箭头未收起节点面板：' + JSON.stringify(a.insp));
     await page.click('#edgeInspToggle'); await sleep(220);
     a = await arrows();
-    assert(!a.insp.inspCollapsed && Math.abs(a.insp.inspW - inspW0) <= 2 && /wi-forward/.test(a.insp.text) && !a.insp.collapsed && /收起/.test(a.insp.title), '最右箭头未展开节点面板：' + JSON.stringify(a.insp));
+    assert(!a.insp.inspCollapsed && Math.abs(a.insp.inspW - inspW0) <= 2 && /wi-chevron-right/.test(a.insp.text) && !a.insp.collapsed && /收起/.test(a.insp.title), '最右箭头未展开节点面板：' + JSON.stringify(a.insp));
     // 箭头固定贴在最左 / 最右边缘，竖向居中
     const geo = await page.evaluate(() => {
       const vw = innerWidth, vh = innerHeight;
@@ -2145,7 +2145,7 @@ async function main() {
           mapCanvasW: Math.round(document.getElementById('map').getBoundingClientRect().width),
         };
       });
-      assert(tpl1.inspCollapsed && tpl1.inspBodyHidden && /wi-back/.test(tpl1.inspArrow) && tpl1.inspArrowCollapsed, '应用多面板模板后应自动收起左侧画布旁的「节点」面板（最右边缘箭头变 ‹，点它或顶栏外可展开），让左知识图谱占满整列：' + JSON.stringify({ c: tpl1.inspCollapsed, h: tpl1.inspBodyHidden, a: tpl1.inspArrow }));
+      assert(tpl1.inspCollapsed && tpl1.inspBodyHidden && /wi-chevron-left/.test(tpl1.inspArrow) && tpl1.inspArrowCollapsed, '应用多面板模板后应自动收起左侧画布旁的「节点」面板（最右边缘箭头变 ‹，点它或顶栏外可展开），让左知识图谱占满整列：' + JSON.stringify({ c: tpl1.inspCollapsed, h: tpl1.inspBodyHidden, a: tpl1.inspArrow }));
       assert(tpl1.root.dir === 'row' && Math.abs(tpl1.root.sizes[0] - 0.58) < 0.02 && Math.abs(tpl1.root.sizes[1] - 0.42) < 0.02, '模板「左知识图谱 · 右列」比例不对：' + JSON.stringify(tpl1.root));
       assert(tpl1.right?.dir === 'col' && tpl1.right.sizes?.length === 2 && Math.abs(tpl1.right.sizes[0] - 0.52) < 0.03, '模板右列应上下分屏（上资料窗口 / 下星空图谱）：' + JSON.stringify(tpl1.right));
       assert(tpl1.s.panels.length === 3 && tpl1.s.panels.some((x) => x.kind === 'doc') && tpl1.s.panels.some((x) => x.kind === 'graph') && tpl1.floats === 0, '模板面板异常：' + JSON.stringify(tpl1.s));
@@ -4485,7 +4485,7 @@ async function main() {
         const bg = (sel, pseudo) => { const el = document.querySelector(sel); if (!el) return null; const cs = getComputedStyle(el, pseudo || null); return { img: cs.backgroundImage, w: cs.width, h: cs.height }; };
         return {
           back: bg('#btnBack .wi-back'), organize: bg('#btnOrganize .wi-tag'), refresh: bg('#btnRefresh .wi-refresh'),
-          gear: bg('#btnVaultLocation .wi-gear'), folder: bg('#btnOpenVault .wi-folder'), side: bg('#edgeSideToggle .wi-back'),
+          gear: bg('#btnVaultLocation .wi-gear'), folder: bg('#btnOpenVault .wi-folder'), side: bg('#edgeSideToggle .wi-chevron-left'),
           search: bg('.search-wrap', '::before'),
           organizeText: document.getElementById('btnOrganize')?.textContent.trim(),
           refreshText: document.getElementById('btnRefresh')?.textContent.trim(),
@@ -5737,7 +5737,7 @@ async function main() {
     }
   });
 
-  await step('C55', '折叠按钮默认隐藏、悬停节点才显示；拼窗分屏后主窗口「节点」面板折叠箭头贴在主视图右缘，不与停靠面板自己的折叠箭头重复', async () => {
+  await step('C55', '折叠按钮（加号 / 减号）默认常显；自绘小图标；拼窗分屏后主窗口「节点」面板折叠箭头贴在主视图右缘，不与停靠面板自己的折叠箭头重复', async () => {
     const created = await mutApi('/api/maps', jsonOpt('POST', { title: '折叠按钮与拼窗位置测试', folder: '' }));
     await mutApi('/api/maps/' + created.id, jsonOpt('PUT', {
       title: '折叠按钮与拼窗位置测试',
@@ -5767,32 +5767,35 @@ async function main() {
           nx: tr.left + tr.width / 2, ny: tr.top + tr.height / 2,
         };
       });
-      // 1) 鼠标在空白处：折叠按钮默认不可见
+      // 1) 鼠标在空白处：加号 / 减号折叠按钮也默认常显（不再隐藏）
       await p.mouse.move(12, 120);
-      await sleep(400);
-      const hidden = await epdInfo();
-      assert(hidden && hidden.opacity < 0.05, '折叠按钮默认应隐藏（鼠标不在节点上）：' + JSON.stringify(hidden));
-      assert(/ui-fold\.png/.test(hidden.bg) && hidden.sw <= 16 && hidden.sh <= 16, '折叠按钮应使用自绘 clay 小图标（ui-fold.png）且小巧（≤16px）：' + JSON.stringify(hidden));
-      // 2) 鼠标移到节点卡片上：折叠按钮显示
-      await p.mouse.move(hidden.nx, hidden.ny);
-      await sleep(420);
+      await sleep(320);
       const shown = await epdInfo();
-      assert(shown && shown.opacity > 0.5, '鼠标移到节点上折叠按钮应显示：' + JSON.stringify(shown));
-      // 3) 鼠标移开：再次隐藏
+      assert(shown && shown.opacity > 0.9, '折叠按钮应默认常显（鼠标不在节点上也可见）：' + JSON.stringify(shown));
+      assert(/ui-fold\.png/.test(shown.bg) && shown.sw <= 16 && shown.sh <= 16, '折叠按钮应使用自绘 clay 小图标（ui-fold.png）且小巧（≤16px）：' + JSON.stringify(shown));
+      // 2) 鼠标移到节点卡片上：仍可见
+      await p.mouse.move(shown.nx, shown.ny);
+      await sleep(300);
+      const hovered = await epdInfo();
+      assert(hovered && hovered.opacity > 0.9, '鼠标移到节点上折叠按钮保持可见：' + JSON.stringify(hovered));
+      // 3) 鼠标移开：依然显示
       await p.mouse.move(12, 120);
-      await sleep(420);
-      const hiddenAgain = await epdInfo();
-      assert(hiddenAgain && hiddenAgain.opacity < 0.05, '鼠标移开后折叠按钮应重新隐藏：' + JSON.stringify(hiddenAgain));
-      // 4) 悬停节点后点折叠按钮：折叠 / 展开仍正常
-      await p.mouse.move(shown.nx, shown.ny); await sleep(220);
-      await p.mouse.click(shown.x, shown.y); await sleep(500);
-      assert(await p.evaluate(() => ![...document.querySelectorAll('#map .me-tpc')].some((x) => x.nodeObj?.id === 'd55c1')), '悬停显示后点折叠按钮未折叠子节点');
+      await sleep(300);
+      const still = await epdInfo();
+      assert(still && still.opacity > 0.9, '鼠标移开后折叠按钮仍应显示（常显）：' + JSON.stringify(still));
+      // 4) 点折叠按钮折叠：折叠后默认常显且切为加号（ui-unfold.png）；再点展开回减号（ui-fold.png）
+      await p.mouse.move(still.x, still.y); await sleep(180);
+      await p.mouse.click(still.x, still.y); await sleep(500);
+      assert(await p.evaluate(() => ![...document.querySelectorAll('#map .me-tpc')].some((x) => x.nodeObj?.id === 'd55c1')), '点折叠按钮未折叠子节点');
+      await p.mouse.move(12, 120); await sleep(320);
       const plusEpd = await epdInfo();
-      assert(plusEpd && plusEpd.opacity < 0.05, '折叠后鼠标移开按钮应保持隐藏：' + JSON.stringify(plusEpd));
+      assert(plusEpd && plusEpd.opacity > 0.9, '折叠后加号按钮应保持常显：' + JSON.stringify(plusEpd));
       assert(/ui-unfold\.png/.test(plusEpd.bg) && plusEpd.sw <= 16, '折叠后按钮应切换为自绘展开图标（ui-unfold.png）：' + JSON.stringify(plusEpd));
-      await p.mouse.move(plusEpd.nx, plusEpd.ny); await sleep(260);
       await p.mouse.click(plusEpd.x, plusEpd.y); await sleep(500);
-      assert(await p.evaluate(() => [...document.querySelectorAll('#map .me-tpc')].some((x) => x.nodeObj?.id === 'd55c1')), '悬停显示后点折叠按钮未展开子节点');
+      assert(await p.evaluate(() => [...document.querySelectorAll('#map .me-tpc')].some((x) => x.nodeObj?.id === 'd55c1')), '点加号按钮未展开子节点');
+      await p.mouse.move(12, 120); await sleep(320);
+      const backEpd = await epdInfo();
+      assert(backEpd && backEpd.opacity > 0.9 && /ui-fold\.png/.test(backEpd.bg), '展开后按钮应回到减号图标并常显：' + JSON.stringify(backEpd));
 
       // 5) 拼入参考视图面板（右侧分屏）：主窗口节点面板的折叠箭头应贴在主视图面板右缘（分屏线旁），不再跑到窗口最右边与停靠面板自己的箭头重复
       await p.evaluate(() => window.__mindlink.openDockPanel('ref', { mapId: window.__mindlink.state.currentMapId }));
@@ -5841,7 +5844,232 @@ async function main() {
       });
       assert(Math.abs(afterReset.toggleRight - afterReset.vw) <= 2 && Math.abs(afterReset.toggleRight - afterReset.mapRight) <= 2, '重置布局后折叠箭头应回到窗口最右缘：' + JSON.stringify(afterReset));
 
-      return `默认隐藏 ✓ · 自绘 clay 折叠图标（15px）✓ · 悬停节点显示（opacity ${shown.opacity.toFixed(2)}）✓ · 移开再隐藏 ✓ · 悬停后折叠 / 展开仍可点 ✓ · 拼窗后主窗口箭头贴在主视图右缘（${Math.round(geo.toggle.right)}px，窗口宽 ${geo.vw}px，不再跑到最右与停靠面板箭头重复）✓ · 停靠面板自身箭头仍在最右 ✓ · 重置布局回最右 ✓`;
+      return `加号 / 减号默认常显（opacity ${shown.opacity.toFixed(2)}）✓ · 自绘 clay 小图标（16px，展开=减号 / 折叠=加号）✓ · 悬停仅轻放大不隐藏 ✓ · 折叠 / 展开点击正常 ✓ · 拼窗后主窗口箭头贴在主视图右缘（${Math.round(geo.toggle.right)}px，窗口宽 ${geo.vw}px，不再跑到最右与停靠面板箭头重复）✓ · 停靠面板自身箭头仍在最右 ✓ · 重置布局回最右 ✓`;
+    } finally {
+      await p.close().catch(() => {});
+      await mutApi('/api/maps/' + created.id, { method: 'DELETE' }).catch(() => {});
+    }
+  });
+
+  await step('C56', '网页链接资源（link）：节点卡片 / 添加·编辑·移除 / 单击与右键用系统浏览器打开 / 名称·网址进 Ctrl+K 全局搜索', async () => {
+    const created = await mutApi('/api/maps', jsonOpt('POST', { title: '网页链接资源测试', folder: '' }));
+    const tok = Math.random().toString(36).slice(2, 7).toUpperCase();
+    const nodeId = 'webnode1';
+    const url1 = `https://study-${tok.toLowerCase()}.example.com/lesson?id=42`;
+    const url2 = `https://docs.example.net/guide/${tok}`;
+    const name1 = `学习资料网页 ${tok}`;
+    const name2 = `改名后的学习网页 ${tok}`;
+    const url3 = `https://learn.example.org/path/${tok}/2`;
+    await mutApi('/api/maps/' + created.id, jsonOpt('PUT', {
+      title: '网页链接资源测试',
+      data: { nodeData: { id: 'webroot', topic: '学习资料入口', children: [
+        { id: nodeId, topic: '学习资源节点（标题不含关键词）' },
+        { id: 'webother', topic: '另一个节点' },
+      ] }, direction: 1 },
+      links: {},
+    }));
+    const linkMedia = async () => {
+      const rec = await apiMap(mutApi, created.id);
+      const findNode = (x) => {
+        if (!x) return null;
+        if (x.id === nodeId) return x;
+        for (const c of x.children || []) { const f = findNode(c); if (f) return f; }
+        return null;
+      };
+      const n = findNode(rec.data.nodeData);
+      return Array.isArray(n?.media) ? n.media.filter((m) => m.kind === 'link') : [];
+    };
+    const p = await newPage(`${mutBase}/?mapId=${created.id}`);
+    try {
+      await p.waitForFunction(() => window.__mindlink && document.querySelectorAll('#map .me-tpc').length >= 3, { timeout: 20000 });
+      await p.evaluate(() => window.__dock?.reset?.()).catch(() => {});
+      await sleep(500);
+      const nb = await p.evaluate((id) => { const el = [...document.querySelectorAll('#map .me-tpc')].find((x) => x.nodeObj?.id === id); if (!el) return null; const r = el.getBoundingClientRect(); return { x: r.left + r.width / 2, y: r.top + r.height / 2 }; }, nodeId);
+      assert(nb, '画布上找不到网页链接测试节点');
+      await p.mouse.click(nb.x, nb.y);
+      await sleep(350);
+      await p.waitForFunction(() => !document.getElementById('inspectorBody').classList.contains('hidden') && !!document.getElementById('btnAddWebLink'), { timeout: 6000 });
+
+      // 右侧按钮：短标题「＋ 网页链接」，长说明在 data-tip（悬停提示）
+      const addBtn = await p.evaluate(() => { const b = document.getElementById('btnAddWebLink'); return { text: b.textContent.trim(), tip: b.dataset.tip || '', shown: b.getBoundingClientRect().width > 0 }; });
+      assert(addBtn.shown && addBtn.text === '＋ 网页链接' && /网页地址|浏览器|http/.test(addBtn.tip), '右侧应新增「＋ 网页链接」按钮且说明在悬停提示里：' + JSON.stringify(addBtn));
+
+      const setLinkForm = async (name, url) => {
+        await p.evaluate((nameVal, urlVal) => {
+          const ni = document.getElementById('linkNameInput');
+          const ui = document.getElementById('linkUrlInput');
+          ni.value = nameVal; ui.value = urlVal;
+          ni.dispatchEvent(new Event('input', { bubbles: true }));
+          ui.dispatchEvent(new Event('input', { bubbles: true }));
+        }, name, url);
+      };
+      const waitLinkModal = async (open) => {
+        await p.waitForFunction((want) => !document.getElementById('linkModal').classList.contains('hidden') === want, { timeout: 5000 }, open);
+      };
+      const linkCardInfo = (name) => p.evaluate((nm) => {
+        const c = [...document.querySelectorAll('#map .ml-web-card')].find((x) => (x.textContent || '').includes(nm));
+        if (!c) return null;
+        const r = c.getBoundingClientRect();
+        const wi = c.querySelector('.media-wi .wi');
+        const row = [...document.querySelectorAll('#mediaList .media-row-link')].find((x) => (x.textContent || '').includes(nm));
+        return {
+          x: r.left + r.width / 2, y: r.top + r.height / 2,
+          title: c.title || '', bg: wi ? getComputedStyle(wi).backgroundImage : '',
+          meta: row?.querySelector('.mr-meta')?.textContent || '', rowName: row?.querySelector('.mr-name')?.textContent || '',
+          rowTitle: row?.title || '',
+        };
+      }, name);
+      const readToast = () => p.evaluate(() => (document.querySelector('.toast')?.textContent || document.querySelector('#toast')?.textContent || '').trim());
+
+      // 1) 添加弹窗：校验非法协议（本地校验，弹窗保持），再填「名称 + 不带协议网址」→ 自动补 https:// 并落盘
+      await p.click('#btnAddWebLink');
+      await waitLinkModal(true);
+      assert((await p.$eval('#linkModalTitle', (e) => e.textContent.trim())) === '添加网页链接', '添加网页链接弹窗标题不对');
+      assert((await p.$eval('#linkConfirm', (e) => e.textContent.trim())) === '添加', '添加按钮文案不对');
+      await setLinkForm('', 'ftp://example.com/file');
+      await p.click('#linkConfirm');
+      await sleep(280);
+      assert((await readToast()).includes('只支持 http'), '非法协议应在弹窗内被拒绝并提示：' + (await readToast()));
+      assert(await p.evaluate(() => !document.getElementById('linkModal').classList.contains('hidden')), '非法网址时弹窗不应关闭');
+      await setLinkForm(name1, `study-${tok.toLowerCase()}.example.com/lesson?id=42`);
+      await p.click('#linkConfirm');
+      await waitLinkModal(false);
+      let lm = [];
+      for (let i = 0; i < 40; i++) { lm = await linkMedia(); if (lm.length === 1) break; await sleep(150); }
+      assert(lm.length === 1 && lm[0].url === url1 && lm[0].name === name1, '网页链接资源未规范落盘（应自动补 https://）：' + JSON.stringify(lm));
+
+      // 2) 画布卡片 + 右侧行：clay 链接图标、自定义名、右侧「网页链接 · 网址」，悬停提示含完整网址
+      await p.waitForFunction((nm) => [...document.querySelectorAll('#map .ml-web-card')].some((c) => (c.textContent || '').includes(nm)), { timeout: 8000 }, name1);
+      const ci = await linkCardInfo(name1);
+      assert(ci && /ui-link\.png/.test(ci.bg), '网页链接卡片应使用 clay 链接图标：' + JSON.stringify(ci));
+      assert(/用系统浏览器打开/.test(ci.title) && ci.title.includes(url1), '卡片悬停提示应含打开说明与完整网址：' + ci.title);
+      assert(ci.rowName === name1 && ci.meta === '网页链接 · ' + url1, '右侧列表应显示「网页链接 · 网址」：' + JSON.stringify(ci));
+      assert(/浏览器/.test(ci.rowTitle) && ci.rowTitle.includes(url1), '右侧行悬停提示不对：' + ci.rowTitle);
+
+      // 3) 单击卡片 / 右侧行 → 用系统浏览器打开（window.open 外链；不打开资料窗口）
+      await p.evaluate(() => {
+        window.__openedWeb = [];
+        window.__origOpen = window.open;
+        window.open = (u) => { window.__openedWeb.push(String(u)); return { focus() {}, closed: false }; };
+      });
+      const hitCard = await p.evaluate(({ x, y }) => { const el = document.elementFromPoint(x, y); const card = el?.closest?.('.ml-web-card'); return { tag: el?.tagName || '', cls: String(el?.className || ''), inCard: !!card, vw: innerWidth, vh: innerHeight, cardText: (card?.textContent || '').slice(0, 30) }; }, ci);
+      assert(hitCard.inCard, '点击位置不在网页链接卡片上：' + JSON.stringify({ hitCard, ci }));
+      await p.mouse.click(ci.x, ci.y);
+      await p.waitForFunction(() => window.__openedWeb.length >= 1, { timeout: 5000 });
+      const opened1 = await p.evaluate(() => window.__openedWeb.slice());
+      assert(opened1[0] === url1, '单击网页链接卡片应用浏览器打开该网址：' + JSON.stringify(opened1));
+      const rowPos = await p.evaluate((nm) => { const row = [...document.querySelectorAll('#mediaList .media-row-link')].find((x) => (x.textContent || '').includes(nm)); if (!row) return null; const r = row.getBoundingClientRect(); return { x: r.left + r.width / 2, y: r.top + r.height / 2 }; }, name1);
+      assert(rowPos, '找不到右侧网页链接行');
+      await p.mouse.click(rowPos.x, rowPos.y);
+      await p.waitForFunction(() => window.__openedWeb.length >= 2, { timeout: 5000 });
+      const opened2 = await p.evaluate(() => window.__openedWeb.slice());
+      assert(opened2[1] === url1, '单击右侧网页链接行应用浏览器打开该网址：' + JSON.stringify(opened2));
+      assert(await p.evaluate(() => document.getElementById('mediaList').getBoundingClientRect().width > 0), '打开网页后右侧面板应正常显示');
+
+      // 4) 右键卡片 → 网页链接菜单（4 项 clay 图标）→ 复制网页链接
+      await p.mouse.click(ci.x, ci.y, { button: 'right' });
+      await p.waitForFunction(() => !document.getElementById('linkMenu').classList.contains('hidden'), { timeout: 5000 });
+      const menuInfo = await p.evaluate(() => {
+        const v = (el) => { const r = el.getBoundingClientRect(); return r.width > 0 && r.height > 0; };
+        const btns = [...document.querySelectorAll('#linkMenu .im-item')].filter(v);
+        return {
+          texts: btns.map((b) => (b.textContent || '').replace(/\s+/g, ' ').trim()),
+          allWi: btns.every((b) => b.querySelector('.wi')),
+          icons: btns.map((b) => getComputedStyle(b.querySelector('.wi')).backgroundImage),
+          tip: document.querySelector('#linkMenu .im-tip')?.textContent || '',
+        };
+      });
+      assert(menuInfo.texts.length === 4 && /用系统浏览器打开网页/.test(menuInfo.texts[0]) && /复制网页链接/.test(menuInfo.texts[1]) && /编辑名称 \/ 网址/.test(menuInfo.texts[2]) && /移除网页链接/.test(menuInfo.texts[3]) && menuInfo.allWi, '网页链接右键菜单不完整：' + JSON.stringify(menuInfo));
+      assert(menuInfo.icons.every((bg) => /ui-[a-z-]+\.png/.test(bg)), '网页链接菜单应全部带 clay 图标：' + JSON.stringify(menuInfo.icons));
+      assert(/浏览器/.test(menuInfo.tip), '网页链接菜单应带说明：' + menuInfo.tip);
+      await p.click('#lkCopy');
+      await sleep(450);
+      assert(/网页链接/.test(await readToast()) && (await readToast()).includes(url1), '复制网页链接后提示应含完整网址：' + (await readToast()));
+
+      // 5) 编辑名称 / 网址：弹窗回填 → 修改保存 → 卡片与右侧行同步更新并落盘
+      await p.mouse.click(ci.x, ci.y, { button: 'right' });
+      await p.waitForFunction(() => !document.getElementById('linkMenu').classList.contains('hidden'), { timeout: 5000 });
+      await p.click('#lkEdit');
+      await waitLinkModal(true);
+      assert((await p.$eval('#linkModalTitle', (e) => e.textContent.trim())) === '编辑网页链接', '编辑弹窗标题不对');
+      assert((await p.$eval('#linkConfirm', (e) => e.textContent.trim())) === '保存修改', '编辑按钮文案不对');
+      const filled = await p.evaluate(() => ({ name: document.getElementById('linkNameInput').value, url: document.getElementById('linkUrlInput').value }));
+      assert(filled.name === name1 && filled.url === url1, '编辑弹窗应回填名称与网址：' + JSON.stringify(filled));
+      await setLinkForm(name2, url3);
+      await p.click('#linkConfirm');
+      await waitLinkModal(false);
+      for (let i = 0; i < 40; i++) { lm = await linkMedia(); if (lm.length === 1 && lm[0].url === url3) break; await sleep(150); }
+      assert(lm.length === 1 && lm[0].url === url3 && lm[0].name === name2, '编辑网页链接未落盘：' + JSON.stringify(lm));
+      await p.waitForFunction((nm) => [...document.querySelectorAll('#map .ml-web-card')].some((c) => (c.textContent || '').includes(nm)), { timeout: 8000 }, name2);
+      const ci2 = await linkCardInfo(name2);
+      assert(ci2 && ci2.meta === '网页链接 · ' + url3 && ci2.title.includes(url3), '编辑后卡片与右侧行应显示新网址：' + JSON.stringify(ci2));
+
+      // 6) 添加第二条（不填名称）：默认显示域名；同节点支持多个网页链接
+      await p.click('#btnAddWebLink');
+      await waitLinkModal(true);
+      await setLinkForm('', `docs.example.net/guide/${tok}`);
+      await p.click('#linkConfirm');
+      await waitLinkModal(false);
+      for (let i = 0; i < 40; i++) { lm = await linkMedia(); if (lm.length === 2) break; await sleep(150); }
+      assert(lm.length === 2 && lm.some((m) => m.url === url2 && m.name === 'docs.example.net'), '第二条网页链接应以域名为默认名称：' + JSON.stringify(lm));
+      await p.waitForFunction(() => document.querySelectorAll('#map .ml-web-card').length === 2, { timeout: 8000 });
+      const ci3 = await linkCardInfo('docs.example.net');
+      assert(ci3 && ci3.rowName === 'docs.example.net' && ci3.meta === '网页链接 · ' + url2, '第二条卡片/行应显示默认域名与网址：' + JSON.stringify(ci3));
+
+      // 7) 右键第二条 → 移除网页链接：只删卡片，不删除网页/其它链接
+      await p.mouse.click(ci3.x, ci3.y, { button: 'right' });
+      await p.waitForFunction(() => !document.getElementById('linkMenu').classList.contains('hidden'), { timeout: 5000 });
+      await p.click('#lkRemove');
+      await sleep(450);
+      for (let i = 0; i < 40; i++) { lm = await linkMedia(); if (lm.length === 1) break; await sleep(150); }
+      assert(lm.length === 1 && lm[0].url === url3, '移除第二条网页链接后应只剩第一条：' + JSON.stringify(lm));
+      assert(await p.evaluate(() => document.querySelectorAll('#map .ml-web-card').length === 1), '画布上应只剩一张网页链接卡片');
+      assert((await readToast()).includes('已移除网页链接'), '移除提示不对：' + (await readToast()));
+
+      // 8) Ctrl+K 全库搜索：节点标题不含关键词，仅靠网页链接名称 / 网址命中，顶部「网页链接资源」分组
+      await p.evaluate(() => { const s = document.getElementById('searchInput'); s.focus(); s.value = ''; });
+      await p.type('#searchInput', tok);
+      await p.waitForFunction(() => !!document.querySelector('.search-link-group .search-link-hit'), { timeout: 10000 });
+      const sr = await p.evaluate(() => {
+        const g = document.querySelector('.search-link-group');
+        const it = g?.querySelector('.search-link-hit');
+        const wi = g?.querySelector('.search-group-title .wi');
+        return {
+          groupTitle: g?.querySelector('.search-group-title')?.textContent || '',
+          icon: wi ? getComputedStyle(wi).backgroundImage : '',
+          name: it?.querySelector('.si-link-name-text')?.textContent || '',
+          url: it?.querySelector('.si-link-url')?.textContent || '',
+          badge: it?.querySelector('.si-topic .badge')?.textContent || '',
+          meta: it?.querySelector('.si-meta')?.textContent || '',
+          hitCount: document.querySelectorAll('.search-link-hit').length,
+          regularHasHost: [...document.querySelectorAll('.search-item:not(.search-link-hit)')].some((el) => (el.textContent || '').includes('学习资源节点')),
+        };
+      });
+      assert(/网页链接资源（1）/.test(sr.groupTitle) && /ui-link\.png/.test(sr.icon), '搜索应有「网页链接资源」分组与 clay 链接图标：' + JSON.stringify(sr));
+      assert(sr.name.includes(name2) && sr.url === url3 && /网页链接命中/.test(sr.badge), '搜索命中应显示网页链接名称 / 网址 / 徽标：' + JSON.stringify(sr));
+      assert(/学习资源节点/.test(sr.meta) && /网页链接资源测试/.test(sr.meta), '搜索命中应显示宿主节点与所属图谱：' + JSON.stringify(sr));
+      assert(sr.hitCount === 1 && !sr.regularHasHost, '普通结果里不应重复显示该宿主节点：' + JSON.stringify(sr));
+      // 点搜索结果 → 关闭下拉并选中宿主节点
+      await p.click('.search-link-hit');
+      await sleep(420);
+      assert(await p.evaluate(() => document.getElementById('searchResults').classList.contains('hidden')), '点搜索结果后下拉应收起');
+      assert(await p.evaluate((id) => [...document.querySelectorAll('#map .me-tpc.selected')].some((x) => x.nodeObj?.id === id), nodeId), '点搜索结果应跳转并选中宿主节点');
+      // 只搜网址片段（不作名称搜索词）：同样命中网页链接资源
+      const tokUrlPart = `learn.example.org`;
+      await p.evaluate(() => { const s = document.getElementById('searchInput'); s.focus(); s.value = ''; });
+      await p.type('#searchInput', tokUrlPart);
+      await p.waitForFunction((nm) => {
+        const it = document.querySelector('.search-link-group .search-link-hit');
+        return !!it && (it.textContent || '').includes('改名后的学习网页') && (it.textContent || '').includes('learn.example.org');
+      }, { timeout: 10000 }, name2);
+      await p.keyboard.press('Escape');
+      await p.evaluate(() => { const s = document.getElementById('searchInput'); s.value = ''; s.blur(); });
+
+      // 落盘复查：节点 media 中只保留一条网页链接（被移除的不再写入）
+      const finalMedia = await linkMedia();
+      assert(finalMedia.length === 1 && finalMedia[0].url === url3 && finalMedia[0].name === name2, '最终落盘网页链接异常：' + JSON.stringify(finalMedia));
+
+      return `卡片 / 右侧行（clay link 图标 + 网页链接 · 网址）✓ · 添加弹窗（补 https:// · 非法协议拒绝）✓ · 单击卡片 / 行用浏览器打开（${opened2.length} 次）✓ · 右键菜单 4 项 clay 图标（打开 / 复制网址 / 编辑 / 移除）✓ · 编辑名称 + 网址落盘 ✓ · 同节点第 2 条默认域名 ✓ · 移除只删卡片 ✓ · Ctrl+K「网页链接资源」分组（名称 / 网址命中）✓`;
     } finally {
       await p.close().catch(() => {});
       await mutApi('/api/maps/' + created.id, { method: 'DELETE' }).catch(() => {});

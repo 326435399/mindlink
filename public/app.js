@@ -178,6 +178,13 @@ const els = {
   fldEdit: $('fldEdit'),
   fldRemove: $('fldRemove'),
   btnAddFolder: $('btnAddFolder'),
+  // 网页链接资源：添加按钮 + 右键菜单
+  linkMenu: $('linkMenu'),
+  lkOpen: $('lkOpen'),
+  lkCopy: $('lkCopy'),
+  lkEdit: $('lkEdit'),
+  lkRemove: $('lkRemove'),
+  btnAddWebLink: $('btnAddWebLink'),
   // 顶栏快捷访问
   quickBar: $('quickBar'),
   quickPrev: $('quickPrev'),
@@ -249,6 +256,7 @@ const state = {
   imgMenuCtx: null,
   mediaRowMenuCtx: null,
   folderMenuCtx: null,
+  linkMenuCtx: null,
   quickMenuCtx: null,
   quickAccess: [], // 顶栏「快捷访问」：全局文件夹书签 [{id, name, path}]（vault 级持久化，见 /api/quick-access）
   quickRenamingId: null,
@@ -396,6 +404,42 @@ async function openExternally(url, title = '') {
   } catch (err) {
     toast('用系统默认程序打开失败：' + (err?.message || err));
   }
+}
+
+// ---------------- 网页链接资源（学习资料所在的网页地址）：单击直接用系统浏览器打开 ----------------
+/** 网页链接资源取网址（保存时放在 url 字段） */
+function linkUrlOf(item) {
+  return String(item?.url || '').trim();
+}
+function linkHostOf(url) {
+  try { return new URL(String(url || '')).hostname || ''; } catch { return ''; }
+}
+/** 网页链接显示名：保存的名称 → 网页域名（https://example.com/a → example.com） */
+function linkDisplayTitle(item) {
+  const name = String(item?.name || item?.title || '').trim();
+  if (name) return name;
+  const url = linkUrlOf(item);
+  const host = linkHostOf(url);
+  if (host) return host;
+  return url || '网页链接';
+}
+/** 规整用户输入的网页地址：没写协议自动补 https://，只接受 http(s)；返回 { url } 或 { error } */
+function normalizeWebUrlInput(raw) {
+  let s = String(raw || '').trim();
+  if (!s) return { error: '请填写网页地址' };
+  if (!/^[a-z][a-z0-9+.-]*:/i.test(s)) s = 'https://' + s;
+  let u;
+  try { u = new URL(s); } catch { return { error: '网页地址格式不正确，例如 https://example.com/learn' }; }
+  if (u.protocol !== 'http:' && u.protocol !== 'https:') return { error: '只支持 http:// 或 https:// 开头的网页链接' };
+  if (!u.hostname || (!u.hostname.includes('.') && u.hostname !== 'localhost')) return { error: '网页地址缺少有效的域名' };
+  return { url: u.href };
+}
+/** 用系统浏览器打开网页链接资源（只保存网址，不抓取网页内容） */
+function openLinkResource(item) {
+  const url = linkUrlOf(item);
+  if (!url) { toast('这个网页链接还没有填写网址（右键可编辑网址）', 3200); return; }
+  openExternally(url, linkDisplayTitle(item));
+  toast('已用系统浏览器打开：' + linkDisplayTitle(item), 2200);
 }
 
 // ---------------- 文件夹资源（硬盘上的文件夹位置）：单击直接用系统资源管理器打开 ----------------
@@ -554,6 +598,7 @@ function openQuickMenu(item, x, y) {
   closeMediaRowMenu();
   closeAssetMenu();
   closeFolderMenu();
+  closeLinkMenu();
   closeQuickMenu();
   state.quickMenuCtx = item;
   els.quickMenu.classList.remove('hidden');
@@ -890,6 +935,8 @@ function openMaterialLocally(item) {
   if (!norm) return false;
   // 文件夹资源：单击 / Shift+单击 = 用系统资源管理器打开这个位置（只打开文件夹，不复制文件）
   if (materialDocKind(norm) === 'folder') { openFolderResource(norm); return true; }
+  // 网页链接资源：单击 / Shift+单击 = 用系统浏览器打开这个学习资料网页
+  if (materialDocKind(norm) === 'link') { openLinkResource(norm); return true; }
   if (!norm.url) return false;
   // 统一交给 openExternally：同源 /assets/（含 img.src 的绝对地址）→ POST /api/open 用系统默认程序；
   // 外部 http(s) 链接（视频网站等）→ 浏览器新标签页
@@ -900,6 +947,7 @@ function openMaterialLocally(item) {
 function openMaterialInDoc(item) {
   const norm = normalizeMaterialItem(item);
   if (norm && materialDocKind(norm) === 'folder') { openFolderResource(norm); return null; }
+  if (norm && materialDocKind(norm) === 'link') { openLinkResource(norm); return null; }
   const spec = materialDocSpec(item);
   if (spec) return openDocPanel(spec);
   return null;
@@ -3193,7 +3241,7 @@ function mediaLabel(item) {
 function mediaIcon(item) {
   return item ? materialIcon(item) : '📎';
 }
-const MATERIAL_WI = { '📝': 'md', '📄': 'txt', '📕': 'pdf', '📘': 'word', '🖼': 'image', '🎬': 'video', '🎵': 'audio', '▶': 'video', '📁': 'folder', '📎': 'doc' };
+const MATERIAL_WI = { '📝': 'md', '📄': 'txt', '📕': 'pdf', '📘': 'word', '🖼': 'image', '🎬': 'video', '🎵': 'audio', '▶': 'video', '📁': 'folder', '🔗': 'link', '📎': 'doc' };
 function mediaWiName(item) { return MATERIAL_WI[mediaIcon(item)] || 'doc'; }
 function mediaWiEl(item) {
   const el = make('span', 'media-wi');
@@ -3213,26 +3261,29 @@ function renderMediaSection(node) {
   els.mediaList.innerHTML = '';
   const media = Array.isArray(node?.media) ? node.media : [];
   if (!media.length) {
-    els.mediaList.appendChild(make('div', 'media-empty', '还没有视频、文档或文件夹'));
+    els.mediaList.appendChild(make('div', 'media-empty', '还没有视频、文档、文件夹或网页链接'));
     return;
   }
   for (const item of media) {
     const isFolder = item.kind === 'folder';
-    const row = make('div', 'media-row' + (isFolder ? ' media-row-folder' : ''));
+    const isLink = item.kind === 'link';
+    const row = make('div', 'media-row' + (isFolder ? ' media-row-folder' : isLink ? ' media-row-link' : ''));
     const mrIco = make('span', 'mr-ico'); mrIco.appendChild(mediaWiEl(item)); row.appendChild(mrIco);
     const label = make('div', 'mr-label');
-    const displayName = isFolder ? (item.name || folderBaseName(folderPathOf(item)) || '文件夹') : (item.name || item.title || item.url);
+    const displayName = isFolder ? (item.name || folderBaseName(folderPathOf(item)) || '文件夹') : isLink ? linkDisplayTitle(item) : (item.name || item.title || item.url);
     label.appendChild(make('div', 'mr-name', displayName));
     const size = formatBytes(item.size);
     const clipMeta = getVideoClip(item);
     const metaText = isFolder
       ? '文件夹 · ' + (folderPathOf(item) || '（路径为空）')
-      : mediaLabel(item) + (clipMeta ? ` · 片段 ${formatClipTime(clipMeta.start)}–${formatClipTime(clipMeta.end)}` : '') + (size ? ' · ' + size : '');
+      : isLink
+        ? '网页链接 · ' + (linkUrlOf(item) || '（网址为空）')
+        : mediaLabel(item) + (clipMeta ? ` · 片段 ${formatClipTime(clipMeta.start)}–${formatClipTime(clipMeta.end)}` : '') + (size ? ' · ' + size : '');
     label.appendChild(make('div', 'mr-meta', metaText));
     row.appendChild(label);
     const remove = make('button', 'mr-x', '×');
     remove.type = 'button';
-    remove.title = isFolder ? '移除这个文件夹资源（硬盘上的文件夹不动）' : '移除这个附件';
+    remove.title = isFolder ? '移除这个文件夹资源（硬盘上的文件夹不动）' : isLink ? '移除这个网页链接（网页本身不受影响）' : '移除这个附件';
     remove.addEventListener('click', (e) => {
       e.stopPropagation();
       removeMediaFromNode(node.id, item);
@@ -3241,14 +3292,17 @@ function renderMediaSection(node) {
     // 右侧附件行：单击 / Shift+单击都在资料窗口内置查看 / 播放；文件夹资源单击 = 用系统资源管理器打开
     row.title = isFolder
       ? materialInteractionHint(item) + ' · 路径：' + folderPathOf(item) + ' · 可拖到顶部「快捷访问」 · 右键：更多'
-      : '单击 / Shift+单击：在资料窗口查看 / 播放 · 右键：用系统默认程序打开 / 移除';
+      : isLink
+        ? materialInteractionHint(item) + ' · 网址：' + linkUrlOf(item) + ' · 右键：更多'
+        : '单击 / Shift+单击：在资料窗口查看 / 播放 · 右键：用系统默认程序打开 / 移除';
     row.draggable = isFolder;
     if (isFolder) row.addEventListener('dragstart', (e) => startFolderResourceDrag(e, item));
-    row.addEventListener('click', (e) => { e.preventDefault(); if (isFolder) openFolderResource(item); else openMediaItem(item); });
+    row.addEventListener('click', (e) => { e.preventDefault(); if (isFolder) openFolderResource(item); else if (isLink) openLinkResource(item); else openMediaItem(item); });
     row.addEventListener('contextmenu', (e) => {
       e.preventDefault();
       e.stopPropagation();
       if (isFolder) openFolderMenu({ nodeId: node.id, item }, e.clientX, e.clientY);
+      else if (isLink) openLinkMenu({ nodeId: node.id, item }, e.clientX, e.clientY);
       else openMediaRowMenu({ nodeId: node.id, item }, e.clientX, e.clientY);
     });
     els.mediaList.appendChild(row);
@@ -3259,10 +3313,12 @@ function renderMediaSection(node) {
 function openMediaRowMenu(ctx, x, y) {
   if (!ctx?.item) return;
   if (ctx.item.kind === 'folder') { openFolderMenu(ctx, x, y); return; }
+  if (ctx.item.kind === 'link') { openLinkMenu(ctx, x, y); return; }
   if (!els.mediaRowMenu) return;
   closeImgMenu();
   closeAssetMenu();
   closeFolderMenu();
+  closeLinkMenu();
   closeQuickMenu();
   state.mediaRowMenuCtx = ctx;
   const isUrl = ctx.item.kind === 'url';
@@ -3291,10 +3347,12 @@ function closeMediaRowMenu() {
 function openAssetMenu(ctx, x, y) {
   if (!ctx?.item) return;
   if (ctx.item.kind === 'folder') { openFolderMenu(ctx, x, y); return; }
+  if (ctx.item.kind === 'link') { openLinkMenu(ctx, x, y); return; }
   if (!els.assetMenu) return;
   closeImgMenu();
   closeMediaRowMenu();
   closeFolderMenu();
+  closeLinkMenu();
   closeQuickMenu();
   state.assetMenuCtx = ctx;
   const item = ctx.item;
@@ -3329,6 +3387,7 @@ function openFolderMenu(ctx, x, y) {
   closeMediaRowMenu();
   closeAssetMenu();
   closeQuickMenu();
+  closeLinkMenu();
   state.folderMenuCtx = ctx;
   els.folderMenu.classList.remove('hidden');
   const rect = els.folderMenu.getBoundingClientRect();
@@ -3339,6 +3398,26 @@ function openFolderMenu(ctx, x, y) {
 function closeFolderMenu() {
   els.folderMenu?.classList.add('hidden');
   state.folderMenuCtx = null;
+}
+
+// 网页链接资源右键菜单（画布卡片 / 右侧附件行共用）：浏览器打开 / 复制网址 / 编辑名称·网址 / 移除
+function openLinkMenu(ctx, x, y) {
+  if (!els.linkMenu || !ctx?.item) return;
+  closeImgMenu();
+  closeMediaRowMenu();
+  closeAssetMenu();
+  closeFolderMenu();
+  closeQuickMenu();
+  state.linkMenuCtx = ctx;
+  els.linkMenu.classList.remove('hidden');
+  const rect = els.linkMenu.getBoundingClientRect();
+  els.linkMenu.style.left = Math.max(8, Math.min(x, window.innerWidth - rect.width - 8)) + 'px';
+  els.linkMenu.style.top = Math.max(8, Math.min(y, window.innerHeight - rect.height - 8)) + 'px';
+}
+
+function closeLinkMenu() {
+  els.linkMenu?.classList.add('hidden');
+  state.linkMenuCtx = null;
 }
 
 function addMediaToNode(nodeId, item) {
@@ -3377,7 +3456,7 @@ async function removeMediaFromNode(nodeId, item) {
   compensateNodeMotion(nodeId, beforeRect);
   await saveNow();
   renderInspector();
-  toast(item?.kind === 'folder' ? '已移除文件夹资源（硬盘上的文件夹和文件不动）' : '已移除附件');
+  toast(item?.kind === 'folder' ? '已移除文件夹资源（硬盘上的文件夹和文件不动）' : item?.kind === 'link' ? '已移除网页链接（网页本身不受影响）' : '已移除附件');
 }
 
 function isVideoFile(file) {
@@ -3994,6 +4073,7 @@ function registerDocPanelKind() {
 // 文件夹资源没有资料窗口：统一改为用系统资源管理器打开（右侧附件行单击 / 其它调用方都安全）
 function openMediaItem(item) {
   if (item && materialDocKind(item) === 'folder') return openFolderResource(item);
+  if (item && materialDocKind(item) === 'link') return openLinkResource(item);
   return openMaterialInDoc(item);
 }
 
@@ -4150,6 +4230,7 @@ function openImgMenu(ctx, x, y) {
   closeMediaRowMenu();
   closeAssetMenu();
   closeFolderMenu();
+  closeLinkMenu();
   closeQuickMenu();
   updateEditMenuLabels();
   const local = isLocalAssetUrl(ctx?.src);
@@ -5967,17 +6048,21 @@ function renderNodeMedia(el, node) {
       // 文档 / 文件夹 / 其它（含以后扩展的）资料类型：统一附件卡片；单击 / Shift+单击按注册表策略
       const chip = make('div', 'ml-doc-chip');
       const isFolder = def.kind === 'folder';
+      const isLink = def.kind === 'link';
       if (isFolder) {
         chip.classList.add('ml-folder-card');
         chip.draggable = true; // 可拖到顶栏「快捷访问」
         chip.addEventListener('dragstart', (e) => startFolderResourceDrag(e, item));
       }
+      if (isLink) chip.classList.add('ml-web-card');
       chip.__mlItem = item;
       chip.title = isFolder
         ? materialInteractionHint(item) + ' · 路径：' + folderPathOf(item) + ' · 拖到顶部「快捷访问」可固定 · 右键：更多'
-        : materialInteractionHint(item) + ' · 右键：默认程序打开 / 更多：' + (item.name || '');
+        : isLink
+          ? materialInteractionHint(item) + ' · 网址：' + linkUrlOf(item) + ' · 右键：更多'
+          : materialInteractionHint(item) + ' · 右键：默认程序打开 / 更多：' + (item.name || '');
       chip.appendChild(mediaWiEl(item));
-      chip.appendChild(make('span', 'ml-name', isFolder ? (item.name || folderBaseName(folderPathOf(item)) || '文件夹') : (item.name || mediaLabel(item))));
+      chip.appendChild(make('span', 'ml-name', isFolder ? (item.name || folderBaseName(folderPathOf(item)) || '文件夹') : isLink ? linkDisplayTitle(item) : (item.name || mediaLabel(item))));
       chip.addEventListener('click', (e) => {
         e.preventDefault();
         e.stopPropagation();
@@ -7128,20 +7213,20 @@ async function runGlobalSearch() {
   if (!q) { showRecentSearches(); return; }
   const terms = searchTermsOf(q);
   try {
-    const { results = [], folders = [] } = await api('/api/search?q=' + encodeURIComponent(q));
+    const { results = [], folders = [], links = [] } = await api('/api/search?q=' + encodeURIComponent(q));
     if (seq !== searchSeq) return;
     els.searchResults.innerHTML = '';
     resetSearchEntries('results');
-    // 文件夹资源命中单独成组（不受 100 条标题命中上限影响）→ 节点主列表里不再重复显示
-    const regular = results.filter((r) => r.field !== 'folder');
-    const total = folders.length + regular.length;
+    // 文件夹 / 网页链接资源命中单独成组（不受 100 条标题命中上限影响）→ 节点主列表里不再重复显示
+    const regular = results.filter((r) => r.field !== 'folder' && r.field !== 'link');
+    const total = folders.length + links.length + regular.length;
     if (!total) {
       const item = make('div', 'search-item search-empty');
       item.appendChild(make('div', 'si-meta', '没有找到匹配的节点（可以试更短的关键词，或用空格分开多个词；也支持 tag:标签 · in:图名 · -排除 · "短语" · OR）'));
       els.searchResults.appendChild(item);
     } else {
       const head = make('div', 'search-head');
-      head.appendChild(make('span', 'search-count', `找到 ${total}${(results.length >= 100 || folders.length >= 20) ? '+' : ''} 个节点`));
+      head.appendChild(make('span', 'search-count', `找到 ${total}${(results.length >= 100 || folders.length >= 20 || links.length >= 20) ? '+' : ''} 个节点`));
       head.appendChild(make('span', 'search-keys', '方向键选择 · Enter 打开 · Shift+Enter 新窗口'));
       els.searchResults.appendChild(head);
       const pickHit = (r, shiftKey = false) => {
@@ -7194,6 +7279,56 @@ async function runGlobalSearch() {
           meta.textContent = `所在节点：${r.topic || '（空主题）'} · ${r.mapTitle || ''}`;
           item.appendChild(meta);
           item.title = '点击跳转到挂了这张文件夹卡片的节点 · Shift+点击在新窗口打开';
+          item.draggable = false;
+          item.addEventListener('click', (e) => pickHit(r, e.shiftKey));
+          group.appendChild(item);
+          searchEntries.push({ el: item, pick: (shiftKey) => pickHit(r, shiftKey) });
+        });
+        els.searchResults.appendChild(group);
+      }
+      // 网页链接资源分组：命中节点里网页链接卡片的名称或网址（单独成组，不被普通结果上限挤占）
+      if (links.length) {
+        const group = make('div', 'search-group search-folder-group search-link-group');
+        const gTitle = make('div', 'search-group-title');
+        gTitle.appendChild(wi('link', 'no-mr'));
+        const gLabel = document.createElement('span');
+        gLabel.textContent = `网页链接资源（${links.length}）`;
+        gTitle.appendChild(gLabel);
+        const gSub = document.createElement('span');
+        gSub.className = 'search-group-sub';
+        gSub.textContent = '名称 / 网址命中宿主节点';
+        gTitle.appendChild(gSub);
+        group.appendChild(gTitle);
+        links.forEach((r) => {
+          const item = make('div', 'search-item search-link-hit');
+          item.setAttribute('role', 'option');
+          item.dataset.mapId = r.mapId || '';
+          item.dataset.nodeId = r.nodeId || '';
+          const all = (Array.isArray(r.links) ? r.links : []).filter((f) => f && (f.name || f.url));
+          const matched = all.filter((f) => terms.some((t) => `${f.name || ''} ${f.url || ''}`.toLowerCase().includes(t)));
+          const shown = matched.length ? matched : all;
+          const first = shown[0] || { name: '', url: '' };
+          const title = make('div', 'si-topic');
+          title.appendChild(wi('link', 'no-mr'));
+          const nameSpan = make('span', 'si-folder-name-text si-link-name-text');
+          appendHighlighted(nameSpan, first.name || linkHostOf(first.url) || '网页链接', terms);
+          title.appendChild(nameSpan);
+          title.appendChild(make('span', 'badge note', '网页链接命中'));
+          item.appendChild(title);
+          if (first.url) {
+            const urlEl = make('div', 'si-folder-path si-link-url');
+            appendHighlighted(urlEl, first.url, terms);
+            item.appendChild(urlEl);
+          }
+          if (shown.length > 1) {
+            const more = make('div', 'si-folder-extra');
+            more.textContent = `同一节点还有 ${shown.length - 1} 个匹配网页链接：` + shown.slice(1, 3).map((f) => f.name || linkHostOf(f.url) || '网页链接').join(' / ');
+            item.appendChild(more);
+          }
+          const meta = make('div', 'si-meta');
+          meta.textContent = `所在节点：${r.topic || '（空主题）'} · ${r.mapTitle || ''}`;
+          item.appendChild(meta);
+          item.title = '点击跳转到挂了这张网页链接卡片的节点 · Shift+点击在新窗口打开';
           item.draggable = false;
           item.addEventListener('click', (e) => pickHit(r, e.shiftKey));
           group.appendChild(item);
@@ -7399,6 +7534,7 @@ function openMapItemMenu(meta, x, y) {
   closeMediaRowMenu();
   closeAssetMenu();
   closeFolderMenu();
+  closeLinkMenu();
   closeQuickMenu();
   state.mapItemMenuCtx = meta;
   els.mapItemMenu.classList.remove('hidden');
@@ -7662,6 +7798,108 @@ function setupFolderModalUI() {
   m.path?.addEventListener('input', () => updateFolderNamePlaceholder(m.path.value));
   m.path?.addEventListener('keydown', (e) => { if (e.key === 'Enter') { e.preventDefault(); submitFolderModal(); } });
   m.name?.addEventListener('keydown', (e) => { if (e.key === 'Enter') { e.preventDefault(); submitFolderModal(); } });
+}
+
+// ============================================================
+// 网页链接资源（学习资料所在的网页）：添加 / 编辑弹窗 + 保存
+// ============================================================
+let linkModalState = { mode: 'add', nodeId: null, item: null, busy: false };
+const LINK_HINT_ADD = '单击节点里的网页链接卡片 = 用系统浏览器打开这个学习资料网页（只保存网址，不抓取网页内容）。一个节点可以放多个不同网页。';
+const LINK_HINT_EDIT = '改完点「保存修改」只更新这个节点里保存的名称 / 网址，不会影响网页本身。';
+
+function linkModalEls() {
+  const byId = (id) => document.getElementById(id);
+  return {
+    modal: byId('linkModal'), title: byId('linkModalTitle'), close: byId('linkModalClose'),
+    name: byId('linkNameInput'), url: byId('linkUrlInput'),
+    hint: byId('linkHint'), cancel: byId('linkCancel'), confirm: byId('linkConfirm'),
+  };
+}
+
+function updateLinkNamePlaceholder(urlText) {
+  const m = linkModalEls();
+  if (!m.name) return;
+  const parsed = normalizeWebUrlInput(urlText || m.url?.value || '');
+  const host = parsed.url ? linkHostOf(parsed.url) : '';
+  m.name.placeholder = host ? '留空就叫「' + host + '」' : '留空就用网站域名，例如 GDC Vault';
+}
+
+function openLinkModal({ mode = 'add', nodeId = null, item = null } = {}) {
+  const m = linkModalEls();
+  if (!m.modal) return;
+  linkModalState = { mode, nodeId: nodeId || state.selectedNodeId, item, busy: false };
+  const editing = mode === 'edit' && Boolean(item);
+  if (m.title) m.title.textContent = editing ? '编辑网页链接' : '添加网页链接';
+  if (m.confirm) m.confirm.textContent = editing ? '保存修改' : '添加';
+  if (m.name) m.name.value = editing ? String(item.name || '') : '';
+  if (m.url) m.url.value = editing ? linkUrlOf(item) : '';
+  updateLinkNamePlaceholder(m.url?.value || '');
+  if (m.hint) m.hint.textContent = editing ? LINK_HINT_EDIT : LINK_HINT_ADD;
+  m.modal.classList.remove('hidden');
+  setTimeout(() => { m.url?.focus(); m.url?.select?.(); }, 0);
+}
+
+function closeLinkModal() {
+  const m = linkModalEls();
+  m.modal?.classList.add('hidden');
+  linkModalState = { mode: 'add', nodeId: null, item: null, busy: false };
+}
+
+async function updateLinkItemInNode(nodeId, oldItem, nextItem) {
+  const el = findNodeElement(nodeId);
+  if (!el?.nodeObj) { toast('节点已不存在'); return false; }
+  const list = Array.isArray(el.nodeObj.media) ? el.nodeObj.media : [];
+  let idx = list.indexOf(oldItem);
+  if (idx < 0) idx = list.findIndex((m) => m && m.kind === 'link' && linkUrlOf(m) === linkUrlOf(oldItem) && String(m.name || '') === String(oldItem.name || ''));
+  if (idx < 0) { toast('这个网页链接已不存在（可能已被移除或被其它窗口修改）', 3600); return false; }
+  const beforeRect = el.getBoundingClientRect();
+  list[idx] = nextItem;
+  el.nodeObj.media = list;
+  try { applyNodeEnhancements(); } catch { scheduleApply(); }
+  compensateNodeMotion(nodeId, beforeRect);
+  scheduleApply();
+  await saveNow();
+  renderInspector();
+  toast('已更新网页链接：' + linkDisplayTitle(nextItem));
+  return true;
+}
+
+async function submitLinkModal() {
+  const m = linkModalEls();
+  if (linkModalState.busy) return;
+  const parsed = normalizeWebUrlInput(m.url?.value || '');
+  if (parsed.error) {
+    toast(parsed.error, 3600);
+    m.url?.focus();
+    return;
+  }
+  const host = linkHostOf(parsed.url);
+  const customName = String(m.name?.value || '').trim();
+  const nextItem = { kind: 'link', url: parsed.url, name: customName || host || parsed.url };
+  linkModalState.busy = true;
+  if (m.confirm) m.confirm.disabled = true;
+  try {
+    const st = linkModalState;
+    const ok = st.mode === 'edit' && st.item
+      ? await updateLinkItemInNode(st.nodeId, st.item, nextItem)
+      : await addMediaAndSave(st.nodeId, nextItem, '已添加网页链接：单击卡片用系统浏览器打开网页 · 右键可编辑网址 / 复制链接');
+    if (ok !== false) closeLinkModal();
+  } finally {
+    linkModalState.busy = false;
+    if (m.confirm) m.confirm.disabled = false;
+  }
+}
+
+function setupLinkModalUI() {
+  const m = linkModalEls();
+  if (!m.modal) return;
+  m.close?.addEventListener('click', closeLinkModal);
+  m.cancel?.addEventListener('click', closeLinkModal);
+  m.modal.addEventListener('mousedown', (e) => { if (e.target === m.modal) closeLinkModal(); });
+  m.confirm?.addEventListener('click', submitLinkModal);
+  m.url?.addEventListener('input', () => updateLinkNamePlaceholder(m.url.value));
+  m.url?.addEventListener('keydown', (e) => { if (e.key === 'Enter') { e.preventDefault(); submitLinkModal(); } });
+  m.name?.addEventListener('keydown', (e) => { if (e.key === 'Enter') { e.preventDefault(); submitLinkModal(); } });
 }
 
 // ============================================================
@@ -8109,8 +8347,8 @@ function syncEdgeToggles() {
     btn.setAttribute('aria-expanded', String(!collapsed));
     btn.setAttribute('aria-label', label);
   };
-  set(els.edgeSideToggle, state.sideCollapsed, 'forward', 'back', '展开 Weave 库（左栏）', '收起 Weave 库（左栏）', '收起或展开 Weave 库');
-  set(els.edgeInspToggle, state.inspCollapsed, 'back', 'forward', '展开节点面板（右栏）', '收起节点面板（右栏）', '收起或展开节点面板');
+  set(els.edgeSideToggle, state.sideCollapsed, 'chevron-right', 'chevron-left', '展开 Weave 库（左栏）', '收起 Weave 库（左栏）', '收起或展开 Weave 库');
+  set(els.edgeInspToggle, state.inspCollapsed, 'chevron-left', 'chevron-right', '展开节点面板（右栏）', '收起节点面板（右栏）', '收起或展开节点面板');
 }
 
 function applySidebarCollapsed(collapsed, { persist = true } = {}) {
@@ -11555,6 +11793,36 @@ function bindEvents() {
     if (ctx?.nodeId && ctx.item) removeMediaFromNode(ctx.nodeId, ctx.item);
   });
 
+  // ---------- 网页链接资源：添加按钮 + 右键菜单（系统浏览器打开 / 复制网址 / 编辑 / 移除） ----------
+  els.btnAddWebLink?.addEventListener('click', () => {
+    if (!state.selectedNodeId) return;
+    openLinkModal({ mode: 'add', nodeId: state.selectedNodeId });
+  });
+  els.linkMenu?.addEventListener('mousedown', (e) => { e.preventDefault(); e.stopPropagation(); });
+  els.lkOpen?.addEventListener('click', () => {
+    const ctx = state.linkMenuCtx;
+    closeLinkMenu();
+    if (ctx?.item) openLinkResource(ctx.item);
+  });
+  els.lkCopy?.addEventListener('click', async () => {
+    const ctx = state.linkMenuCtx;
+    closeLinkMenu();
+    const u = linkUrlOf(ctx?.item);
+    if (!u) return;
+    const ok = await copyText(u);
+    toast(ok ? '已复制网页链接：' + u : '网页链接：' + u, ok ? 4000 : 6000);
+  });
+  els.lkEdit?.addEventListener('click', () => {
+    const ctx = state.linkMenuCtx;
+    closeLinkMenu();
+    if (ctx?.item) openLinkModal({ mode: 'edit', nodeId: ctx.nodeId, item: ctx.item });
+  });
+  els.lkRemove?.addEventListener('click', () => {
+    const ctx = state.linkMenuCtx;
+    closeLinkMenu();
+    if (ctx?.nodeId && ctx.item) removeMediaFromNode(ctx.nodeId, ctx.item);
+  });
+
   // ---------- 节点局部文字右键菜单 ----------
   els.richMenu.addEventListener('mousedown', (e) => {
     e.preventDefault(); // 避免点击菜单时把文字选区清掉
@@ -11738,6 +12006,7 @@ function bindEvents() {
     if (!e.target.closest('#mediaRowMenu')) closeMediaRowMenu();
     if (!e.target.closest('#assetMenu')) closeAssetMenu();
     if (!e.target.closest('#folderMenu')) closeFolderMenu();
+    if (!e.target.closest('#linkMenu')) closeLinkMenu();
     if (!e.target.closest('#quickMenu')) closeQuickMenu();
     if (!e.target.closest('#mapItemMenu')) closeMapItemMenu();
     if (!e.target.closest('.ml-ctx-flyout') && !e.target.closest('.ml-ctx-sub')) hideCtxFlyoutNow();
@@ -11762,6 +12031,7 @@ function bindEvents() {
       closeMediaRowMenu();
       closeAssetMenu();
       closeFolderMenu();
+      closeLinkMenu();
       closeQuickMenu();
       closeMindMenu();
       hideSearchResults();
@@ -12015,7 +12285,9 @@ function bindEvents() {
       else if (closeTopDocLayer()) { /* 已关闭最上层浮动资料窗口 */ }
       else if (!els.urlModal.classList.contains('hidden')) closeUrlModal();
       else if (!folderModalEls().modal?.classList.contains('hidden')) closeFolderModal();
+      else if (linkModalEls().modal && !linkModalEls().modal.classList.contains('hidden')) closeLinkModal();
       else if (els.folderMenu && !els.folderMenu.classList.contains('hidden')) closeFolderMenu();
+      else if (els.linkMenu && !els.linkMenu.classList.contains('hidden')) closeLinkMenu();
       else if (els.quickMenu && !els.quickMenu.classList.contains('hidden')) closeQuickMenu();
       else if (!els.richMenu.classList.contains('hidden')) closeRichMenu();
       else if (!els.imgMenu.classList.contains('hidden')) closeImgMenu();
@@ -12264,6 +12536,7 @@ async function boot() {
   setupTemplateMenuUI();
   setupVaultLocationUI();
   setupFolderModalUI();
+  setupLinkModalUI();
   setupQuickAccessUI();
   setupHelpMenuUI();
   setupMapItemMenuUI();

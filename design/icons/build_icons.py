@@ -928,20 +928,38 @@ def ui_arrow_down(ox):
 
 
 def ui_fold(ox):
-    # 折叠按钮（节点展开时）：柔和小圆底 + 横杠，表示「收起子节点」
-    col = '#6FAE8D'
-    mk_disk(ox, col)
-    u_box(ox, 0, 0, 0.64, 0.21, bevel=0.09)
+    # 折叠按钮（节点展开时）：淡薄荷小圆底 + 深绿细横杠（减号），轻盈简洁
+    base = '#9FD1B2'
+    ink = '#3F8F63'
+    mk_disk(ox, base)
+    u_box(ox, 0, 0, 0.50, 0.15, m=mat(ink), bevel=0.07, name='minus')
     return ui_info('ui-fold.png')
 
 
 def ui_unfold(ox):
-    # 展开按钮（节点折叠时）：柔和小圆底 + 十字，表示「展开子节点」
-    col = '#6FAE8D'
-    mk_disk(ox, col)
-    u_box(ox, 0, 0, 0.62, 0.21, bevel=0.09)
-    u_box(ox, 0, 0, 0.21, 0.62, bevel=0.09)
+    # 展开按钮（节点折叠时）：淡薄荷小圆底 + 深绿细十字（加号），轻盈简洁
+    base = '#9FD1B2'
+    ink = '#3F8F63'
+    mk_disk(ox, base)
+    u_box(ox, 0, 0, 0.50, 0.15, m=mat(ink), bevel=0.07, name='plus-h')
+    u_box(ox, 0, 0, 0.15, 0.50, m=mat(ink), bevel=0.07, name='plus-v')
     return ui_info('ui-unfold.png')
+
+
+def ui_chevron_left(ox):
+    # 边缘面板收起 / 展开：极简圆头折线 ‹（无底盘），安静优雅
+    ink = mat('#4E8F6D')
+    u_box(ox, 0.16, 0.21, 0.62, 0.17, ang=45, m=ink, bevel=0.08, name='arm-top')
+    u_box(ox, 0.16, -0.21, 0.62, 0.17, ang=-45, m=ink, bevel=0.08, name='arm-bottom')
+    return ui_info('ui-chevron-left.png')
+
+
+def ui_chevron_right(ox):
+    # 边缘面板收起 / 展开：极简圆头折线 ›（无底盘），安静优雅
+    ink = mat('#4E8F6D')
+    u_box(ox, -0.16, 0.21, 0.62, 0.17, ang=-45, m=ink, bevel=0.08, name='arm-top')
+    u_box(ox, -0.16, -0.21, 0.62, 0.17, ang=45, m=ink, bevel=0.08, name='arm-bottom')
+    return ui_info('ui-chevron-right.png')
 
 
 UI_ICONS = [
@@ -961,6 +979,7 @@ UI_ICONS = [
     ('ui-book', ui_book), ('ui-list', ui_list), ('ui-camera', ui_camera), ('ui-window', ui_window),
     ('ui-warn', ui_warn), ('ui-arrow-up', ui_arrow_up), ('ui-arrow-down', ui_arrow_down),
     ('ui-fold', ui_fold), ('ui-unfold', ui_unfold),
+    ('ui-chevron-left', ui_chevron_left), ('ui-chevron-right', ui_chevron_right),
 ]
 
 

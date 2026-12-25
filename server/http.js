@@ -757,8 +757,8 @@ export function createHttpServer(vault, options = {}) {
 
       if (method === 'GET' && pathname === '/api/search') {
         const q = url.searchParams.get('q') || '';
-        const detailed = typeof vault.searchDetailed === 'function' ? vault.searchDetailed(q) : { results: vault.search(q), folders: [] };
-        return sendJson(res, 200, { query: q, results: detailed.results, folders: detailed.folders || [] });
+        const detailed = typeof vault.searchDetailed === 'function' ? vault.searchDetailed(q) : { results: vault.search(q), folders: [], links: [] };
+        return sendJson(res, 200, { query: q, results: detailed.results, folders: detailed.folders || [], links: detailed.links || [] });
       }
 
       // XMind 复制分支时图片只存在 XMind 本机剪贴板缓存里；按 HTML 片段 id 取回带图片的主题树

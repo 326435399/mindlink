@@ -120,14 +120,17 @@
                 <input id="imageFileInput" type="file" accept="image/png,image/jpeg,image/gif,image/webp,image/svg+xml,image/bmp" hidden>
               </div>
               <div class="field">
-                <div class="label" data-tip="视频：mp4 / webm / m4v / mov / mkv / ts / m2ts / mts / avi / wmv / flv / ogv / 3gp / mpg / mpeg（部分格式自动转 mp4 播放）；音频：mp3 / wav / m4a / aac / ogg / flac / opus；文档：Markdown / TXT / PDF / Word(.docx) / 旧版 .doc；文件夹位置：硬盘上任意文件夹的绝对路径（只存位置、不复制文件）。也可把文件 / 文件夹（桌面版）拖到节点上。单击节点里的音视频：原位播放 / 放大；Shift+单击或点展开按钮：进资料窗口；文档单击在资料窗口阅读；文件夹单击直接用资源管理器打开；右键 = 更多菜单。">视频 / 音频 / 文档 / 文件夹</div>
+                <div class="label" data-tip="视频：mp4 / webm / m4v / mov / mkv / ts / m2ts / mts / avi / wmv / flv / ogv / 3gp / mpg / mpeg（部分格式自动转 mp4 播放）；音频：mp3 / wav / m4a / aac / ogg / flac / opus；文档：Markdown / TXT / PDF / Word(.docx) / 旧版 .doc；文件夹位置：硬盘上任意文件夹的绝对路径（只存位置、不复制文件）；网页链接：学习资料所在的网页地址（http / https，只存网址、不抓取网页）。也可把文件 / 文件夹（桌面版）拖到节点上。单击节点里的音视频：原位播放 / 放大；Shift+单击或点展开按钮：进资料窗口；文档单击在资料窗口阅读；文件夹单击直接用资源管理器打开；网页链接单击直接用系统浏览器打开；右键 = 更多菜单。">视频 / 音频 / 文档 / 文件夹 / 网页链接</div>
                 <div id="mediaList" class="media-list"></div>
                 <div class="media-actions">
                   <button id="btnPickVideo" class="btn small" type="button" data-tip="添加视频（mp4 / webm / mov / mkv / avi 等常见格式）；也可把视频文件拖到节点上">＋ 视频</button>
                   <button id="btnPickAudio" class="btn small" type="button" data-tip="添加音频（mp3 / wav / m4a / aac / ogg / flac / opus）；也可把音频文件拖到节点上">＋ 音频</button>
                   <button id="btnPickDoc" class="btn small" type="button" data-tip="添加文档（Markdown / TXT / PDF / DOCX / DOC）；也可把文件拖到节点上">＋ 文档</button>
                 </div>
-                <button id="btnAddFolder" class="btn small wide" type="button" data-tip="添加「文件夹位置」资源：填一个硬盘上的绝对路径（如 E:\Unity\项目），节点里会多一张文件夹卡片，单击直接用资源管理器打开这个文件夹；只存位置、不复制文件，一个节点可放多个。桌面版也可把文件夹从资源管理器直接拖到节点上。">＋ 文件夹位置</button>
+                <div class="media-links-row">
+                  <button id="btnAddFolder" class="btn small" type="button" data-tip="添加「文件夹位置」资源：填一个硬盘上的绝对路径（如 E:\Unity\项目），节点里会多一张文件夹卡片，单击直接用资源管理器打开这个文件夹；只存位置、不复制文件，一个节点可放多个。桌面版也可把文件夹从资源管理器直接拖到节点上。">＋ 文件夹位置</button>
+                  <button id="btnAddWebLink" class="btn small" type="button" data-tip="添加「网页链接」资源：保存学习资料所在网页的地址（http / https），节点里会多一张网页链接卡片，单击直接用系统浏览器打开网页；只存网址、不抓取网页内容，一个节点可放多个。">＋ 网页链接</button>
+                </div>
                 <button id="btnAddUrl" class="btn small wide" type="button" data-tip="支持 B 站视频页、YouTube 链接和 mp4 / webm 直链；会在节点里生成一张链接卡片（单击在资料窗口播放；右键用浏览器打开网页）。B 站短链 b23.tv 请先打开取完整链接。">＋ 外部视频链接（B站 / YouTube / 直链）</button>
                 <input id="videoFileInput" type="file" accept="video/*,.mp4,.webm,.m4v,.mov,.mkv,.ts,.m2ts,.mts,.avi,.wmv,.flv,.ogv,.ogg,.3gp,.mpg,.mpeg" hidden>
                 <input id="audioFileInput" type="file" accept="audio/*,.mp3,.wav,.m4a,.aac,.ogg,.flac,.opus" hidden>
@@ -240,6 +243,16 @@
       <div class="im-tip">文件夹资源只保存硬盘上的位置（不复制文件）：单击卡片直接用资源管理器打开；也可以把卡片直接拖到顶栏「快捷访问」</div>
     </div>
 
+    <!-- 网页链接资源右键菜单（画布卡片 / 右侧附件行共用） -->
+    <div id="linkMenu" class="img-menu hidden" role="menu">
+      <button id="lkOpen" class="im-item" type="button"><span class="wi wi-globe"></span>用系统浏览器打开网页</button>
+      <button id="lkCopy" class="im-item" type="button"><span class="wi wi-copy"></span>复制网页链接</button>
+      <button id="lkEdit" class="im-item" type="button"><span class="wi wi-pencil"></span>编辑名称 / 网址…</button>
+      <div class="im-sep"></div>
+      <button id="lkRemove" class="im-item im-danger" type="button"><span class="wi wi-close"></span>移除网页链接</button>
+      <div class="im-tip">网页链接资源只保存学习资料所在网页的地址：单击卡片直接用系统默认浏览器打开；移除只删卡片上的链接，不会影响网页本身</div>
+    </div>
+
     <!-- 顶栏快捷访问条目右键菜单 -->
     <div id="quickMenu" class="img-menu hidden" role="menu">
       <button id="qmOpen" class="im-item" type="button"><span class="wi wi-folder"></span>在资源管理器中打开</button>
@@ -295,6 +308,29 @@
         <div class="url-actions">
           <button id="folderCancel" class="btn" type="button">取消</button>
           <button id="folderConfirm" class="btn primary" type="button">添加</button>
+        </div>
+      </div>
+    </div>
+
+    <!-- 添加 / 编辑网页链接资源（学习资料所在的网页，单击用系统浏览器打开） -->
+    <div id="linkModal" class="modal hidden" role="dialog" aria-label="网页链接资源">
+      <div class="modal-box folder-modal-box">
+        <div class="modal-head">
+          <span id="linkModalTitle">添加网页链接</span>
+          <button id="linkModalClose" class="icon-btn" type="button" title="关闭"><span class="wi wi-close no-mr"></span></button>
+        </div>
+        <div class="folder-field">
+          <label class="folder-label" for="linkNameInput">显示名称（可选）</label>
+          <input id="linkNameInput" class="folder-input" type="text" placeholder="留空就用网站域名，例如 GDC Vault" autocomplete="off" spellcheck="false">
+        </div>
+        <div class="folder-field">
+          <label class="folder-label" for="linkUrlInput">网页地址（学习资料所在网页）</label>
+          <input id="linkUrlInput" class="folder-input" type="url" placeholder="例如 https://www.gdcvault.com/play/...（没写 https:// 会自动补上）" autocomplete="off" spellcheck="false">
+        </div>
+        <div id="linkHint" class="folder-hint"></div>
+        <div class="url-actions">
+          <button id="linkCancel" class="btn" type="button">取消</button>
+          <button id="linkConfirm" class="btn primary" type="button">添加</button>
         </div>
       </div>
     </div>

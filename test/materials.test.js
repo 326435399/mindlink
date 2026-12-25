@@ -205,3 +205,37 @@ test('文件夹资源（folder）：单击 / Shift+单击 = 用系统资源管�
   // 带 question / 普通文件的识别不受影响
   assert.equal(classifyMaterialFile({ name: 'folder.zip' }), null);
 });
+
+test('网页链接资源（link）：单击 / Shift+单击 = 用系统浏览器打开网页；不进资料窗口、支持 http(s) 显示', () => {
+  const kinds = materialKinds();
+  assert(kinds.includes('link'), '注册表缺少网页链接资源类型');
+  const link = { kind: 'link', url: 'https://www.gdcvault.com/play/1024825', name: 'GDC · 关卡设计' };
+  assert.equal(normalizeMaterialKind('link'), 'link');
+  assert.equal(materialDef(link).kind, 'link');
+  assert.equal(materialLabel(link), '网页链接');
+  assert.equal(materialLabel('link'), '网页链接');
+  assert.equal(materialIcon(link), '🔗');
+  assert.equal(materialDocKind(link), 'link');
+  assert.equal(materialGroup(link), 'link');
+  assert.equal(materialTitle(link), 'GDC · 关卡设计');
+  // 没填名称时显示网页域名
+  assert.equal(materialTitle({ kind: 'link', url: 'https://example.com/learn/unity?x=1' }), 'example.com');
+  assert.equal(materialTitle({ kind: 'link', url: 'http://docs.unity3d.com/Manual/' }), 'docs.unity3d.com');
+  // 单击 / Shift+单击 / 显式打开都走本地（系统浏览器）；拖到资料窗口仍取消；没有资料窗口规格
+  for (const trigger of ['click', 'modified', 'explicit']) {
+    assert.equal(resolveMaterialAction(link, trigger), MATERIAL_ACTIONS.LOCAL, 'link ' + trigger + ' 应走浏览器打开');
+    assert.equal(shouldOpenMaterialLocally(link, trigger), true);
+  }
+  assert.equal(resolveMaterialAction(link, 'drop'), MATERIAL_ACTIONS.NONE);
+  assert.equal(materialDocSpec(link), null, '网页链接资源不应生成资料窗口');
+  const hint = materialInteractionHint(link);
+  assert.match(hint, /浏览器打开/);
+  assert.match(hint, /复制网页链接/);
+  assert.ok(!/默认程序/.test(hint) && !/资料窗口/.test(hint), '网页链接提示不应提默认程序 / 资料窗口：' + hint);
+  // 归一化保留 kind 与字段；未知 kind 仍安全回退附件
+  assert.equal(normalizeMaterialItem(link).kind, 'link');
+  assert.equal(materialDocSpec({ kind: 'link', url: 'http://example.com' }), null);
+  // 与视频链接（url）区分：视频链接仍走资料窗口
+  assert.equal(materialLabel({ kind: 'url', provider: 'bilibili', url: 'https://www.bilibili.com/video/BV1xx' }), 'B站视频链接');
+  assert.equal(classifyMaterialFile({ name: 'link.html' }), null);
+});
