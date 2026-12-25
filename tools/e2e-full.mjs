@@ -723,9 +723,16 @@ async function main() {
       const hit = items.find((e) => (e.querySelector('.pi-topic')?.textContent || '').includes('插入')) || items[0];
       hit.click();
     });
-    await sleep(900);
-    const rec = await apiMap(mutApi, ids.mainTest);
-    const node = rec.data.nodeData.children.find((k) => k.id === ids.nodeB);
+    // 链接 POST 后客户端走防抖保存（flushSave→links→applyHyperLinks→scheduleSave）：轮询等到 links 与节点 hyperLink 都落盘，避免固定等待在负载下偶发超时
+    let rec = null;
+    let node = null;
+    const linkDeadline = Date.now() + 8000;
+    while (Date.now() < linkDeadline) {
+      rec = await apiMap(mutApi, ids.mainTest);
+      node = rec.data.nodeData.children.find((k) => k.id === ids.nodeB);
+      if (Array.isArray(rec.links[ids.nodeB]) && rec.links[ids.nodeB].length > 0 && node?.hyperLink?.startsWith('mindlink://')) break;
+      await sleep(200);
+    }
     assert(Array.isArray(rec.links[ids.nodeB]) && rec.links[ids.nodeB].length > 0, '出链未保存');
     assert(node.hyperLink && node.hyperLink.startsWith('mindlink://'), 'hyperLink 未写入');
     const target = rec.links[ids.nodeB][0].to;
@@ -739,7 +746,7 @@ async function main() {
     assert(ctx.nodeId === targetNodeId, `跳转目标不对 ${ctx.nodeId} vs ${target}`);
     assert(ctx.mapTitle !== '测试主视图', '未跳到目标知识图谱：' + ctx.mapTitle);
     const jumpedTitle = ctx.mapTitle;
-    // 跨图跳转记录来源文件（jumpFrom）：星空图谱据此把来源文件当父星图
+    // 跨图跳转记录来源文件（jumpFrom）：星空图谱据此把来源文件用橙色描边 +「来自」标出（不再分父/子/孙）
     const jf = await page.evaluate(() => window.__mindlink?.state?.jumpFrom || null);
     assert(jf === ids.mainTest, '跨图跳转应把来源文件记为 jumpFrom：' + jf + ' 应为 ' + ids.mainTest);
     await page.click('#btnBack');
@@ -1219,11 +1226,19 @@ async function main() {
     const nodeTopic = await g.evaluate((k) => window.__neuronGraph.state.byKey.get(k).topic, lnKey);
     await g.click('#gSearch');
     await g.type('#gSearch', nodeTopic);
-    await sleep(350);
+    await g.waitForFunction(() => (window.__neuronGraph.state.searchNodeHits || []).length >= 1, { timeout: 10000 });
     const searchHits = await g.evaluate(() => (window.__neuronGraph.state.searchHits || []).length);
     assert(searchHits >= 1, '双链图谱搜索无命中：' + nodeTopic);
-    await g.keyboard.press('Enter');
-    await sleep(700);
+    // 点节点命中行（不是按回车——回车会优先打开第一个文件命中）
+    await g.evaluate((topic) => {
+      const rows = [...document.querySelectorAll('#gDetail .gd-hit')];
+      const filesN = (window.__neuronGraph.state.searchFiles || []).slice(0, 12).length;
+      const nodeRows = rows.slice(filesN);
+      const idx = (window.__neuronGraph.state.searchNodeHits || []).findIndex((h) => h.topic === topic);
+      if (idx >= 0 && nodeRows[idx]) nodeRows[idx].click();
+    }, nodeTopic);
+    await g.waitForFunction(() => String(window.__neuronGraph.state.selectedKey || '').startsWith('ln:'), { timeout: 10000 });
+    await sleep(500);
     const searched = await g.evaluate(() => ({ sel: window.__neuronGraph.state.selectedKey }));
     assert(String(searched.sel).startsWith('ln:'), '搜索未定位到双链节点：' + JSON.stringify(searched));
     // 建链模式（旧版能力）：右键节点 → 链接到另一个节点（双向）→ 点另一个节点（已存在则提示已有，新对则建立）
@@ -1323,14 +1338,15 @@ async function main() {
         hasInsideBtn: [...document.querySelectorAll('#gDetail button')].some((b) => /进入文件双链图谱/.test(b.textContent)),
       }));
       assert(st.mapId === ids.zongmu && st.sel === 'map:' + ids.zongmu, '进入文件星系应自动选中当前文件（信息预览）：' + JSON.stringify(st));
-      assert(/当前文件星系/.test(st.detail) && st.hasOpenBtn && st.hasInsideBtn, '右侧文件信息预览按钮缺失：' + JSON.stringify(st));
+      assert(/当前文件 · 链接网络/.test(st.detail) && st.hasOpenBtn && st.hasInsideBtn, '右侧文件信息预览按钮缺失：' + JSON.stringify(st));
       // 悬停关联文件 → 提示；单击 → 关联神经元；点神经元 → 主窗口跳到并聚焦
       const rk = await gw.evaluate(() => window.__neuronGraph.state.nodes.find((n) => n.kind === 'map' && !n.isCenter)?.id);
       const rpos = await gw.evaluate((k) => window.__neuronGraph.screenPos(k), rk);
       await gw.mouse.move(rpos.x + 1, rpos.y + 1);
-      await sleep(260);
-      const gtip = await gw.evaluate(() => { const t = document.getElementById('gTip'); return { hidden: t.classList.contains('hidden'), text: t.textContent }; });
-      assert(!gtip.hidden && /单击看对应/.test(gtip.text), '关联文件悬停预览缺失：' + JSON.stringify(gtip));
+      await gw.waitForFunction(() => window.__neuronGraph.previewState().hoverOpen, { timeout: 5000 }).catch(() => {});
+      await sleep(500);
+      const gtip = await gw.evaluate(() => window.__neuronGraph.previewState());
+      assert(gtip.hoverOpen && /关联文件/.test(gtip.hoverText) && /个节点/.test(gtip.hoverText) && gtip.hoverRoot >= 1, '关联文件悬停预览缺失（鼠标旁星系预览卡）：' + JSON.stringify(gtip).slice(0, 300));
       await gw.mouse.click(rpos.x + 1, rpos.y + 1);
       await gw.waitForFunction(() => document.querySelectorAll('#gDetail .gd-pair').length > 0, { timeout: 8000 });
       const beforeMain = await page.evaluate(() => ({ mapId: window.MindLinkHost.getContext().mapId, nodeId: window.MindLinkHost.getContext().nodeId }));
@@ -4736,6 +4752,24 @@ async function main() {
     await sleep(700);
     const dom = await p0.evaluate(() => ({ nodes: window.__neuronGraph.state.nodes.length, edges: window.__neuronGraph.state.edges.length, domains: window.__neuronGraph.state.data.domains.length, stats: document.getElementById('gStats').textContent }));
     assert(dom.nodes === 17 && dom.domains === 17 && dom.edges > 0 && dom.edges <= 30 && /17 个领域/.test(dom.stats), JSON.stringify(dom));
+    // 孤岛提示（C2）：全库总览统计栏有「孤岛 N 个文件（无跨文件链接）」，点开右栏列出
+    const orphanInfo = await p0.evaluate(() => ({ link: document.querySelector('#gStats .gs-link')?.textContent || '', prev: window.__neuronGraph.previewState() }));
+    assert(/孤岛 \d+ 个文件（无跨文件链接）/.test(orphanInfo.link), '全库总览统计栏缺少孤岛提示：' + JSON.stringify(orphanInfo));
+    await p0.evaluate(() => document.querySelector('#gStats .gs-link')?.click());
+    await sleep(400);
+    const orphanPanel = await p0.evaluate(() => ({ text: document.getElementById('gDetail').textContent.slice(0, 100), rows: document.querySelectorAll('#gDetail .gd-rel-row').length }));
+    assert(/孤岛文件 · 没有跨文件链接/.test(orphanPanel.text) && orphanPanel.rows >= 1, '点孤岛提示应打开孤岛文件列表：' + JSON.stringify(orphanPanel));
+    await p0.evaluate(() => { [...document.querySelectorAll('#gDetail button')].find((b) => /关闭孤岛列表/.test(b.textContent))?.click(); });
+    await sleep(250);
+    // 悬停领域星系：鼠标旁出现星系预览卡（类型 / 文件数 / 节点数 / 包含文件列表）
+    const firstDomNode = await p0.evaluate(() => { const n = window.__neuronGraph.state.nodes[0]; return { id: n.id, topic: n.topic, pos: window.__neuronGraph.screenPos(n.id) }; });
+    await p0.mouse.move(firstDomNode.pos.x + 1, firstDomNode.pos.y + 1);
+    await p0.waitForFunction(() => window.__neuronGraph.previewState().hoverOpen, { timeout: 5000 }).catch(() => {});
+    await sleep(300);
+    const domHover = await p0.evaluate(() => window.__neuronGraph.previewState());
+    assert(domHover.hoverOpen && /领域星系/.test(domHover.hoverText) && /个文件/.test(domHover.hoverText) && /个节点/.test(domHover.hoverText) && domHover.hoverText.length > 30, '悬停领域星系应在鼠标旁出现预览卡（含类型 / 文件数 / 节点数 / 文件列表）：' + JSON.stringify(domHover).slice(0, 300));
+    await p0.mouse.move(4, 300);
+    await sleep(150);
     // 点第一个领域（5_学习文件）↓ 进入：中心领域核 + 文件夹星系，层级 all>domain
     const firstDomainKey = await p0.evaluate(() => window.__neuronGraph.state.data.domains[0].key);
     const dp = await p0.evaluate((k) => window.__neuronGraph.screenPos('domain:' + k), firstDomainKey);
@@ -4751,14 +4785,16 @@ async function main() {
       dir: window.__neuronGraph.lastDir(),
     }));
     assert(exp.groups >= 20 && exp.nodes === 1 + exp.groups && /领域/.test(exp.detail) && exp.sel === 'domain:' + firstDomainKey && exp.crumbs.join('>') === 'all>domain' && exp.dir === 'in', JSON.stringify(exp));
-    // 父星图（当前领域核）橘黄色且比子星（文件夹星系）更大；图例在统计栏
+    const domPrev = await p0.evaluate(() => window.__neuronGraph.previewState());
+    assert(domPrev.previewOpen && /星系预览/.test(domPrev.previewText) && /包含文件/.test(domPrev.previewText) && domPrev.previewText.length > 40, '选中领域后右栏应有星系预览与包含文件列表：' + JSON.stringify(domPrev).slice(0, 300));
+    // 领域核恢复领域色（不再橙色「父星图」）；星越大 = 链接越多（按跨文件链接量，不是文件数）
     const domParent = await p0.evaluate(() => {
       const ns = window.__neuronGraph.state.nodes;
       const core = ns.find((n) => n.isCore);
       const kids = ns.filter((n) => n !== core);
-      return { color: core?.color || '', r: core?.r || 0, maxKidR: Math.max(...kids.map((n) => n.r)), anyKidSame: kids.some((n) => n.color === '#e8792b'), stats: document.getElementById('gStats').textContent };
+      return { color: core?.color || '', r: core?.r || 0, maxKidR: Math.max(...kids.map((n) => n.r)), anyOrange: ns.some((n) => n.color === '#e8792b'), stats: document.getElementById('gStats').textContent, weights: kids.slice(0, 8).map((n) => ({ id: n.id, w: n.weight || 0, r: n.r })) };
     });
-    assert(domParent.color === '#e8792b' && domParent.maxKidR < domParent.r && !domParent.anyKidSame && /父星图/.test(domParent.stats), '领域星系父星图应为橘黄色且明显大于子星：' + JSON.stringify(domParent));
+    assert(domParent.color !== '#e8792b' && domParent.maxKidR < domParent.r && !domParent.anyOrange && /星越大 = 链接越多/.test(domParent.stats) && new Set(domParent.weights.map((x) => x.w)).size > 1 && domParent.weights.every((x) => x.w >= 0), '领域核应为领域色、文件夹按链接量定大小（不再有橙色父星图）：' + JSON.stringify(domParent));
     // 点一个文件夹星系 ↓ 进入：中心文件夹核 + 文件恒星，层级 all>domain>group
     const gKey = await p0.evaluate(() => window.__neuronGraph.state.nodes.find((n) => n.kind === 'group')?.id);
     const gp = await p0.evaluate((k) => window.__neuronGraph.screenPos(k), gKey);
@@ -4773,14 +4809,17 @@ async function main() {
       dir: window.__neuronGraph.lastDir(),
     }));
     assert(gdetail.rows > 0 && /文件夹星系/.test(gdetail.text) && gdetail.crumbs.join('>') === 'all>domain>group' && gdetail.maps > 0 && gdetail.dir === 'in', JSON.stringify(gdetail));
-    // 文件夹星系：中心文件夹核（父星图）橘黄色，组内文件（孙星图）更小
+    const grpPrev = await p0.evaluate(() => window.__neuronGraph.previewState());
+    assert(grpPrev.previewOpen && /星系预览/.test(grpPrev.previewText) && /包含文件/.test(grpPrev.previewText), '选中文件夹星系后右栏应有星系预览：' + JSON.stringify(grpPrev).slice(0, 260));
+    // 文件夹星系：文件夹核是领域色（不再橙色），组内文件星按链接量排序 + 更小
     const grpParent = await p0.evaluate(() => {
       const ns = window.__neuronGraph.state.nodes;
       const core = ns.find((n) => n.kind === 'group' && n.isCore);
       const files = ns.filter((n) => n.kind === 'map');
-      return { color: core?.color || '', r: core?.r || 0, maxFileR: Math.max(...files.map((n) => n.r)), fileOrange: files.some((n) => n.color === '#e8792b') };
+      const bySort = files.slice().sort((a, b) => (b.strength || 0) - (a.strength || 0));
+      return { color: core?.color || '', r: core?.r || 0, maxFileR: Math.max(...files.map((n) => n.r)), fileOrange: files.some((n) => n.color === '#e8792b'), weighted: files.some((n) => (n.strength || 0) > 0), firstIsStrongest: (bySort[0]?.r || 0) >= (bySort[bySort.length - 1]?.r || 0), stats: document.getElementById('gStats').textContent };
     });
-    assert(grpParent.color === '#e8792b' && grpParent.maxFileR < grpParent.r && grpParent.maxFileR <= 12 && !grpParent.fileOrange, '文件夹星系父星图应为橘黄色且文件星更小：' + JSON.stringify(grpParent));
+    assert(grpParent.color !== '#e8792b' && grpParent.maxFileR < grpParent.r && grpParent.maxFileR <= 12 && !grpParent.fileOrange && grpParent.weighted && grpParent.firstIsStrongest && !/父星图|子星图|孙星图/.test(grpParent.stats), '文件夹核应为领域色且组内文件星按链接量更小：' + JSON.stringify(grpParent));
     // 右侧点一个文件 ↓ 进入文件星系网络：层级 4 项 all>domain>group>file
     await p0.click('#gDetail .gd-rel-row');
     await p0.waitForFunction(() => window.__neuronGraph?.data?.scope === 'file' && window.__neuronGraph.crumbKinds().length === 4, { timeout: 15000 });
@@ -4815,11 +4854,38 @@ async function main() {
       const ns = window.__neuronGraph.state.nodes;
       const core = ns.find((n) => n.isCenter);
       const kids = ns.filter((n) => n.kind === 'map' && !n.isCenter);
-      return { color: core?.color || '', r: core?.r || 0, maxKidR: Math.max(...kids.map((n) => n.r)), anyKidSame: kids.some((n) => n.color === '#e8792b'), stats: document.getElementById('gStats').textContent };
+      return { color: core?.color || '', r: core?.r || 0, isCurrent: Boolean(core?.isCurrent), maxKidR: Math.max(...kids.map((n) => n.r)), anyKidSame: kids.some((n) => n.color === '#e8792b'), stats: document.getElementById('gStats').textContent, preview: window.__neuronGraph.previewState() };
     });
-    assert(fileParent.color === '#e8792b' && fileParent.maxKidR < fileParent.r && fileParent.maxKidR <= 12 && !fileParent.anyKidSame && /父星图/.test(fileParent.stats), '当前文件星系父星图应为橘黄色且关联文件星更小：' + JSON.stringify(fileParent));
-
-    // 2b) 带跳转来源 from：来源文件当父星图（橙色大星居中），当前文件当子星图，其余关联文件当孙星图
+    assert(fileParent.color === '#e8792b' && fileParent.isCurrent && fileParent.maxKidR < fileParent.r && fileParent.maxKidR <= 12 && !fileParent.anyKidSame && /橙色大星 = 当前文件/.test(fileParent.stats) && !/父星图|子星图|孙星图/.test(fileParent.stats), '当前文件应为橙色大星、关联文件星更小、图例改「橙色大星 = 当前文件」：' + JSON.stringify(fileParent));
+    assert(fileParent.preview.previewOpen && /星系预览/.test(fileParent.preview.previewText) && fileParent.preview.previewRoot >= 1 && /根节点预览/.test(fileParent.preview.previewText), '当前文件右栏应显示星系预览（根节点预览）：' + JSON.stringify(fileParent.preview).slice(0, 300));
+    // 右栏两列：它引用了谁（当前文件 → 对方）/ 谁引用了它（对方 → 当前文件）
+    const dirLists = await p2.evaluate(() => ({ secs: [...document.querySelectorAll('#gDetail .gd-section')].map((el) => el.textContent) }));
+    assert(dirLists.secs.some((t) => /它引用了谁/.test(t)) && dirLists.secs.some((t) => /谁引用了它/.test(t)), '当前文件右栏应有「它引用了谁 / 谁引用了它」两列：' + JSON.stringify(dirLists.secs));
+    // 全库搜索（B）：文件星系里也能搜全库文件 + 任意节点（不再只限当前一屏）
+    await p2.evaluate(() => window.__neuronGraph.searchNow('骨骼'));
+    await p2.waitForFunction(() => (window.__neuronGraph.state.searchNodeHits || []).length > 0 && (window.__neuronGraph.state.searchFiles || []).length > 0, { timeout: 15000 });
+    const srch = await p2.evaluate(() => ({
+      files: (window.__neuronGraph.state.searchFiles || []).length,
+      nodes: (window.__neuronGraph.state.searchNodeHits || []).length,
+      hitRows: document.querySelectorAll('#gDetail .gd-hit').length,
+      fileRows: (window.__neuronGraph.state.searchFiles || []).slice(0, 12).length,
+      detail: document.getElementById('gDetail').textContent.slice(0, 160),
+      stats: document.getElementById('gStats').textContent,
+      matchSz: (window.__neuronGraph.state.matches || new Set()).size,
+      firstFile: window.__neuronGraph.state.searchFiles[0].id,
+    }));
+    assert(srch.files >= 1 && srch.nodes >= 1 && srch.hitRows === srch.fileRows + Math.min(srch.nodes, 30) && /文件（全库/.test(srch.detail) && /节点（\d+ 个命中/.test(srch.detail) && /搜索「骨骼」匹配/.test(srch.stats), '文件星系里全库搜索应同时列出文件与节点命中：' + JSON.stringify(srch));
+    // 点第一个文件结果 → 进入那个文件的星系网络并清空搜索
+    await p2.click('#gDetail .gd-hit');
+    await p2.waitForFunction((id) => window.__neuronGraph.state.mapId === id && window.__neuronGraph.data?.scope === 'file' && !window.__neuronGraph.state.search, { timeout: 15000 }, srch.firstFile);
+    await sleep(500);
+    const pickedFile = await p2.evaluate(() => ({ mapId: window.__neuronGraph.state.mapId, search: window.__neuronGraph.state.search, scope: window.__neuronGraph.data.scope }));
+    assert(pickedFile.mapId === srch.firstFile && pickedFile.search === '' && pickedFile.scope === 'file', '点文件搜索结果应进入该文件星系：' + JSON.stringify(pickedFile));
+    // 返回 Maya汇总 的星系网络
+    await p2.click('#gBack');
+    await p2.waitForFunction((id) => window.__neuronGraph.state.mapId === id && window.__neuronGraph.data?.scope === 'file', { timeout: 15000 }, maya.id);
+    await sleep(500);
+    // 2b) 带跳转来源 from：不再分父/子/孙——当前文件仍是橙色大星居中；来源文件在原位变橙色描边 +「来自」（isOrigin）
     const originMeta = await p2.evaluate(() => {
       const ms = window.__neuronGraph.state.data.maps.slice().sort((a, b) => (b.weight - a.weight) || String(a.title).localeCompare(String(b.title), 'zh'));
       return { id: ms[0].id, title: ms[0].title };
@@ -4831,39 +4897,48 @@ async function main() {
       const g = window.__neuronGraph;
       const ns = g.state.nodes;
       const origin = ns.find((n) => n.isOrigin);
-      const cur = ns.find((n) => n.isCurrent);
-      const kids = ns.filter((n) => n.isGrandchild);
+      const cur = ns.find((n) => n.isCenter);
+      const others = ns.filter((n) => n.kind === 'map' && !n.isCenter && !n.isOrigin);
       const dist = (a, b) => Math.round(Math.hypot(a.x - b.x, a.y - b.y));
       return {
         from: g.state.fromMapId,
-        origin: origin ? { id: origin.id, mapId: origin.mapId, color: origin.color, r: origin.r, isCenter: Boolean(origin.isCenter), x: origin.x, y: origin.y, sub: document.getElementById('gStats').textContent } : null,
-        cur: cur ? { id: cur.id, mapId: cur.mapId, color: cur.color, r: cur.r, isCenter: Boolean(cur.isCenter), x: cur.x, y: cur.y, isCurrent: Boolean(cur.isCurrent) } : null,
-        kids: kids.map((n) => ({ id: n.id, r: n.r, color: n.color, parentId: n.parentId, dCur: dist(n, cur || { x: 0, y: 0 }), mapId: n.mapId })),
+        origin: origin ? { id: origin.id, mapId: origin.mapId, color: origin.color, r: origin.r, isCenter: Boolean(origin.isCenter), isCurrent: Boolean(origin.isCurrent), x: origin.x, y: origin.y } : null,
+        cur: cur ? { id: cur.id, mapId: cur.mapId, color: cur.color, r: cur.r, isCenter: Boolean(cur.isCenter), isCurrent: Boolean(cur.isCurrent), x: cur.x, y: cur.y } : null,
+        anyGrand: ns.some((n) => n.isGrandchild),
+        others: others.map((n) => ({ r: n.r, color: n.color, d: dist(n, cur || { x: 0, y: 0 }) })),
+        originDist: origin && cur ? dist(origin, cur) : -1,
         rel: g.state.data.maps.length,
         edges: g.state.edges.length,
         sel: g.state.selectedKey,
         stats: document.getElementById('gStats').textContent,
-        detail: document.getElementById('gDetail').textContent.slice(0, 120),
+        detail: document.getElementById('gDetail').textContent.slice(0, 260),
+        preview: g.previewState(),
         crumbs: g.crumbKinds(),
         url: location.search,
       };
     }, maya.id);
-    assert(orig.from === originMeta.id && orig.origin && orig.cur, 'from 模式未建立父星图 / 当前文件节点：' + JSON.stringify(orig));
-    assert(orig.origin.mapId === originMeta.id && orig.origin.isCenter && orig.origin.color === '#e8792b' && orig.origin.r >= 30 && orig.origin.x === 0 && orig.origin.y === 0, '跳转来源文件应作橙色父星图并居中：' + JSON.stringify(orig.origin));
-    assert(orig.cur.mapId === maya.id && orig.cur.isCurrent && !orig.cur.isCenter && orig.cur.color !== '#e8792b' && orig.cur.r < orig.origin.r && orig.cur.r >= 17 && orig.cur.r <= 23 && orig.cur.y > orig.origin.y, '当前文件应作子星图（更小、非橙色、位于父星图下方）：' + JSON.stringify(orig.cur));
-    assert(orig.kids.length === orig.rel - 1 && orig.kids.every((n) => n.r <= 12 && n.r < orig.cur.r && n.color !== '#e8792b' && n.parentId === 'map:' + maya.id && n.dCur >= 100), '其余关联文件应为更小的孙星图并挂在当前文件下：' + JSON.stringify(orig.kids.slice(0, 5)));
+    assert(orig.from === originMeta.id && orig.origin && orig.cur, 'from 模式未建立来源文件 / 当前文件节点：' + JSON.stringify(orig));
+    assert(orig.origin.mapId === originMeta.id && !orig.origin.isCenter && !orig.origin.isCurrent && orig.origin.color !== '#e8792b' && orig.origin.r <= 12 && orig.originDist > 100, '来源文件应是普通关联星（非中心、非橙色填充、橙色描边标记）并与当前文件同一圈：' + JSON.stringify(orig.origin));
+    assert(orig.cur.mapId === maya.id && orig.cur.isCenter && orig.cur.isCurrent && orig.cur.color === '#e8792b' && orig.cur.r >= 30 && orig.cur.x === 0 && orig.cur.y === 0, '当前文件仍是橙色大星居中（不再是子星图）：' + JSON.stringify(orig.cur));
+    assert(!orig.anyGrand && orig.others.length === orig.rel - 1 && orig.others.every((n) => n.r <= 12 && n.color !== '#e8792b' && n.d >= 100), '其余关联文件对等（无孙星图、无父下子层级）：' + JSON.stringify({ rel: orig.rel, n: orig.others.length, others: orig.others.slice(0, 4) }));
     assert(orig.edges === orig.rel, '边数应保持 关联文件数：' + orig.edges + '/' + orig.rel);
-    assert(/父星图《/.test(orig.stats) && /子星图/.test(orig.stats) && /孙星图/.test(orig.stats) && /橙色大星 = 父星图/.test(orig.stats), '统计栏应说明 父星图 / 子星图 / 孙星图 与图例：' + orig.stats);
-    assert(orig.sel === 'map:' + maya.id && /当前文件 · 子星图/.test(orig.detail) && /父星图：《/.test(orig.detail), '右侧应默认选中当前文件（子星图）并写明父星图：' + orig.detail);
+    assert(/来源文件《/.test(orig.stats) && /橙色描边/.test(orig.stats) && /橙色大星 = 当前文件/.test(orig.stats) && !/父星图|子星图|孙星图/.test(orig.stats), '统计栏应写来源文件（橙色描边）且不再出现父/子/孙星图：' + orig.stats);
+    assert(orig.sel === 'map:' + maya.id && /当前文件 · 链接网络/.test(orig.detail) && /来源文件：《/.test(orig.detail) && orig.preview.previewOpen && /星系预览/.test(orig.preview.previewText), '右侧默认选中当前文件：写明来源文件并带星系预览：' + JSON.stringify({ sel: orig.sel, detail: orig.detail.slice(0, 120), preview: orig.preview.previewText.slice(0, 60) }));
     assert(orig.crumbs[orig.crumbs.length - 1] === 'file' && /from=/.test(orig.url), '面包屑 / URL 应保留来源参数：' + JSON.stringify({ crumbs: orig.crumbs, url: orig.url }));
-    // 单击橙色父星图 → 右侧显示「父星图 · 来源文件」
+    // 悬停来源文件星：鼠标旁出现预览卡（来源文件 + 根节点预览）
     await po.bringToFront();
     await po.waitForFunction(() => window.__neuronGraph && !window.__neuronGraph.isAnimating(), { timeout: 5000 }).catch(() => {});
     const op = await po.evaluate((id) => window.__neuronGraph.screenPos('map:' + id), originMeta.id);
-    await po.mouse.click(op.x, op.y);
+    await po.mouse.move(op.x + 1, op.y + 1);
+    await po.waitForFunction(() => window.__neuronGraph.previewState().hoverOpen && window.__neuronGraph.previewState().hoverRoot >= 1, { timeout: 8000 }).catch(() => {});
+    const hoverOrigin = await po.evaluate(() => window.__neuronGraph.previewState());
+    assert(hoverOrigin.hoverOpen && hoverOrigin.hoverRoot >= 1 && /来源文件/.test(hoverOrigin.hoverText) && /个节点/.test(hoverOrigin.hoverText) && !/父星图|子星图|孙星图/.test(hoverOrigin.hoverText), '悬停来源文件星应在鼠标旁出现星系预览卡（来源文件 + 根节点预览）：' + JSON.stringify(hoverOrigin).slice(0, 400));
+    // 单击来源文件星 → 右栏显示「来源文件 · 刚从这跳来」详情 + 星系预览（根节点预览）
+    await po.mouse.click(op.x + 1, op.y + 1);
     await po.waitForFunction((id) => window.__neuronGraph.state.selectedKey === 'map:' + id, { timeout: 4000 }, originMeta.id);
-    const originDetail = await po.evaluate(() => ({ detail: document.getElementById('gDetail').textContent.slice(0, 140), sel: window.__neuronGraph.state.selectedKey }));
-    assert(/父星图 · 来源文件/.test(originDetail.detail) && /子星图（当前文件）/.test(originDetail.detail), '选中父星图后详情应标明来源文件 / 子星图：' + JSON.stringify(originDetail));
+    await po.waitForFunction(() => window.__neuronGraph.previewState().previewRoot >= 1, { timeout: 8000 }).catch(() => {});
+    const originDetail = await po.evaluate(() => ({ detail: document.getElementById('gDetail').textContent.slice(0, 300), sel: window.__neuronGraph.state.selectedKey, prev: window.__neuronGraph.previewState() }));
+    assert(/来源文件 · 刚从这跳来/.test(originDetail.detail) && /你刚才从它跳到当前文件/.test(originDetail.detail) && originDetail.prev.previewOpen && /星系预览/.test(originDetail.prev.previewText) && /根节点预览/.test(originDetail.prev.previewText) && originDetail.prev.previewRoot >= 1 && !/父星图|子星图|孙星图/.test(originDetail.detail), '选中来源文件后详情与右栏星系预览应标明来源文件 + 根节点预览：' + JSON.stringify(originDetail).slice(0, 420));
     await po.close();
     assert(finfo.kinds[0] === 'all' && finfo.kinds.includes('domain') && finfo.kinds[finfo.kinds.length - 1] === 'file' && finfo.kinds.length >= 3, '真实文件层级路径不完整：' + JSON.stringify(finfo.kinds));
     await p2.bringToFront();
@@ -4943,17 +5018,27 @@ async function main() {
     const oinfo = await p3.evaluate(() => ({ nodes: window.__neuronGraph.state.nodes.length, stats: document.getElementById('gStats').textContent, crumbs: window.__neuronGraph.crumbKinds() }));
     assert(oinfo.nodes > 50 && /双链图谱/.test(oinfo.stats) && oinfo.crumbs.includes('insideRoot'), JSON.stringify(oinfo));
     const target = await p3.evaluate(() => {
-      const n = window.__neuronGraph.state.nodes.find((x) => x.kind === 'lnode' && x.degree >= 1 && x.topic && x.topic.length >= 2);
-      return n ? { id: n.id, topic: n.topic } : null;
+      const ns = window.__neuronGraph.state.nodes;
+      const n = ns.find((x) => x.kind === 'lnode' && !x.external && x.degree >= 1 && x.topic && x.topic.length >= 2)
+        || ns.find((x) => x.kind === 'lnode' && x.degree >= 1 && x.topic && x.topic.length >= 2);
+      return n ? { id: n.id, nodeId: n.nodeId, topic: n.topic, external: Boolean(n.external) } : null;
     });
     assert(target, '找不到可搜索的双链节点');
     await p3.click('#gSearch');
     await p3.type('#gSearch', target.topic);
-    await sleep(350);
-    const hits = await p3.evaluate(() => (window.__neuronGraph.state.searchHits || []).length);
-    assert(hits >= 1, '双链图谱搜索无命中：' + target.topic);
-    await p3.keyboard.press('Enter');
-    await p3.waitForFunction(() => String(window.__neuronGraph.state.selectedKey || '').startsWith('ln:'), { timeout: 8000 });
+    await p3.waitForFunction(() => (window.__neuronGraph.state.searchNodeHits || []).length >= 1, { timeout: 10000 });
+    // 点节点命中行里对应当前文件 + 目标节点的那一行（全库搜索里文件命中排前面）
+    const clickedNode = await p3.evaluate((tid) => {
+      const hits = window.__neuronGraph.state.searchNodeHits || [];
+      const rows = [...document.querySelectorAll('#gDetail .gd-hit')];
+      const filesN = (window.__neuronGraph.state.searchFiles || []).slice(0, 12).length;
+      const nodeRows = rows.slice(filesN);
+      const idx = hits.findIndex((h) => h.nodeId === tid);
+      if (idx >= 0 && nodeRows[idx]) { nodeRows[idx].click(); return { idx, total: nodeRows.length }; }
+      return { idx: -1, total: nodeRows.length };
+    }, target.nodeId);
+    assert(clickedNode.idx >= 0, '节点搜索结果里没找到目标节点：' + JSON.stringify({ clickedNode, target }));
+    await p3.waitForFunction(() => String(window.__neuronGraph.state.selectedKey || '').startsWith('ln:'), { timeout: 10000 });
     await sleep(500);
     const searched = await p3.evaluate(() => ({ sel: window.__neuronGraph.state.selectedKey, crumbs: window.__neuronGraph.renderCrumbs() }));
     assert(String(searched.sel).startsWith('ln:'), JSON.stringify(searched));

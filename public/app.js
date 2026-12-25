@@ -209,7 +209,7 @@ const state = {
   resolvedLinks: {},
   incomingLinks: {},
   selectedNodeId: null,
-  jumpFrom: null, // 最近一次跨文件跳转的来源文件 ID（星空图谱据此把来源文件当父星图）
+  jumpFrom: null, // 最近一次跨文件跳转的来源文件 ID（星空图谱据此给来源文件加橙色描边 +「来自」标记）
   history: [],
   histIndex: -1,
   saveTimer: null,
@@ -8801,7 +8801,7 @@ function refPanelUrl(panel) {
   return '/?' + q.toString();
 }
 
-/** 当前文件切换 / 改名后，让所有「跟随当前文件」的停靠星空图谱面板同步刷新（附带跳转来源 from：来源文件作父星图） */
+/** 当前文件切换 / 改名后，让所有「跟随当前文件」的停靠星空图谱面板同步刷新（附带跳转来源 from：给来源文件加橙色描边 +「来自」标记） */
 function syncDockedGraphs(mapId, from = null) {
   if (!dock || !mapId) return;
   const nextFrom = from && from !== mapId ? from : '';
