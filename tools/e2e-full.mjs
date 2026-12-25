@@ -5373,6 +5373,205 @@ async function main() {
     }
   });
 
+  await step('C53', '左栏库拖拽：知识图谱 / 文件夹可拖到「上一级」、面包屑上级（含回根目录）与文件夹行（能往下也能往上）', async () => {
+    const tok = Math.random().toString(36).slice(2, 6).toUpperCase();
+    const rootName = '拖拽回归' + tok;
+    const deepName = '子层' + tok;
+    const pA = rootName + '/A';
+    const pB = pA + '/B';
+    const pDeep = pB + '/' + deepName;
+    const pArchive = rootName + '/Archive';
+    let mapMain = null;
+    let mapDeep = null;
+    let p = null;
+    try {
+      for (const f of [pB, pDeep, pArchive]) await mutApi('/api/folders', jsonOpt('POST', { path: f }));
+      const mkMap = async (title, folder) => {
+        const c = await mutApi('/api/maps', jsonOpt('POST', { title, folder }));
+        await mutApi('/api/maps/' + c.id, jsonOpt('PUT', {
+          title,
+          data: { nodeData: { id: 'r', topic: title, children: [{ id: 'n1', topic: '节点' }] }, direction: 1 },
+          links: {},
+        }));
+        return c.id;
+      };
+      mapMain = await mkMap('上行拖拽图谱', pB);
+      mapDeep = await mkMap('深层图谱', pDeep);
+      p = await newPage(`${mutBase}/?mapId=${mapMain}`);
+      await p.waitForFunction(() => window.__mindlink && document.querySelectorAll('#mapList .folder-item').length > 0, { timeout: 20000 });
+      await p.evaluate(() => window.__dock?.reset?.()).catch(() => {});
+      await sleep(350);
+
+      const mapFolder = async (id) => (await apiMap(mutApi, id)).folder || '';
+      const waitMapFolder = async (id, want, label) => {
+        for (let i = 0; i < 50; i += 1) {
+          if ((await mapFolder(id)) === want) return;
+          await sleep(120);
+        }
+        throw new Error(`${label || '知识图谱'}移动未落盘：期望「${want}」，实际「${await mapFolder(id)}」`);
+      };
+      const foldersNow = async () => (await mutApi('/api/folders')).folders || [];
+      const waitFolderState = async (path, exists, label) => {
+        for (let i = 0; i < 50; i += 1) {
+          const list = await foldersNow();
+          if (list.includes(path) === exists) return;
+          await sleep(120);
+        }
+        throw new Error(`${label || '文件夹'}状态未更新：${path} 期望存在=${exists}`);
+      };
+      const waitToast = (text) => p.waitForFunction((t) => (document.getElementById('toast')?.textContent || '').includes(t), { timeout: 6000 }, text);
+      const waitCur = (folder) => p.waitForFunction((f) => window.__mindlink.state.libFolder === f, { timeout: 5000 }, folder);
+      const enterRow = async (folder) => {
+        await p.waitForFunction((f) => !!document.querySelector(`#mapList .folder-item[data-folder="${f}"]`), { timeout: 6000 }, folder);
+        await p.evaluate((f) => document.querySelector(`#mapList .folder-item[data-folder="${f}"]`)?.click(), folder);
+        await waitCur(folder);
+        await sleep(140);
+      };
+      const clickCrumb = async (label, expectFolder) => {
+        const clicked = await p.evaluate((lab) => {
+          const btns = [...document.querySelectorAll('#libCrumb .lc-seg')];
+          const b = lab === ''
+            ? btns.find((x) => x.classList.contains('lc-home'))
+            : btns.find((x) => (x.textContent || '').trim() === lab && !x.classList.contains('current'));
+          if (!b) return false;
+          b.click();
+          return true;
+        }, label);
+        assert(clicked, '找不到可点击的面包屑上级：' + (label || '全部'));
+        await waitCur(expectFolder);
+        await sleep(140);
+      };
+      // 合成 HTML5 拖拽：dragstart(源) → dragover(目标应 preventDefault 并高亮) → drop(目标) → dragend(源)
+      const drag = (srcKind, srcVal, tgt) => p.evaluate(({ srcKind, srcVal, tgt }) => {
+        const src = srcKind === 'map'
+          ? document.querySelector(`#mapList .map-item[data-map-id="${srcVal}"]`)
+          : document.querySelector(`#mapList .folder-item[data-folder="${srcVal}"]`);
+        if (!src) return { error: '找不到拖拽源：' + srcVal };
+        let target = null;
+        if (tgt.kind === 'up') target = document.querySelector('#mapList .folder-item.lib-up-row');
+        else if (tgt.kind === 'crumb') target = [...document.querySelectorAll('#libCrumb .lc-seg')].find((b) => (tgt.home ? b.classList.contains('lc-home') : ((b.textContent || '').trim() === tgt.label && !b.classList.contains('current'))));
+        else if (tgt.kind === 'row') target = document.querySelector(`#mapList .folder-item[data-folder="${tgt.path}"]`);
+        if (!target) return { error: '找不到放置目标：' + JSON.stringify(tgt) };
+        const dt = new DataTransfer();
+        src.dispatchEvent(new DragEvent('dragstart', { bubbles: true, cancelable: true, dataTransfer: dt }));
+        const r = target.getBoundingClientRect();
+        const x = r.left + Math.min(24, Math.max(4, r.width / 2));
+        const y = r.top + r.height / 2;
+        const over = new DragEvent('dragover', { bubbles: true, cancelable: true, dataTransfer: dt, clientX: x, clientY: y });
+        target.dispatchEvent(over);
+        const highlighted = target.classList.contains('drop-target');
+        const prevented = over.defaultPrevented;
+        const types = [...dt.types];
+        target.dispatchEvent(new DragEvent('drop', { bubbles: true, cancelable: true, dataTransfer: dt, clientX: x, clientY: y }));
+        src.dispatchEvent(new DragEvent('dragend', { bubbles: true, cancelable: true, dataTransfer: dt }));
+        target.classList.remove('drop-target');
+        return { highlighted, prevented, types, srcStillDragging: src.classList.contains('dragging') };
+      }, { srcKind, srcVal, tgt });
+
+      // 打开图谱后左栏会停在它所在的 拖拽回归/A/B：应看到「上一级」、子文件夹「子层」与当前图谱
+      await p.waitForFunction((f, deep) => window.__mindlink.state.libFolder === f && !!document.querySelector(`#mapList .folder-item[data-folder="${deep}"]`), { timeout: 8000 }, pB, pDeep);
+      const atB = await p.evaluate((ids) => ({
+        folder: window.__mindlink.state.libFolder,
+        crumb: [...document.querySelectorAll('#libCrumb .lc-seg')].map((b) => (b.textContent || '').trim()),
+        hasUp: !!document.querySelector('#mapList .folder-item.lib-up-row'),
+        upTitle: document.querySelector('#mapList .folder-item.lib-up-row')?.title || '',
+        hasMap: !!document.querySelector(`#mapList .map-item[data-map-id="${ids.mapMain}"]`),
+        deepRow: !!document.querySelector(`#mapList .folder-item[data-folder="${ids.pDeep}"]`),
+      }), { mapMain, pDeep });
+      assert(atB.folder === pB && atB.crumb.join('>') === `全部>${rootName}>A>B` && atB.hasUp && atB.deepRow && atB.hasMap, '未进入目标文件夹或缺少上一级 / 子文件夹 / 图谱：' + JSON.stringify(atB));
+      assert(/拖到这里/.test(atB.upTitle), '上一级行未提示可拖入：' + atB.upTitle);
+
+      // 0) 从文件夹行内的按钮上按下拖动，不应触发文件夹搬运
+      const btnDrag = await p.evaluate((f) => {
+        const row = document.querySelector(`#mapList .folder-item[data-folder="${f}"]`);
+        const btn = row?.querySelector('.fi-btn');
+        if (!row || !btn) return { ok: false };
+        const dt = new DataTransfer();
+        const ev = new DragEvent('dragstart', { bubbles: true, cancelable: true, dataTransfer: dt });
+        btn.dispatchEvent(ev);
+        return { ok: true, prevented: ev.defaultPrevented, dragging: row.classList.contains('dragging'), types: [...dt.types] };
+      }, pDeep);
+      assert(btnDrag.ok && btnDrag.prevented && !btnDrag.dragging && btnDrag.types.length === 0, '从行内按钮拖动不应触发文件夹拖拽：' + JSON.stringify(btnDrag));
+
+      // 1) 知识图谱 → 「上一级」行：B → A
+      const d1 = await drag('map', mapMain, { kind: 'up' });
+      assert(!d1.error && d1.highlighted && d1.prevented && d1.types.includes('text/mindlink-map') && !d1.srcStillDragging, '图谱拖到「上一级」未高亮 / 未接受：' + JSON.stringify(d1));
+      await waitMapFolder(mapMain, pA, '知识图谱');
+      await waitToast(`已移动到「${pA}」`);
+      await p.waitForFunction((id) => !document.querySelector(`#mapList .map-item[data-map-id="${id}"]`), { timeout: 5000 }, mapMain);
+
+      // 2) 面包屑上级：在 A 里把知识图谱拖到上一级面包屑 rootName：A → rootName
+      await clickCrumb('A', pA);
+      await p.waitForFunction((id) => !!document.querySelector(`#mapList .map-item[data-map-id="${id}"]`), { timeout: 5000 }, mapMain);
+      const d2 = await drag('map', mapMain, { kind: 'crumb', label: rootName });
+      assert(!d2.error && d2.highlighted && d2.prevented, '图谱拖到面包屑上级未高亮：' + JSON.stringify(d2));
+      await waitMapFolder(mapMain, rootName, '知识图谱');
+      await waitToast(`已移动到「${rootName}」`);
+
+      // 3) 面包屑「全部」：在 rootName 里把知识图谱拖到根目录
+      await clickCrumb(rootName, rootName);
+      await p.waitForFunction((id) => !!document.querySelector(`#mapList .map-item[data-map-id="${id}"]`), { timeout: 5000 }, mapMain);
+      const d3 = await drag('map', mapMain, { kind: 'crumb', home: true });
+      assert(!d3.error && d3.highlighted && d3.prevented, '图谱拖到「全部」未高亮：' + JSON.stringify(d3));
+      await waitMapFolder(mapMain, '', '知识图谱');
+      await waitToast('已移回根目录');
+      assert(!(await p.evaluate((id) => !!document.querySelector(`#mapList .map-item[data-map-id="${id}"]`), mapMain)), '移回根目录后不该还显示在 rootName 列表里');
+
+      // 4) 回根目录列表：图谱在根目录里；仍可往下拖到文件夹行（根 → rootName → Archive）
+      await clickCrumb('', '');
+      await p.waitForFunction((id) => !!document.querySelector(`#mapList .map-item[data-map-id="${id}"]`), { timeout: 5000 }, mapMain);
+      const d4 = await drag('map', mapMain, { kind: 'row', path: rootName });
+      assert(!d4.error && d4.highlighted && d4.prevented, '图谱往下拖到文件夹行失败：' + JSON.stringify(d4));
+      await waitMapFolder(mapMain, rootName, '知识图谱');
+      await waitToast(`已移动到「${rootName}」`);
+      await enterRow(rootName);
+      await p.waitForFunction((id) => !!document.querySelector(`#mapList .map-item[data-map-id="${id}"]`), { timeout: 5000 }, mapMain);
+      const d5 = await drag('map', mapMain, { kind: 'row', path: pArchive });
+      assert(!d5.error && d5.highlighted && d5.prevented, '图谱往下拖到二级文件夹行失败：' + JSON.stringify(d5));
+      await waitMapFolder(mapMain, pArchive, '知识图谱');
+      await waitToast(`已移动到「${pArchive}」`);
+
+      // 5) 文件夹拖到面包屑上级：在 B 里把文件夹「子层」拖到 rootName → rootName/子层（里面的图谱跟着走）
+      await enterRow(pA);
+      await enterRow(pB);
+      await p.waitForFunction((f) => !!document.querySelector(`#mapList .folder-item[data-folder="${f}"]`), { timeout: 5000 }, pDeep);
+      const f1 = await drag('folder', pDeep, { kind: 'crumb', label: rootName });
+      assert(!f1.error && f1.highlighted && f1.prevented && f1.types.includes('text/mindlink-folder') && !f1.srcStillDragging, '文件夹拖到面包屑上级未接受：' + JSON.stringify(f1));
+      await waitFolderState(`${rootName}/${deepName}`, true, '文件夹');
+      await waitFolderState(pDeep, false, '旧文件夹');
+      await waitMapFolder(mapDeep, `${rootName}/${deepName}`, '文件夹内的图谱');
+      await waitToast(`已移动文件夹「${deepName}」到「${rootName}」`);
+      await p.waitForFunction((f) => !document.querySelector(`#mapList .folder-item[data-folder="${f}"]`), { timeout: 5000 }, pDeep);
+
+      // 6) 回到 rootName：能看到被上移的文件夹；再拖到同级文件夹 Archive 里（移入其它分支）
+      await clickCrumb(rootName, rootName);
+      await p.waitForFunction((f) => !!document.querySelector(`#mapList .folder-item[data-folder="${f}"]`), { timeout: 5000 }, `${rootName}/${deepName}`);
+      const f2 = await drag('folder', `${rootName}/${deepName}`, { kind: 'row', path: pArchive });
+      assert(!f2.error && f2.highlighted && f2.prevented, '文件夹拖到同级文件夹行未接受：' + JSON.stringify(f2));
+      await waitFolderState(`${pArchive}/${deepName}`, true, '移入 Archive 的文件夹');
+      await waitFolderState(`${rootName}/${deepName}`, false, '旧位置文件夹');
+      await waitMapFolder(mapDeep, `${pArchive}/${deepName}`, '文件夹内的图谱');
+      await waitToast(`已移动文件夹「${deepName}」到「${pArchive}」`);
+
+      // 7) 进入 Archive：把文件夹拖到面包屑「全部」→ 移到库根目录
+      await enterRow(pArchive);
+      await p.waitForFunction((f) => !!document.querySelector(`#mapList .folder-item[data-folder="${f}"]`), { timeout: 5000 }, `${pArchive}/${deepName}`);
+      const f3 = await drag('folder', `${pArchive}/${deepName}`, { kind: 'crumb', home: true });
+      assert(!f3.error && f3.highlighted && f3.prevented, '文件夹拖到「全部」未接受：' + JSON.stringify(f3));
+      await waitFolderState(deepName, true, '根目录文件夹');
+      await waitFolderState(`${pArchive}/${deepName}`, false, '旧位置文件夹');
+      await waitMapFolder(mapDeep, deepName, '文件夹内的图谱');
+      await waitToast(`已移动文件夹「${deepName}」到「根目录」`);
+
+      return `图谱：上一级 B→A ✓ · 面包屑上级 A→${rootName} ✓ · 面包屑「全部」→根目录 ✓ · 往下拖根→${rootName}→Archive ✓ · 文件夹：面包屑上级 →${rootName}/${deepName} ✓ · 同级文件夹 →Archive/${deepName} ✓ · 面包屑「全部」→根目录 ✓ · 行内按钮不触发拖拽 ✓`;
+    } finally {
+      if (p) await p.close().catch(() => {});
+      for (const id of [mapMain, mapDeep]) if (id) await mutApi('/api/maps/' + id, { method: 'DELETE' }).catch(() => {});
+      const dirs = [rootName, pA, pB, pDeep, pArchive, `${rootName}/${deepName}`, `${pArchive}/${deepName}`, deepName].sort((a, b) => b.split('/').length - a.split('/').length);
+      for (const d of dirs) await mutApi('/api/folders?path=' + encodeURIComponent(d), { method: 'DELETE' }).catch(() => {});
+    }
+  });
+
   beginGroup('D. 真实库只读：Maya汇总 媒体卡片与文档预览（浏览器）');
   await step('D1', '真实 Maya汇总：文档单元格 / 视频卡片 / 图片节点渲染', async () => {
     const mediaMapMeta = pick('', 'Maya汇总');

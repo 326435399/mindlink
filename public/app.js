@@ -1027,6 +1027,45 @@ async function loadMaps() {
   renderMapList();
 }
 
+// 左栏库拖拽：知识图谱 / 文件夹都可拖到文件夹行、上一级或面包屑上级（能往下也能往上 / 回根目录）
+const LIB_MAP_MIME = 'text/mindlink-map';
+const LIB_FOLDER_MIME = 'text/mindlink-folder';
+function libDragKind(e) {
+  const types = e.dataTransfer?.types;
+  if (!types) return '';
+  if ([...types].includes(LIB_MAP_MIME)) return 'map';
+  if ([...types].includes(LIB_FOLDER_MIME)) return 'folder';
+  return '';
+}
+/** 给一个元素装上「接收左栏拖拽」：target 可以是固定路径或返回路径的函数 */
+function bindLibDropTarget(el, getTarget) {
+  el.addEventListener('dragover', (e) => {
+    if (!libDragKind(e)) return;
+    e.preventDefault();
+    try { e.dataTransfer.dropEffect = 'move'; } catch { /* ignore */ }
+    el.classList.add('drop-target');
+  });
+  el.addEventListener('dragleave', (e) => {
+    if (e.relatedTarget && el.contains(e.relatedTarget)) return;
+    el.classList.remove('drop-target');
+  });
+  el.addEventListener('drop', async (e) => {
+    const kind = libDragKind(e);
+    if (!kind) return;
+    e.preventDefault();
+    e.stopPropagation();
+    el.classList.remove('drop-target');
+    const target = typeof getTarget === 'function' ? getTarget() : getTarget;
+    if (kind === 'map') {
+      const id = e.dataTransfer.getData(LIB_MAP_MIME);
+      if (id) await moveMapToFolder(id, target);
+    } else {
+      const from = e.dataTransfer.getData(LIB_FOLDER_MIME);
+      if (from) await moveFolderToParent(from, target);
+    }
+  });
+}
+
 function renderLibCrumb(q) {
   if (!els.libCrumb) return;
   els.libCrumb.classList.toggle('hidden', Boolean(q));
@@ -1037,8 +1076,13 @@ function renderLibCrumb(q) {
     const btn = make('button', 'lc-seg' + (isLast ? ' current' : '') + (home ? ' lc-home' : ''));
     if (home) setWiText(btn, 'home', label); else btn.textContent = label;
     btn.type = 'button';
-    btn.title = home ? '回到库根目录' : '打开「' + path + '」';
-    if (!isLast) btn.addEventListener('click', () => enterLibFolder(path));
+    btn.title = home
+      ? (isLast ? '当前位于库根目录' : '回到库根目录（也可把知识图谱 / 文件夹拖到这里移到根目录）')
+      : (isLast ? '当前所在文件夹' : '打开「' + path + '」（也可把知识图谱 / 文件夹拖到这里）');
+    if (!isLast) {
+      btn.addEventListener('click', () => enterLibFolder(path));
+      bindLibDropTarget(btn, () => path);
+    }
     els.libCrumb.appendChild(btn);
   };
   addSeg('全部', '', segs.length === 0, true);
@@ -1053,7 +1097,9 @@ function renderLibCrumb(q) {
 function buildFolderRow(path, count, opts = {}) {
   const row = make('div', 'folder-item explorer' + (opts.up ? ' lib-up-row' : ''));
   row.dataset.folder = path;
-  row.title = opts.up ? '返回上一级文件夹' : `${path}\n单击打开文件夹 · 可把知识图谱拖到这里归类`;
+  row.title = opts.up
+    ? `返回上一级文件夹（${folderParent(path) || '根目录'}）\n也可把知识图谱 / 文件夹拖到这里移到上一级`
+    : `${path}\n单击打开文件夹 · 可把知识图谱 / 文件夹拖到这里归类`;
   const caret = make('span', 'fi-caret');
   if (!opts.up) caret.appendChild(wi('forward', 'no-mr')); // 「上一级」行只保留一个向上箭头图标
   row.appendChild(caret);
@@ -1097,25 +1143,21 @@ function buildFolderRow(path, count, opts = {}) {
     delBtn.addEventListener('click', (e) => { e.stopPropagation(); deleteFolder(path); });
     acts.append(addBtn, renBtn, delBtn);
     row.appendChild(acts);
+    // 文件夹也能拖走：拖到文件夹行 = 放进该文件夹；拖到「上一级」/ 面包屑上级 = 移到上级（含回根目录）
+    row.draggable = true;
+    row.addEventListener('dragstart', (e) => {
+      if (e.target?.closest?.('button, .fi-actions')) { e.preventDefault(); return; }
+      try {
+        e.dataTransfer.setData(LIB_FOLDER_MIME, path);
+        e.dataTransfer.setData('text/plain', path);
+        e.dataTransfer.effectAllowed = 'move';
+      } catch { /* ignore */ }
+      row.classList.add('dragging');
+    });
+    row.addEventListener('dragend', () => row.classList.remove('dragging'));
   }
   row.addEventListener('click', () => enterLibFolder(opts.up ? folderParent(path) : path));
-  if (!opts.up) {
-    row.addEventListener('dragover', (e) => {
-      if (!e.dataTransfer?.types?.includes('text/mindlink-map')) return;
-      e.preventDefault();
-      e.dataTransfer.dropEffect = 'move';
-      row.classList.add('drop-target');
-    });
-    row.addEventListener('dragleave', () => row.classList.remove('drop-target'));
-    row.addEventListener('drop', async (e) => {
-      const id = e.dataTransfer?.getData('text/mindlink-map');
-      row.classList.remove('drop-target');
-      if (!id) return;
-      e.preventDefault();
-      e.stopPropagation();
-      await moveMapToFolder(id, path);
-    });
-  }
+  bindLibDropTarget(row, () => (opts.up ? folderParent(path) : path));
   return row;
 }
 
@@ -1178,7 +1220,7 @@ function buildMapItem(meta, depth = 0) {
   const item = make('div', 'map-item' + (meta.id === state.currentMapId ? ' active' : ''));
   item.dataset.mapId = meta.id;
   item.style.paddingLeft = `${10 + depth * 14}px`;
-  item.title = '单击打开这张知识图谱 · Shift+单击在新窗口打开（参考窗）'
+  item.title = '单击打开这张知识图谱 · Shift+单击在新窗口打开（参考窗） · 可拖到文件夹行 / 上一级 / 面包屑上级归类'
     + (meta.folder ? ' · 文件夹：' + meta.folder : '')
     + (meta.fileName ? '（库内文件：' + meta.fileName + '）' : '');
   item.appendChild(make('div', 'mi-title', meta.title));
@@ -1195,7 +1237,7 @@ function buildMapItem(meta, depth = 0) {
   item.appendChild(ren);
   const move = make('button', 'mi-folder-btn');
   move.appendChild(wi('swap', 'no-mr'));
-  move.title = '移动到分类文件夹…（也可以直接把知识图谱拖到左侧文件夹上）';
+  move.title = '移动到分类文件夹…（也可以直接把知识图谱拖到左侧文件夹行、上一级或面包屑上级）';
   move.type = 'button';
   move.addEventListener('click', (e) => {
     e.stopPropagation();
@@ -1380,13 +1422,43 @@ async function deleteFolder(path) {
 async function moveMapToFolder(mapId, folder) {
   const meta = state.maps.find((m) => m.id === mapId);
   if (!meta) return;
+  const target = String(folder || '').trim();
+  if (String(meta.folder || '') === target) return;
   try {
     await flushSave();
-    const saved = await api(`/api/maps/${mapId}/move`, jsonOptions('POST', { folder }));
+    const saved = await api(`/api/maps/${mapId}/move`, jsonOptions('POST', { folder: target }));
     await loadMaps();
-    toast(saved.folder ? `已移动到「${saved.folder}」` : '已移回根目录');
+    toast(saved.folder ? `已移动到「${saved.folder}」` : '已移回根目录（全部）');
   } catch (err) {
     toast('移动失败：' + (err.message || err));
+  }
+}
+
+/** 把文件夹整棵移到某个父文件夹下（parent='' 表示根目录）；用于拖到文件夹行 / 上一级 / 面包屑上级 */
+async function moveFolderToParent(from, parent) {
+  const src = String(from || '');
+  if (!src) return;
+  const name = folderName(src);
+  const parentPath = String(parent || '').trim();
+  const to = parentPath ? `${parentPath}/${name}` : name;
+  if (to === src) return;
+  if (parentPath === src || parentPath.startsWith(src + '/')) {
+    toast('不能把文件夹移动到它自己的子文件夹里', 3400);
+    return;
+  }
+  if ((state.folders || []).includes(to)) {
+    toast(`目标位置已有同名文件夹「${name}」`, 3400);
+    return;
+  }
+  try {
+    await api('/api/folders', jsonOptions('PUT', { from: src, to }));
+    if (state.libFolder === src || state.libFolder.startsWith(src + '/')) {
+      state.libFolder = to + state.libFolder.slice(src.length);
+    }
+    await loadMaps();
+    toast(`已移动文件夹「${name}」到「${parentPath || '根目录'}」`);
+  } catch (err) {
+    toast('移动文件夹失败：' + (err.message || err), 3600);
   }
 }
 
@@ -1399,7 +1471,7 @@ async function promptMoveMap(meta) {
     placeholder: '例如 学习文件/Unity',
     list,
     required: false,
-    hint: '也可以直接把这个知识图谱拖到左侧任意文件夹行上。',
+    hint: '也可以直接把知识图谱拖到左侧任意文件夹行、上一级或面包屑上的上级文件夹（能往下也能往上 / 回根目录）。',
     okText: '移动',
   });
   if (folder === null) return;

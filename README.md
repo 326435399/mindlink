@@ -114,6 +114,7 @@ npm test           # 仓库层 + HTTP 接口 + 星空图谱 + SSE 同步测试
 **本地视频在资料窗口播放：默认浮动、可拖动缩放，切换节点 / 地图时继续播放，可边看边记；支持「画中画」、「🪟 独立窗口（/player）」、「⧉」停靠为标签或分屏**
 - **文件夹位置资源（`kind:'folder'`，0.13.0）**：硬盘上散落在 C / D / E 盘的工程、素材、参考目录，挂到节点里成为一张张带 clay 文件夹图标的卡片，单击直接用系统资源管理器打开——只保存路径，不复制文件、不占库空间；添加用右侧「＋ 文件夹位置」（名称可选，路径可粘贴从资源管理器复制的带引号路径或 `file:///` 链接，桌面版点「浏览…」用系统文件夹选择框），或用桌面版从资源管理器把文件夹拖到节点上直接添加；一个节点可挂多个；右键卡片 / 右侧行可复制路径、编辑名称·位置（换盘 / 改名不用删了重加）、移除；路径不存在时单击只提示原因，不自动弹编辑框。文件夹名称 / 路径会进 `Ctrl+K` 全局搜索（`vault._buildSearchEntry` 把 `media[].kind==='folder'` 的 name / url 拼进检索文本，`SEARCH_INDEX_VERSION` 升到 5 自动重建旧检索索引；只命中文件夹时 `field:'folder'`，界面显示「文件夹命中」）；Markdown 导出成纯文字 `- 文件夹：名称（路径）`。
 - **顶栏「快捷访问」（0.14.0）**：全局文件夹书签栏（`vault/quick-access.json`，最多 60 个，只存路径和显示名，不改硬盘文件）——把节点文件夹卡片 / 右侧文件夹行拖到顶栏、文件夹右键「添加到顶部「快捷访问」」、或桌面版从资源管理器把文件夹直接拖进快捷栏即可固定；单击打开（桌面版走 `neuron:open-folder-path` IPC，更快），右键可重命名 / 复制路径 / 移除，`F2` 行内改名，拖动排序、拖出即移除，超出一行出现左右滚动按钮，多窗口 SSE 实时同步。服务端 `GET/POST /api/quick-access`（`add / rename / remove / move / reorder / clear` 原子操作，`Vault.quickAccessOp` 清洗路径 / 去重 / 限制 60 条 / `quick-access.json` 原子写）。
+- **左侧库拖拽归类（0.15.0）**：左侧「Weave 库」里的**知识图谱和文件夹都能拖动**，能往下归进子文件夹，也能往上移回上级 / 根目录。拖到任意**文件夹行** = 放进去（文件夹是整棵子树一起移动）；拖到**「上一级」行**或**面包屑上的任意上级**（含最左「全部」= 根目录）= 移到上一级 / 回根目录；拖动时目标高亮（`.drop-target`），拖起行半透明；拖到文件夹自己的子文件夹里、或目标已有同名文件夹会提示拒绝；拖到列表空白处 / 行内 `＋ ✎ ×` 按钮不会误触发。整棵文件夹移动走 `PUT /api/folders {from,to}`（连同磁盘上真实嵌套目录 + 后代文件夹 + 其中所有图谱一起改 `folder` 并原子写回），单张图谱移动走 `POST /api/maps/:id/move {folder}`（目标与现位置相同则跳过）。
 - **节点文字编辑实时自适应（0.14.0）**：`F2` / 双击编辑节点文字时，`#input-box` 输入即把草稿镜像到节点隐藏的 `.text` 层，卡片即时随文字变宽、超过最大宽度即时换行变高（不再等 Enter / 失焦提交才调整）；同帧对齐编辑框宽度并重画连线；`Esc` 取消或未改动失焦时还原原文字、富文本与尺寸；`Enter` 提交后保持新尺寸并落盘。
 
 ### 停靠布局（Unity 风格）、资料窗口与底部书签页
@@ -326,6 +327,12 @@ docs/台账.md             踩坑与正确做法台账
 
 ## 验证记录（2026-12-24，最新）
 
+- **第 56 轮（0.15.0：左侧库归类拖拽能上能下——知识图谱 / 文件夹拖到文件夹行、上一级行、面包屑任意上级）：**
+  - **问题**：之前左栏只有「当前文件夹里显示的子文件夹行」能接收拖放，拖不到「上一级」行或顶部面包屑，所以知识图谱 / 文件夹只能往下归类、不能往上移回上级或根目录，建错位置后不好调整。
+  - **前端 `public/app.js`**：抽出 `libDragKind(e)`（识别 `text/mindlink-map` / 新增 `text/mindlink-folder`）与 `bindLibDropTarget(el, getTarget)`（`dragover` 仅当是这两种拖拽才 `preventDefault` + 加 `.drop-target`；`dragleave` 用 `relatedTarget` 防子元素误清高亮；`drop` 调 `moveMapToFolder` / 新增 `moveFolderToParent` 并阻止冒泡）；`buildFolderRow` 文件夹行 `draggable=true`（`dragstart` 写入 `text/mindlink-folder` + `text/plain` 并加 `.dragging`，点在按钮 / `.fi-actions` 上不启动拖拽；`dragend` 去样式），所有文件夹行（含「上一级」行）与**非当前级**的 `renderLibCrumb` 面包屑按钮都装上 `bindLibDropTarget`（「全部」传空路径 = 根目录，当前级不加）。`moveMapToFolder` 增加了「目标与现位置相同直接 return」与根目录提示文案；新增 `moveFolderToParent(from, parent)`：校验不能移进自己的子文件夹 / 目标同名已存在 → `PUT /api/folders {from,to}` → 若当前所在文件夹在移动的子树内同步更新 `state.libFolder` → `loadMaps()` + toast；相关 title 提示同步补「可拖到文件夹行 / 上一级 / 面包屑上级」。
+  - **样式 `public/style.css`**：`.folder-item.lib-up-row.drop-target`（高亮配色）、`.folder-item.dragging { opacity:.45 }`、`.lib-crumb .lc-seg.drop-target`（accent 底 + 内描边）。
+  - **测试**：`tools/e2e-full.mjs` 新增 **C53**（建嵌套临时文件夹树 + 图谱：图谱拖到「上一级」B→A、再拖到面包屑 A→根目录；往下拖根→归档→Archive；文件夹拖到面包屑上级、同级文件夹；拖到面包屑「全部」回根目录；点文件夹行按钮不触发拖拽；断言落盘 `folder` 与 `/api/folders` 树/物理目录随动）。
+  - **验证**：`npm test` **141/141**（25 文件）；`e2e-full` **78/78**（A10+B10+C55+D2+E1）；`dist/Weave-0.15.0-win-x64.exe`；桌面冒烟 6/6；README / 使用说明 / 新手指引 / 功能测试清单 / 测试覆盖矩阵 / 台账同步。
 - **第 55 轮（0.14.0：顶栏快捷访问 + 文件夹搜索独立分组 + 桌面直开文件夹 + 按钮悬停说明 + 编辑文字实时自适应节点大小）：**
   - **快捷访问**：`server/vault.js` 新增 `quick-access.json` 读写、`sanitizeQuickAccess`、`listQuickAccess`、`quickAccessOp`（add / rename / remove / move / reorder / clear，最多 60 条、路径规范化去重）；`server/http.js` 新增 `GET/POST /api/quick-access` 并广播 `quick-access-changed`；`public/index.html` 顶栏新增 `#quickBar`（`#quickPrev/#quickNext` 左右箭头 + `#quickList`）与右键菜单 `#quickMenu`；`public/app.js` 新增快捷访问加载 / 渲染 / 拖动排序 / 拖出移除 / 行内改名 / 卡片与右侧行及桌面拖文件夹进入；`public/style.css` 快捷栏样式、`public/dock.css` 嵌入模式隐藏。
   - **桌面直开文件夹**：`desktop/main.cjs` 新增 `ipcMain.handle('neuron:open-folder-path')`（绝对路径校验 + 单次 stat + `shell.openPath`），`desktop/preload.cjs` 暴露 `openFolderPath`；`public/app.js` `openFolderResource` 优先 IPC，快速失败分类提示（ENOENT / ENOTDIR / EINVAL）并保留 HTTP 回退。

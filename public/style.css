@@ -259,6 +259,12 @@ body.side-collapsed .sidebar-resizer { display: none; }
 }
 .folder-item:hover { background: var(--bg); }
 .folder-item.drop-target { background: var(--accent-soft); border-color: var(--accent); }
+.folder-item.lib-up-row.drop-target { background: var(--accent-soft); border-color: var(--accent); color: var(--accent); }
+.folder-item.dragging { opacity: .45; }
+.folder-item[draggable="true"] { cursor: pointer; }
+.lib-crumb .lc-seg.drop-target {
+  background: var(--accent-soft); color: var(--accent); box-shadow: inset 0 0 0 1.5px var(--accent);
+}
 .folder-item .fi-caret { width: 14px; flex: none; text-align: center; color: #8fa396; font-size: 10px; transition: transform .12s; }
 .folder-item.collapsed .fi-caret { transform: rotate(-90deg); }
 .folder-item .fi-ico { flex: none; font-size: 13px; }
