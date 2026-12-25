@@ -176,7 +176,6 @@ const els = {
   amCopyPath: $('amCopyPath'),
   mapItemMenu: $('mapItemMenu'),
   miOpen: $('miOpen'),
-  miExportOffline: $('miExportOffline'),
   btnDock: $('btnDock'),
   dockRoot: $('dockRoot'),
   dockLayout: $('dockLayout'),
@@ -1376,26 +1375,6 @@ function decorateNodeContextMenu(nodeId) {
       });
       list.appendChild(splitLi);
     }
-    const li = document.createElement('li');
-    li.id = 'ml-ctx-offline';
-    li.dataset.mlCtx = '1';
-    li.title = '把这个节点及其子节点导出为一个自包含离线 HTML 文件（含备注 / 图片 / 文档 / 小视频），发到手机用浏览器直接离线查看';
-    const s1 = document.createElement('span');
-    s1.className = 'ml-ctx-label';
-    setWiText(s1, 'package', '导出离线知识点（HTML）');
-    const s2 = document.createElement('span');
-    s2.className = 'key';
-    s2.textContent = '⤓';
-    li.appendChild(s1);
-    li.appendChild(s2);
-    li.addEventListener('click', (e) => {
-      e.preventDefault();
-      e.stopPropagation();
-      closeMindMenu();
-      const node = findNodeElement(nodeId)?.nodeObj;
-      exportOfflineHtml({ mapId: state.currentMapId, nodeId, title: String(node?.topic || '知识点').slice(0, 60) });
-    });
-    list.appendChild(li);
     const mdLi = document.createElement('li');
     mdLi.id = 'ml-ctx-md';
     mdLi.dataset.mlCtx = '1';
@@ -6602,78 +6581,6 @@ async function splitNodeToNewMap(nodeId = state.selectedNodeId) {
   }
 }
 
-// ---------------- 离线知识点导出（单个自包含 HTML，发到手机用浏览器直接离线查看） ----------------
-async function exportOfflineHtml({ mapId = state.currentMapId, nodeId = null, title = '' } = {}) {
-  if (!mapId) { toast('先打开一张知识图谱，再导出离线知识点'); return null; }
-  const nameBase = fileSafeBase(title || '知识点') + '-离线知识点.html';
-  const query = new URLSearchParams({ mapId });
-  if (nodeId) query.set('nodeId', nodeId);
-  try {
-    try { await flushSave(); } catch { /* flushSave 已提示 */ }
-    // 桌面版：原生「另存为」对话框（可直接选手机同步目录）
-    if (window.neuronDesktop?.pickSaveHtmlPath) {
-      const target = await window.neuronDesktop.pickSaveHtmlPath(nameBase);
-      if (!target) return null;
-      const res = await fetch('/api/export/offline/to', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ mapId, nodeId, path: target }),
-      });
-      const data = await res.json().catch(() => ({}));
-      if (!res.ok) throw new Error(data.error || ('导出失败 (HTTP ' + res.status + ')'));
-      toast(`已导出离线知识点「${data.name || target}」：${data.nodeCount || 0} 个节点${data.skippedAssets ? `（${data.skippedAssets} 个较大附件未内嵌）` : ''}，发到手机用浏览器打开即可离线查看`, 4600);
-      return data;
-    }
-    const res = await fetch('/api/export/offline?' + query.toString());
-    if (!res.ok) {
-      let msg = '';
-      try { msg = (await res.json())?.error || ''; } catch { /* ignore */ }
-      throw new Error(msg || ('导出失败 (HTTP ' + res.status + ')'));
-    }
-    const html = await res.text();
-    const skipped = Number(res.headers.get('X-Weave-Export-Skipped') || 0);
-    const nodeCount = Number(res.headers.get('X-Weave-Export-Nodes') || 0);
-    const blob = new Blob([html], { type: 'text/html;charset=utf-8' });
-    if (typeof window.showSaveFilePicker === 'function') {
-      let handle = null;
-      try {
-        handle = await window.showSaveFilePicker({
-          suggestedName: nameBase,
-          types: [{ description: '离线知识点网页 (HTML)', accept: { 'text/html': ['.html'] } }],
-        });
-      } catch (err) {
-        if (err?.name === 'AbortError') return null;
-        handle = null;
-      }
-      if (handle) {
-        try {
-          const writable = await handle.createWritable();
-          await writable.write(blob);
-          await writable.close();
-          toast(`已导出离线知识点「${handle.name}」：${nodeCount} 个节点${skipped ? `（${skipped} 个较大附件未内嵌）` : ''}，发到手机用浏览器打开即可离线查看`, 4600);
-          return { ok: true, name: handle.name, nodeCount, skippedAssets: skipped };
-        } catch (err) {
-          toast('保存离线文件失败：' + (err?.message || err));
-          return null;
-        }
-      }
-    }
-    const blobUrl = URL.createObjectURL(blob);
-    const a = document.createElement('a');
-    a.href = blobUrl;
-    a.download = nameBase;
-    a.style.display = 'none';
-    document.body.appendChild(a);
-    a.click();
-    setTimeout(() => { try { URL.revokeObjectURL(blobUrl); } catch { /* ignore */ } a.remove(); }, 2500);
-    toast(`已导出离线知识点「${nameBase}」：${nodeCount} 个节点${skipped ? `（${skipped} 个较大附件未内嵌）` : ''}，发到手机用浏览器打开即可离线查看`, 4600);
-    return { ok: true, name: nameBase, nodeCount, skippedAssets: skipped };
-  } catch (err) {
-    toast('离线导出失败：' + (err?.message || err));
-    return null;
-  }
-}
-
 function openMapItemMenu(meta, x, y) {
   if (!els.mapItemMenu || !meta) return;
   closeImgMenu();
@@ -6705,12 +6612,6 @@ function setupMapItemMenuUI() {
     closeMapItemMenu();
     if (!meta) return;
     openVaultFolder(meta.id);
-  });
-  els.miExportOffline?.addEventListener('click', () => {
-    const meta = state.mapItemMenuCtx;
-    closeMapItemMenu();
-    if (!meta) return;
-    exportOfflineHtml({ mapId: meta.id, title: meta.title || '知识点' });
   });
 }
 
@@ -11360,7 +11261,6 @@ async function boot() {
     openExternally,
     activateMaterial,
     toggleInlineImgZoom,
-    exportOfflineHtml,
     splitNodeToNewMap,
     openDocPanel,
     openLightbox,

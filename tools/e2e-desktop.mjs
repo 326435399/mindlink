@@ -99,7 +99,7 @@ try {
   await step('DT1', '桌面预加载接口（isDesktop / 原生保存打开对话框）', async () => {
     const info = await page.evaluate(() => ({ desktop: !!window.neuronDesktop, isDesktop: window.neuronDesktop?.isDesktop, methods: Object.keys(window.neuronDesktop || {}).sort() }));
     assert(info.desktop && info.isDesktop, 'neuronDesktop 未注入');
-    for (const m of ['pickSavePath', 'pickSaveHtmlPath', 'pickOpenPath', 'openDataFolder']) assert(info.methods.includes(m), '缺少 ' + m);
+    for (const m of ['pickSavePath', 'pickOpenPath', 'openDataFolder', 'pickDirectory']) assert(info.methods.includes(m), '缺少 ' + m);
     return info.methods.join(', ');
   });
   await step('DT2', '点击「文件 ▾ → 新建知识图谱」弹出应用内对话框并创建知识图谱（Electron 无 prompt）', async () => {

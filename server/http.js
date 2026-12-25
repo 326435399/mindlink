@@ -7,7 +7,6 @@ import zlib from 'node:zlib';
 import { fileURLToPath } from 'node:url';
 import { Vault, atomicWriteFileSync } from './vault.js';
 import { readXmindClipboard } from './xmind-clipboard.js';
-import { buildOfflineHtml, offlineExportFileName } from './offline-export.js';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const ROOT = path.resolve(__dirname, '..');
@@ -989,53 +988,6 @@ export function createHttpServer(vault, options = {}) {
           return sendJson(res, 200, vault.exportMarkdown(mapId, nodeId));
         } catch (err) {
           return sendJson(res, err.status || 500, { error: err.message || '导出 Markdown 失败' });
-        }
-      }
-
-      // ---------- 离线知识点导出：单文件自包含 HTML（手机 / 电脑浏览器直接离线打开） ----------
-      if (method === 'GET' && pathname === '/api/export/offline') {
-        try {
-          const mapId = String(url.searchParams.get('mapId') || '');
-          const nodeId = url.searchParams.get('nodeId') || null;
-          const out = await buildOfflineHtml(vault, { mapId, nodeId });
-          const fileName = offlineExportFileName(out.title, '离线知识点');
-          res.writeHead(200, {
-            'Content-Type': 'text/html; charset=utf-8',
-            'Content-Length': Buffer.byteLength(out.html, 'utf8'),
-            'Content-Disposition': `attachment; filename="neuron-offline.html"; filename*=UTF-8''${encodeURIComponent(fileName)}`,
-            'Cache-Control': 'no-store',
-            'X-Weave-Export-Nodes': String(out.nodeCount),
-            'X-Weave-Export-Bytes': String(out.bytes),
-            'X-Weave-Export-Skipped': String(out.skippedAssets.length),
-          });
-          res.end(out.html);
-        } catch (err) {
-          return sendJson(res, err.status || 500, { error: err.message || '离线导出失败' });
-        }
-        return;
-      }
-
-      if (method === 'POST' && pathname === '/api/export/offline/to') {
-        try {
-          const body = await readJson(req);
-          const mapId = String(body?.mapId || '');
-          const nodeId = body?.nodeId ? String(body.nodeId) : null;
-          let target = String(body?.path || '');
-          if (!mapId || !target) return sendJson(res, 400, { error: '缺少 mapId 或保存路径' });
-          if (!/\.html?$/i.test(target)) target += '.html';
-          const out = await buildOfflineHtml(vault, { mapId, nodeId });
-          fs.mkdirSync(path.dirname(target), { recursive: true });
-          atomicWriteFileSync(target, out.html, { encoding: 'utf8' });
-          return sendJson(res, 200, {
-            ok: true,
-            path: target,
-            name: path.basename(target),
-            bytes: out.bytes,
-            nodeCount: out.nodeCount,
-            skippedAssets: out.skippedAssets.length,
-          });
-        } catch (err) {
-          return sendJson(res, err.status || 500, { error: err.message || '离线导出失败' });
         }
       }
 
