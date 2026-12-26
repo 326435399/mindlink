@@ -4900,7 +4900,7 @@ async function main() {
       await p.keyboard.down('Shift'); await p.mouse.click(cpos.x, cpos.y); await p.keyboard.up('Shift');
       assert((await respP2).status() === 200, 'Shift+单击文件夹卡片也应走打开');
 
-      // 4) 右键卡片 → 文件夹菜单（5 项都带 clay 图标：打开 / 复制路径 / 添加到快捷访问 / 编辑 / 移除）→ 复制文件夹路径
+      // 4) 右键卡片 → 文件夹菜单（6 项都带 clay 图标：打开 / 复制路径 / 复制资源 / 添加到快捷访问 / 编辑 / 移除）→ 复制文件夹路径
       await p.mouse.click(cpos.x, cpos.y, { button: 'right' });
       await p.waitForFunction(() => !document.getElementById('folderMenu').classList.contains('hidden'), { timeout: 5000 });
       const menuInfo = await p.evaluate(() => {
@@ -4908,7 +4908,7 @@ async function main() {
         const btns = [...document.querySelectorAll('#folderMenu .im-item')].filter(v);
         return { texts: btns.map((b) => (b.textContent || '').replace(/\s+/g, ' ').trim()), allWi: btns.every((b) => b.querySelector('.wi')), icons: btns.map((b) => getComputedStyle(b.querySelector('.wi')).backgroundImage) };
       });
-      assert(menuInfo.texts.length === 5 && /在资源管理器中打开/.test(menuInfo.texts[0]) && /复制文件夹路径/.test(menuInfo.texts[1]) && /添加到顶部「快捷访问」/.test(menuInfo.texts[2]) && /编辑名称 \/ 位置/.test(menuInfo.texts[3]) && /移除文件夹/.test(menuInfo.texts[4]) && menuInfo.allWi, '文件夹右键菜单不完整：' + JSON.stringify(menuInfo));
+      assert(menuInfo.texts.length === 6 && /在资源管理器中打开/.test(menuInfo.texts[0]) && /复制文件夹路径/.test(menuInfo.texts[1]) && /复制资源（粘贴到其它节点）/.test(menuInfo.texts[2]) && /添加到顶部「快捷访问」/.test(menuInfo.texts[3]) && /编辑名称 \/ 位置/.test(menuInfo.texts[4]) && /移除文件夹/.test(menuInfo.texts[5]) && menuInfo.allWi, '文件夹右键菜单不完整：' + JSON.stringify(menuInfo));
       assert(menuInfo.icons.every((bg) => /ui-[a-z-]+\.png/.test(bg)), '文件夹右键菜单应全部带 clay 图标：' + JSON.stringify(menuInfo.icons));
       await p.click('#fldCopy');
       await p.waitForFunction((dp) => (document.getElementById('toast')?.textContent || '').includes('已复制文件夹路径') && (document.getElementById('toast')?.textContent || '').includes(dp), { timeout: 6000 }, path.resolve(dirA));
@@ -5987,7 +5987,7 @@ async function main() {
       assert(opened2[1] === url1, '单击右侧网页链接行应用浏览器打开该网址：' + JSON.stringify(opened2));
       assert(await p.evaluate(() => document.getElementById('mediaList').getBoundingClientRect().width > 0), '打开网页后右侧面板应正常显示');
 
-      // 4) 右键卡片 → 网页链接菜单（4 项 clay 图标）→ 复制网页链接
+      // 4) 右键卡片 → 网页链接菜单（5 项 clay 图标，含 0.19.2 复制资源）→ 复制网页链接
       await p.mouse.click(ci.x, ci.y, { button: 'right' });
       await p.waitForFunction(() => !document.getElementById('linkMenu').classList.contains('hidden'), { timeout: 5000 });
       const menuInfo = await p.evaluate(() => {
@@ -6000,7 +6000,7 @@ async function main() {
           tip: document.querySelector('#linkMenu .im-tip')?.textContent || '',
         };
       });
-      assert(menuInfo.texts.length === 4 && /用系统浏览器打开网页/.test(menuInfo.texts[0]) && /复制网页链接/.test(menuInfo.texts[1]) && /编辑名称 \/ 网址/.test(menuInfo.texts[2]) && /移除网页链接/.test(menuInfo.texts[3]) && menuInfo.allWi, '网页链接右键菜单不完整：' + JSON.stringify(menuInfo));
+      assert(menuInfo.texts.length === 5 && /用系统浏览器打开网页/.test(menuInfo.texts[0]) && /复制网页链接/.test(menuInfo.texts[1]) && /复制资源（粘贴到其它节点）/.test(menuInfo.texts[2]) && /编辑名称 \/ 网址/.test(menuInfo.texts[3]) && /移除网页链接/.test(menuInfo.texts[4]) && menuInfo.allWi, '网页链接右键菜单不完整：' + JSON.stringify(menuInfo));
       assert(menuInfo.icons.every((bg) => /ui-[a-z-]+\.png/.test(bg)), '网页链接菜单应全部带 clay 图标：' + JSON.stringify(menuInfo.icons));
       assert(/浏览器/.test(menuInfo.tip), '网页链接菜单应带说明：' + menuInfo.tip);
       await p.click('#lkCopy');
@@ -6678,6 +6678,252 @@ async function main() {
       assert(dom.found && dom.clipChip && dom.video, '画布上未出现片段子节点或缺少片段徽标：' + JSON.stringify(dom));
       assert(perr.length === 0, '书签转片段页报错：' + perr.slice(0, 2).join(' | '));
       return '时间点书签无「转为视频片段」✓ · 范围书签右键出现并生成片段子节点「关键起跳（0:00.2–0:01.4）」（clip 0.2–1.4 / 复用原视频 / 起点封面 / 原书签保留）✓';
+    } finally {
+      await p.close().catch(() => {});
+      await mutApi('/api/maps/' + created.id, { method: 'DELETE' }).catch(() => {});
+    }
+  });
+
+  await step('C62', '纯资源节点补文字：没有文字的节点底部有「＋ 添加文字（双击）」提示条；双击提示条进入编辑并输入落盘；右键节点菜单「编辑文字」/ F2 也能给资源节点补文字', async () => {
+    const created = await mutApi('/api/maps', jsonOpt('POST', { title: '纯资源节点补文字测试', folder: '' }));
+    const ids2 = { img: 'et' + Math.random().toString(36).slice(2, 6), vid: 'ev' + Math.random().toString(36).slice(2, 6), doc: 'ed' + Math.random().toString(36).slice(2, 6) };
+    await mutApi('/api/maps/' + created.id, jsonOpt('PUT', {
+      title: '纯资源节点补文字测试',
+      data: { nodeData: { id: 'etroot', topic: '纯资源节点补文字测试', children: [
+        { id: ids2.img, topic: '', image: { url: assets.pic.url, width: 200, height: 120 } },
+        { id: ids2.vid, topic: '', media: [{ kind: 'video', url: assets.video.url, name: 'tiny.mp4', width: 300, height: 170 }] },
+        { id: ids2.doc, topic: '', media: [{ kind: 'markdown', url: assets.md.url, name: 'note.md' }] },
+      ] } },
+      links: {},
+    }));
+    const savedNode = async (id) => ((await mutApi('/api/maps/' + created.id)).data.nodeData.children.find((n) => n.id === id));
+    const p = await browser.newPage();
+    const perr = [];
+    p.on('pageerror', (e) => perr.push(e.message));
+    try {
+      await p.goto(`${mutBase}/?mapId=${created.id}`, { waitUntil: 'domcontentloaded' });
+      await p.waitForFunction(() => window.MindLinkHost && document.querySelectorAll('#map .me-tpc').length === 4, { timeout: 15000 });
+      await sleep(700);
+      // 1) 空文字节点：.text 提示条可见（画布缩放后仍有高度、虚线药丸样式、::before「＋ 添加文字（双击）」）
+      const strip = await p.evaluate((id) => {
+        const t = [...document.querySelectorAll('#map .me-tpc')].find((el) => el.nodeObj?.id === id);
+        const te = t.querySelector(':scope > .text');
+        const r = te.getBoundingClientRect();
+        const cs = getComputedStyle(te);
+        return { h: Math.round(r.height), w: Math.round(r.width), cls: t.className, disp: cs.display, border: cs.borderTopStyle, before: getComputedStyle(te, '::before').content };
+      }, ids2.img);
+      assert(!/has-text/.test(strip.cls) && strip.h >= 9 && strip.w >= 50 && strip.disp === 'flex' && strip.border === 'dashed' && /添加文字/.test(strip.before), '无文字节点的「添加文字」提示条异常：' + JSON.stringify(strip));
+      // 2) 双击提示条 → 进入编辑 → 输入文字 → Enter → 落盘 + has-text + 提示条消失
+      await p.evaluate((id) => {
+        const t = [...document.querySelectorAll('#map .me-tpc')].find((el) => el.nodeObj?.id === id);
+        window.__mindlink.mind.selectNode(t, false);
+        const te = t.querySelector(':scope > .text');
+        te.dispatchEvent(new MouseEvent('dblclick', { bubbles: true, cancelable: true, view: window }));
+      }, ids2.img);
+      await p.waitForFunction(() => !!document.getElementById('input-box'), { timeout: 4000 });
+      await p.keyboard.type('图片节点补文字');
+      await sleep(120);
+      await p.keyboard.press('Enter');
+      await p.waitForFunction((id) => {
+        const t = [...document.querySelectorAll('#map .me-tpc')].find((el) => el.nodeObj?.id === id);
+        return t && t.nodeObj?.topic === '图片节点补文字' && t.classList.contains('has-text');
+      }, { timeout: 5000 }, ids2.img);
+      await sleep(900);
+      assert((await savedNode(ids2.img)).topic === '图片节点补文字', '双击提示条补的文字未落盘');
+      const after = await p.evaluate((id) => {
+        const t = [...document.querySelectorAll('#map .me-tpc')].find((el) => el.nodeObj?.id === id);
+        return { text: t.querySelector(':scope > .text')?.textContent, before: getComputedStyle(t.querySelector(':scope > .text'), '::before').content, input: Boolean(document.getElementById('input-box')) };
+      }, ids2.img);
+      assert(after.text === '图片节点补文字' && !after.input && (after.before === 'none' || after.before === 'normal'), '补文字后节点文字 / 提示条状态不对：' + JSON.stringify(after));
+      // 3) 文档资源节点：右键提示条（节点菜单）→「编辑文字」→ 输入文字落盘
+      await p.evaluate((id) => {
+        const t = [...document.querySelectorAll('#map .me-tpc')].find((el) => el.nodeObj?.id === id);
+        const te = t.querySelector(':scope > .text');
+        const r = te.getBoundingClientRect();
+        te.dispatchEvent(new MouseEvent('contextmenu', { bubbles: true, cancelable: true, view: window, clientX: r.left + 10, clientY: r.top + 5, button: 2, buttons: 2 }));
+      }, ids2.doc);
+      await p.waitForFunction(() => Boolean(document.getElementById('ml-ctx-edittext')), { timeout: 4000 });
+      const menuEdit = await p.evaluate(() => document.getElementById('ml-ctx-edittext').textContent.trim());
+      assert(/编辑文字/.test(menuEdit), '节点右键菜单缺少「编辑文字」：' + menuEdit);
+      await p.evaluate(() => document.getElementById('ml-ctx-edittext').click());
+      await p.waitForFunction(() => !!document.getElementById('input-box'), { timeout: 4000 });
+      await p.keyboard.type('文档节点补文字');
+      await sleep(120);
+      await p.keyboard.press('Enter');
+      await p.waitForFunction((id) => {
+        const t = [...document.querySelectorAll('#map .me-tpc')].find((el) => el.nodeObj?.id === id);
+        return t && t.nodeObj?.topic === '文档节点补文字';
+      }, { timeout: 5000 }, ids2.doc);
+      await sleep(900);
+      assert((await savedNode(ids2.doc)).topic === '文档节点补文字', '右键「编辑文字」补的文字未落盘');
+      // 4) 视频资源节点：选中后 F2 也能打开空文字编辑框（Esc 取消不改内容）
+      await p.evaluate((id) => { const t = [...document.querySelectorAll('#map .me-tpc')].find((el) => el.nodeObj?.id === id); window.__mindlink.mind.selectNode(t, false); }, ids2.vid);
+      await p.keyboard.press('F2');
+      await p.waitForFunction(() => !!document.getElementById('input-box'), { timeout: 4000 });
+      await p.keyboard.press('Escape');
+      await sleep(300);
+      const vidAfter = await p.evaluate((id) => { const t = [...document.querySelectorAll('#map .me-tpc')].find((el) => el.nodeObj?.id === id); return { topic: t.nodeObj?.topic, input: Boolean(document.getElementById('input-box')), cls: t.className }; }, ids2.vid);
+      assert(vidAfter.topic === '' && !vidAfter.input && !/has-text/.test(vidAfter.cls), 'F2 取消后空资源节点状态异常：' + JSON.stringify(vidAfter));
+      assert(perr.length === 0, '纯资源节点补文字页报错：' + perr.slice(0, 2).join(' | '));
+      return '提示条「＋ 添加文字（双击）」可见 ✓ · 双击提示条补文字并落盘（提示条随之消失）✓ · 右键节点「编辑文字」补文字 ✓ · F2 进入空文字编辑 Esc 取消保持空白 ✓';
+    } finally {
+      await p.close().catch(() => {});
+      await mutApi('/api/maps/' + created.id, { method: 'DELETE' }).catch(() => {});
+    }
+  });
+
+  await step('C63', '单个资源右键复制 → 粘贴到其它节点：图片 / 视频 / 文档 / 文件夹 / 网页链接 / 视频链接都能单独「复制资源」，右键节点「粘贴资源」或选中节点 Ctrl+V 粘贴；复用同一份文件不重复上传、不带原节点书签、重复粘贴跳过', async () => {
+    const created = await mutApi('/api/maps', jsonOpt('POST', { title: '资源复制粘贴测试', folder: '' }));
+    const ids3 = { src: 'cs' + Math.random().toString(36).slice(2, 6), t1: 'c1' + Math.random().toString(36).slice(2, 6), t2: 'c2' + Math.random().toString(36).slice(2, 6), t3: 'c3' + Math.random().toString(36).slice(2, 6) };
+    const folderPath = 'E:\\学习的思考';
+    await mutApi('/api/maps/' + created.id, jsonOpt('PUT', {
+      title: '资源复制粘贴测试',
+      data: { nodeData: { id: 'csroot', topic: '资源复制粘贴测试', children: [
+        { id: ids3.src, topic: '资源源节点', image: { url: assets.pic.url, width: 200, height: 120 }, media: [
+          { kind: 'video', url: assets.video.url, name: 'tiny.mp4', width: 300, height: 170, videoBookmarks: [{ id: 'vbsrc', label: '源书签', at: 0.4 }] },
+          { kind: 'markdown', url: assets.md.url, name: 'note.md' },
+          { kind: 'folder', url: folderPath, name: '学习文件夹' },
+          { kind: 'link', url: 'https://example.com/learn', name: '示例网页链接' },
+          { kind: 'url', url: 'https://www.bilibili.com/video/BV1xx411c7mD', title: 'B站示例', provider: 'bilibili' },
+        ] },
+        { id: ids3.t1, topic: '目标节点1' },
+        { id: ids3.t2, topic: '目标节点2' },
+        { id: ids3.t3, topic: '目标节点3' },
+      ] } },
+      links: {},
+    }));
+    const savedNode = async (id) => ((await mutApi('/api/maps/' + created.id)).data.nodeData.children.find((n) => n.id === id));
+    const p = await browser.newPage();
+    const perr = [];
+    p.on('pageerror', (e) => perr.push(e.message));
+    const rcCard = (nodeId, sel) => p.evaluate((nid, s) => {
+      const t = [...document.querySelectorAll('#map .me-tpc')].find((el) => el.nodeObj?.id === nid);
+      const el = s === '*' ? t : t.querySelector(s);
+      const r = el.getBoundingClientRect();
+      el.dispatchEvent(new MouseEvent('contextmenu', { bubbles: true, cancelable: true, view: window, clientX: r.left + 8, clientY: r.top + 8, button: 2, buttons: 2 }));
+    }, nodeId, sel);
+    const clickBtn = (id) => p.evaluate((bid) => document.getElementById(bid)?.click(), id);
+    const clipNow = () => p.evaluate(() => JSON.parse(localStorage.getItem('weave.resourceClipboard.v1') || 'null'));
+    const openNodeMenu = async (nodeId, expectRe) => {
+      // 先关掉可能还留着的旧节点菜单（否则会立刻读到上一次的「粘贴资源：…」菜单项）
+      await p.evaluate(() => { document.body.click(); });
+      await sleep(340);
+      await p.evaluate((nid) => {
+        const t = [...document.querySelectorAll('#map .me-tpc')].find((el) => el.nodeObj?.id === nid);
+        const te = t.querySelector(':scope > .text');
+        const r = (te || t).getBoundingClientRect();
+        (te || t).dispatchEvent(new MouseEvent('contextmenu', { bubbles: true, cancelable: true, view: window, clientX: r.left + 10, clientY: r.top + 5, button: 2, buttons: 2 }));
+      }, nodeId);
+      await p.waitForFunction((src) => {
+        const li = document.getElementById('ml-ctx-paste-resource');
+        return Boolean(li && li.isConnected && new RegExp(src).test(li.textContent || ''));
+      }, { timeout: 8000 }, expectRe.source).catch(async (err) => {
+        const dbg = await p.evaluate(() => ({
+          li: document.getElementById('ml-ctx-paste-resource')?.textContent || null,
+          menus: [...document.querySelectorAll('.img-menu')].filter((m) => !m.classList.contains('hidden')).map((m) => m.id),
+          menuList: [...document.querySelectorAll('.menu-list li')].map((li) => li.textContent.trim()).slice(0, 30),
+          clip: localStorage.getItem('weave.resourceClipboard.v1'),
+        }));
+        throw new Error('等待粘贴资源菜单失败（期望 ' + expectRe.source + '）：' + JSON.stringify(dbg).slice(0, 600));
+      });
+    };
+    const pasteInto = async (nodeId, expectRe) => {
+      await openNodeMenu(nodeId, expectRe);
+      const txt = await p.evaluate(() => document.getElementById('ml-ctx-paste-resource').textContent.trim());
+      await p.evaluate(() => document.getElementById('ml-ctx-paste-resource').click());
+      await sleep(950);
+      return txt;
+    };
+    try {
+      await p.goto(`${mutBase}/?mapId=${created.id}`, { waitUntil: 'domcontentloaded' });
+      await p.waitForFunction(() => window.MindLinkHost && document.querySelectorAll('#map .me-tpc').length === 5, { timeout: 15000 });
+      await sleep(700);
+      // 1) 图片：右键节点图片 → 图片菜单「复制资源（粘贴到其它节点）」→ 目标节点右键「粘贴资源：图片「…」」→ 落盘
+      await rcCard(ids3.src, ':scope > img');
+      await p.waitForFunction(() => !document.getElementById('imgMenu').classList.contains('hidden'), { timeout: 4000 });
+      const imgMenus = await p.evaluate(() => ({ copyRes: Boolean(document.getElementById('imCopyRes')), text: document.getElementById('imCopyRes')?.textContent?.trim() || '' }));
+      assert(imgMenus.copyRes && /复制资源/.test(imgMenus.text) && /其它节点/.test(imgMenus.text), '图片右键菜单缺少「复制资源」：' + JSON.stringify(imgMenus));
+      await clickBtn('imCopyRes');
+      await sleep(350);
+      let clip = await clipNow();
+      assert(clip?.item?.kind === 'image' && clip.item.url === assets.pic.url && clip.item.width === 200 && clip.item.height === 120, '复制图片资源到剪贴板不对：' + JSON.stringify(clip));
+      const pasteTxt1 = await pasteInto(ids3.t1, /粘贴资源：图片/);
+      assert(/粘贴资源：图片/.test(pasteTxt1), '节点右键菜单缺少「粘贴资源：图片…」：' + pasteTxt1);
+      let t1 = await savedNode(ids3.t1);
+      assert(t1.image?.url === assets.pic.url && t1.image?.width === 200 && t1.image?.height === 120, '图片资源粘贴到目标节点未落盘：' + JSON.stringify(t1.image));
+      // 2) 视频：右键视频画面 → 附件菜单「复制资源」→ 选中目标节点 Ctrl+V（带标记的粘贴事件）→ 落盘且不带原节点书签
+      await rcCard(ids3.src, '.ml-video-wrap');
+      await p.waitForFunction(() => !document.getElementById('assetMenu').classList.contains('hidden'), { timeout: 4000 });
+      await clickBtn('amCopyRes');
+      await sleep(350);
+      clip = await clipNow();
+      assert(clip?.item?.kind === 'video' && clip.item.url === assets.video.url && clip.item.width === 300 && clip.item.videoBookmarks === undefined, '复制视频资源到剪贴板不对（不应带书签）：' + JSON.stringify(clip?.item));
+      await p.evaluate(async (nid) => {
+        const t = [...document.querySelectorAll('#map .me-tpc')].find((el) => el.nodeObj?.id === nid);
+        window.__mindlink.mind.selectNode(t, false);
+        await new Promise((r) => setTimeout(r, 120));
+        const rec = JSON.parse(localStorage.getItem('weave.resourceClipboard.v1') || 'null');
+        const dt = new DataTransfer();
+        dt.setData('text/html', `<!-- weave-resource:${rec.token} --><span>Weave 资源</span>`);
+        dt.setData('text/plain', 'Weave 资源：tiny.mp4');
+        document.dispatchEvent(new ClipboardEvent('paste', { clipboardData: dt, bubbles: true, cancelable: true }));
+      }, ids3.t2);
+      await sleep(1100);
+      const t2 = await savedNode(ids3.t2);
+      const v2 = (t2.media || []).find((m) => m.kind === 'video' && m.url === assets.video.url);
+      assert(v2 && v2.videoBookmarks === undefined && v2.width === 300 && v2.height === 170, 'Ctrl+V 粘贴视频资源失败或带了原书签：' + JSON.stringify(t2.media));
+      // 3) 文档 / 文件夹 / 网页链接 / 视频链接：各自右键「复制资源」→ 右键目标节点「粘贴资源」→ 都进目标节点（字段完整）
+      const copyVia = async (cardSel, btnId, kind) => {
+        await rcCard(ids3.src, cardSel);
+        await p.waitForFunction((bid) => { const b = document.getElementById(bid); return Boolean(b && b.closest('.img-menu') && !b.closest('.img-menu').classList.contains('hidden')); }, { timeout: 4000 }, btnId);
+        await clickBtn(btnId);
+        await sleep(350);
+        const rec = await clipNow();
+        assert(rec?.item?.kind === kind, `复制 ${kind} 资源到剪贴板失败：` + JSON.stringify(rec?.item));
+        return rec.item;
+      };
+      const cDoc = await copyVia('.ml-doc-chip:not(.ml-web-card):not(.ml-folder-card)', 'amCopyRes', 'markdown');
+      const pDoc = await pasteInto(ids3.t3, /粘贴资源：Markdown/);
+      const cFolder = await copyVia('.ml-folder-card', 'fldCopyRes', 'folder');
+      const pFolder = await pasteInto(ids3.t3, /粘贴资源：文件夹/);
+      const cLink = await copyVia('.ml-web-card', 'lkCopyRes', 'link');
+      const pLink = await pasteInto(ids3.t3, /粘贴资源：网页链接/);
+      const cUrl = await copyVia('.ml-link-card', 'amCopyRes', 'url');
+      const pUrl = await pasteInto(ids3.t3, /粘贴资源：.*视频链接/);
+      assert(/粘贴资源：Markdown/.test(pDoc) && /粘贴资源：文件夹/.test(pFolder) && /粘贴资源：网页链接/.test(pLink) && /粘贴资源：(B站)?视频链接/.test(pUrl), '粘贴资源菜单文案不对：' + JSON.stringify([pDoc, pFolder, pLink, pUrl]));
+      assert(cFolder.url === folderPath && cFolder.name === '学习文件夹' && cLink.url === 'https://example.com/learn' && cLink.name === '示例网页链接' && cUrl.provider === 'bilibili' && cUrl.title === 'B站示例', '复制出的文件夹 / 链接 / 视频链接字段不对');
+      const t3 = await savedNode(ids3.t3);
+      const m3 = t3.media || [];
+      assert(m3.some((m) => m.kind === 'markdown' && m.url === assets.md.url && m.name === 'note.md')
+        && m3.some((m) => m.kind === 'folder' && m.url === folderPath && m.name === '学习文件夹')
+        && m3.some((m) => m.kind === 'link' && m.url === 'https://example.com/learn' && m.name === '示例网页链接')
+        && m3.some((m) => m.kind === 'url' && m.url === cUrl.url && m.provider === 'bilibili' && m.title === 'B站示例'),
+        '四类资源粘贴到目标节点不完整：' + JSON.stringify(m3.map((m) => ({ k: m.kind, u: m.url, n: m.name || m.title }))));
+      // 4) 重复粘贴同一份资源：不重复追加 + 提示已有
+      await rcCard(ids3.src, '.ml-doc-chip:not(.ml-web-card):not(.ml-folder-card)');
+      await p.waitForFunction(() => { const b = document.getElementById('amCopyRes'); return Boolean(b && !b.closest('.img-menu').classList.contains('hidden')); }, { timeout: 4000 });
+      await clickBtn('amCopyRes');
+      await sleep(350);
+      const beforeDup = (await savedNode(ids3.t3)).media.length;
+      await pasteInto(ids3.t3, /粘贴资源：Markdown/);
+      await sleep(200);
+      const afterDup = (await savedNode(ids3.t3)).media.length;
+      const dupToast = await p.evaluate(() => document.getElementById('toast')?.textContent || '');
+      assert(beforeDup === afterDup && /已经有同一份/.test(dupToast), '重复粘贴应跳过：' + JSON.stringify({ beforeDup, afterDup, dupToast }));
+      // 5) 右侧附件行右键也有「复制资源」；画布目标节点出现刚粘贴的图片 / 视频 / 文档卡片
+      await p.evaluate((nid) => { const t = [...document.querySelectorAll('#map .me-tpc')].find((el) => el.nodeObj?.id === nid); window.__mindlink.mind.selectNode(t, false); }, ids3.t2);
+      await p.waitForFunction(() => Boolean(document.querySelector('#mediaList .media-row')), { timeout: 4000 });
+      await p.evaluate(() => { const row = document.querySelector('#mediaList .media-row'); const r = row.getBoundingClientRect(); row.dispatchEvent(new MouseEvent('contextmenu', { bubbles: true, cancelable: true, view: window, clientX: r.left + 20, clientY: r.top + 10, button: 2 })); });
+      await p.waitForFunction(() => !document.getElementById('mediaRowMenu').classList.contains('hidden'), { timeout: 4000 });
+      const rowCopy = await p.evaluate(() => ({ has: Boolean(document.getElementById('mrCopyRes')), text: document.getElementById('mrCopyRes')?.textContent?.trim() || '' }));
+      assert(rowCopy.has && /复制资源/.test(rowCopy.text), '右侧附件行右键菜单缺少「复制资源」：' + JSON.stringify(rowCopy));
+      const domT1 = await p.evaluate((nid) => {
+        const t = [...document.querySelectorAll('#map .me-tpc')].find((el) => el.nodeObj?.id === nid);
+        return { img: Boolean(t?.querySelector(':scope > img')), video: Boolean(t?.querySelector('.ml-video-wrap video')) };
+      }, ids3.t1);
+      assert(domT1.img, '粘贴图片后目标节点画布未出现图片');
+      assert(perr.length === 0, '资源复制粘贴页报错：' + perr.slice(0, 2).join(' | '));
+      return '图片（单独复制 / 粘贴）✓ · 视频（右键复制 → 选中节点 Ctrl+V 粘贴，不带原书签）✓ · 文档 / 文件夹 / 网页链接 / 视频链接 右键「复制资源」→ 右键节点「粘贴资源」✓ · 重复粘贴跳过 ✓ · 右侧附件行右键同样可复制 ✓';
     } finally {
       await p.close().catch(() => {});
       await mutApi('/api/maps/' + created.id, { method: 'DELETE' }).catch(() => {});

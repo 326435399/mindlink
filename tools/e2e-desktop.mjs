@@ -37,14 +37,16 @@ const cacheObj = {
 const header = Buffer.alloc(15); header[0] = 0xff; header[1] = 0x15; header[2] = 0xfe;
 fs.writeFileSync(path.join(profileDir, 'IndexedDB', 'file__0.indexeddb.blob', '1', '05', '575'), Buffer.concat([header, v8.serialize(cacheObj)]));
 
-const env = { ...process.env, MINDLINK_VAULT: vaultDir, MINDLINK_PORT: String(PORT), MINDLINK_XMIND_PROFILE: profileDir };
+const env = { ...process.env, MINDLINK_VAULT: vaultDir, MINDLINK_PORT: String(PORT), MINDLINK_XMIND_PROFILE: profileDir, MINDLINK_NO_EXTERNAL: '1' };
 delete env.ELECTRON_RUN_AS_NODE;
 delete env.NODE_OPTIONS; // 打包应用不支持 NODE_OPTIONS（宿主注入的 require shim 会刷错误日志）
 // 独立 userData 目录：避免与用户正在运行的 Weave 抢单实例锁
 const udata = path.join(tmp, 'electron-userdata');
 const app = spawn(EXE, [`--remote-debugging-port=${DBG}`, `--user-data-dir=${udata}`], { cwd: ROOT, env, stdio: ['ignore', 'pipe', 'pipe'] });
 let stderr = '';
+let stdoutBuf = '';
 app.stderr.on('data', (d) => { stderr += String(d); });
+app.stdout.on('data', (d) => { stdoutBuf += String(d); }); // 主进程日志（含 MINDLINK_NO_EXTERNAL 下的 [weave] external-link …）
 
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 const api = async (p, opt = {}) => {
@@ -289,6 +291,73 @@ try {
       return 'Shift+E → 独立 docwin 窗口 ✓ · 主窗口不弹面板 ✓ · 独立窗口加书签落盘 ✓ · 「⧉ 拼入主窗口」→ 主窗口资料面板（书签 ' + mainInfo.marks + ' 个 · 工具台 ' + mainInfo.tools + ' 按钮）并关闭独立窗口 ✓';
     } finally {
       try { if (!dw.isClosed()) await dw.close(); } catch { /* ignore */ }
+    }
+  });
+  await step('DT8', '非主窗口外链统一交给系统浏览器：主窗口 / 参考窗里单击或 Shift+单击网页链接、window.open、location 跳转外部网址都不在 Electron 里新开窗口，统一由主进程交系统浏览器；Weave 自己的参考窗仍可打开', async () => {
+    const linkMap = await api('/api/maps', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ title: '外链守卫测试', folder: '' }) });
+    await api('/api/maps/' + linkMap.id, { method: 'PUT', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({
+      title: '外链守卫测试',
+      data: { nodeData: { id: 'lkroot', topic: '外链守卫测试', children: [
+        { id: 'lk1', topic: '网页链接节点', media: [{ kind: 'link', url: 'https://example.com/weave-ref-link', name: '示例网页链接' }] },
+      ] } },
+      links: {},
+    }) });
+    let refPage = null;
+    try {
+      await page.goto(`${BASE}/?mapId=${linkMap.id}`, { waitUntil: 'domcontentloaded' });
+      await page.waitForFunction(() => window.neuronDesktop && document.querySelector('.ml-web-card'), { timeout: 20000 });
+      await sleep(500);
+      // 1) 主窗口：单击网页链接卡片 → 交给系统浏览器（不上报新 Electron 窗口）
+      const before = (await browser.pages()).length;
+      const log1 = stdoutBuf.length;
+      await page.evaluate(() => { document.querySelector('.ml-web-card').dispatchEvent(new MouseEvent('click', { bubbles: true, cancelable: true })); });
+      await sleep(600);
+      assert((await browser.pages()).length === before, '主窗口点网页链接不应新开 Electron 窗口');
+      assert(stdoutBuf.slice(log1).includes('[weave] external-link https://example.com/weave-ref-link'), '主窗口点网页链接未交给系统浏览器：' + stdoutBuf.slice(log1).slice(-300));
+      // 2) 打开参考窗口（Weave 自己的地址仍允许新开 Weave 窗口）
+      await page.evaluate((id) => { window.open(`/?ref=1&mapId=${id}`, '_blank'); }, linkMap.id);
+      for (let i = 0; i < 30 && !refPage; i++) { await sleep(200); refPage = (await browser.pages()).find((q) => q !== page && q.url().includes('ref=1')) || null; }
+      assert(refPage, '从主窗口打开 Weave 参考窗失败（Weave 自己的新窗口应仍允许）');
+      await refPage.waitForFunction(() => document.querySelector('.ml-web-card') && document.querySelectorAll('#map .me-tpc').length >= 2, { timeout: 20000 });
+      await sleep(500);
+      const pages2 = (await browser.pages()).length;
+      const log2 = stdoutBuf.length;
+      // 3) 参考窗：单击 / Shift+单击网页链接卡片 → 各交给系统浏览器一次，不新开 Electron 窗口
+      await refPage.evaluate(() => {
+        const c = document.querySelector('.ml-web-card');
+        c.dispatchEvent(new MouseEvent('click', { bubbles: true, cancelable: true }));
+        c.dispatchEvent(new MouseEvent('click', { bubbles: true, cancelable: true, shiftKey: true }));
+      });
+      await sleep(800);
+      const pages3 = (await browser.pages()).length;
+      const got2 = stdoutBuf.slice(log2);
+      const cnt = (got2.match(/\[weave\] external-link https:\/\/example\.com\/weave-ref-link/g) || []).length;
+      assert(pages3 === pages2, '参考窗点网页链接不应在 Electron 里新开窗口（页数 ' + pages2 + ' → ' + pages3 + '）');
+      assert(cnt >= 2, '参考窗单击 / Shift+单击网页链接应各交给系统浏览器一次，实际 ' + cnt + '：' + got2.slice(-300));
+      // 4) 参考窗：外部 location 导航被拦截并交给系统浏览器，窗口仍停在 Weave 页面
+      const log3 = stdoutBuf.length;
+      await refPage.evaluate(() => {
+        const a = document.createElement('a');
+        a.href = 'https://example.com/weave-nav-link';
+        a.textContent = 'nav';
+        document.body.appendChild(a);
+        a.click();
+      });
+      await sleep(700);
+      assert(refPage.url().startsWith(BASE + '/'), '参考窗被外部网址导航走了：' + refPage.url());
+      const got3 = stdoutBuf.slice(log3);
+      assert(got3.includes('[weave] external-link https://example.com/weave-nav-link'), '参考窗外部导航未交给系统浏览器：' + got3.slice(-300));
+      // 5) 参考窗里直接 window.open 外部网址（资源窗口 / 其它子窗口走同一套 guards）→ 交给系统浏览器，不开 Electron 窗口
+      const pages4 = (await browser.pages()).length;
+      const log4 = stdoutBuf.length;
+      await refPage.evaluate(() => { window.open('https://example.com/weave-popup-link', '_blank'); });
+      await sleep(700);
+      assert((await browser.pages()).length === pages4, '参考窗 window.open 外部网址不应新开 Electron 窗口');
+      assert(stdoutBuf.slice(log4).includes('[weave] external-link https://example.com/weave-popup-link'), '参考窗 window.open 外部网址未交给系统浏览器：' + stdoutBuf.slice(log4).slice(-300));
+      return '主窗口网页链接 → 系统浏览器 ✓ · 参考窗单击 / Shift+单击网页链接 → 系统浏览器且不开 Electron 窗口 ✓ · 外部 location 导航被拦回并交系统浏览器 ✓ · window.open 外链同上 ✓ · Weave 自己的参考窗正常打开 ✓';
+    } finally {
+      await refPage?.close().catch(() => {});
+      await api('/api/maps/' + linkMap.id, { method: 'DELETE' }).catch(() => {});
     }
   });
   await step('DT5', '桌面页面无未捕获 JS 错误', async () => {

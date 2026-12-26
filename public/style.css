@@ -471,6 +471,17 @@ body.side-collapsed .sidebar-resizer { display: none; }
 /* 只有媒体、没有文字：媒体与卡片底部之间不要多余间距；空文字节点保留可点面积 */
 #map .me-parent .me-tpc:not(.has-text) > img { margin-bottom: 0; }
 #map .me-parent .me-tpc:not(.has-text):not(.has-image):not(.has-media) { min-width: 44px; min-height: 30px; justify-content: center; }
+/* 没有文字的节点（纯资源节点 / 空节点）：底部留一条「＋ 添加文字（双击）」虚线提示条，双击就能补文字（右键节点「编辑文字」/ F2 同效） */
+#map .me-parent .me-tpc:not(.has-text) > .text,
+#map .me-root .me-tpc:not(.has-text) > .text {
+  display: flex; align-items: center; justify-content: center; box-sizing: border-box;
+  min-height: 24px; min-width: 120px; margin-top: 6px; padding: 2px 9px;
+  border: 1px dashed #b8d2c2; border-radius: 6px; background: #f4faf6;
+  color: #6f927f; font-size: 12.5px; font-weight: 400; line-height: 1.2; white-space: nowrap; overflow: visible;
+}
+#map .me-parent .me-tpc:not(.has-text) > .text::before,
+#map .me-root .me-tpc:not(.has-text) > .text::before { content: '＋ 添加文字（双击）'; pointer-events: none; }
+
 /* 媒体与文字之间的分隔线改到下方（原来在上方） */
 .map-container .me-tpc.has-text > .ml-media {
   margin-top: 0; padding-top: 0; border-top: 0;

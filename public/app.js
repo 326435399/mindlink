@@ -166,17 +166,20 @@ const els = {
   imExternal: $('imExternal'),
   imLocate: $('imLocate'),
   imCopyPath: $('imCopyPath'),
+  imCopyRes: $('imCopyRes'),
   imCopy: $('imCopy'),
   mediaRowMenu: $('mediaRowMenu'),
   mrOpen: $('mrOpen'),
   mrExternal: $('mrExternal'),
   mrLocate: $('mrLocate'),
   mrCopyPath: $('mrCopyPath'),
+  mrCopyRes: $('mrCopyRes'),
   mrRemove: $('mrRemove'),
   // 文件夹资源右键菜单 + 添加按钮
   folderMenu: $('folderMenu'),
   fldOpen: $('fldOpen'),
   fldCopy: $('fldCopy'),
+  fldCopyRes: $('fldCopyRes'),
   fldPin: $('fldPin'),
   fldEdit: $('fldEdit'),
   fldRemove: $('fldRemove'),
@@ -185,6 +188,7 @@ const els = {
   linkMenu: $('linkMenu'),
   lkOpen: $('lkOpen'),
   lkCopy: $('lkCopy'),
+  lkCopyRes: $('lkCopyRes'),
   lkEdit: $('lkEdit'),
   lkRemove: $('lkRemove'),
   btnAddWebLink: $('btnAddWebLink'),
@@ -203,6 +207,7 @@ const els = {
   amExternal: $('amExternal'),
   amLocate: $('amLocate'),
   amCopyPath: $('amCopyPath'),
+  amCopyRes: $('amCopyRes'),
   amAddBookmark: $('amAddBookmark'),
   amAddRangeBookmark: $('amAddRangeBookmark'),
   amBookmarkSep: $('amBookmarkSep'),
@@ -1909,6 +1914,17 @@ function clampMindMenu(list) {
   if (Math.abs(top - r.top) > 0.5) list.style.top = Math.round(top) + 'px';
 }
 
+/** 改节点文字 / 给没有文字的纯资源节点补文字（右键菜单「编辑文字」与 F2 同效；空文字节点双击底部提示条也会进这里） */
+function startNodeTextEdit(nodeId) {
+  if (!mind || !nodeId) return false;
+  const el = findNodeElement(nodeId);
+  if (!el?.nodeObj) { toast('节点不存在', 2400); return false; }
+  state.selectedNodeId = nodeId;
+  try { if (!el.classList.contains('selected')) mind.selectNode(el, false); } catch { /* ignore */ }
+  try { mind.editTopic(el); } catch (err) { console.warn('[weave] 进入编辑文字失败', err); return false; }
+  return Boolean(document.getElementById('input-box'));
+}
+
 function decorateNodeContextMenu(nodeId) {
   const menu = getMindMenuEl();
   const list = menu?.querySelector('.menu-list');
@@ -1918,6 +1934,51 @@ function decorateNodeContextMenu(nodeId) {
   const markedNode = findNodeElement(nodeId)?.nodeObj;
   const markText = markedNode && typeof markedNode.mark === 'string' ? markedNode.mark.trim() : '';
   const links = getNodeMenuLinks(nodeId);
+  // 编辑文字：纯资源节点（只有图片 / 视频 / 文档等，没有文字）之前双击不到 .text，也没有菜单入口，补不了文字
+  {
+    const li = document.createElement('li');
+    li.id = 'ml-ctx-edittext';
+    li.dataset.mlCtx = '1';
+    li.title = '改这个节点的文字；节点只有图片 / 视频 / 文档等资源、没有文字时用它补文字（F2 同效，也可双击节点底部「添加文字」提示条）';
+    const s1 = document.createElement('span');
+    s1.className = 'ml-ctx-label';
+    setWiText(s1, 'pencil', '编辑文字');
+    const s2 = document.createElement('span');
+    s2.className = 'key';
+    fillKeyHint(s2, 'F2');
+    li.append(s1, s2);
+    li.addEventListener('click', (e) => {
+      e.preventDefault();
+      e.stopPropagation();
+      closeMindMenu();
+      startNodeTextEdit(nodeId);
+    });
+    list.appendChild(li);
+  }
+  // 粘贴资源：把刚才右键「复制资源」复制的那一份（图片 / 视频 / 文档 / 文件夹 / 链接）贴到这个节点
+  {
+    const rec = readResourceClipboard();
+    if (rec?.item) {
+      const li = document.createElement('li');
+      li.id = 'ml-ctx-paste-resource';
+      li.dataset.mlCtx = '1';
+      li.title = `把刚复制的${resourceClipboardLabel(rec.item)}粘贴到这个节点（同一份文件 / 同一个位置，不重复上传、不复制文件）；选中节点按 Ctrl+V 同效`;
+      const s1 = document.createElement('span');
+      s1.className = 'ml-ctx-label';
+      setWiText(s1, 'plus', '粘贴资源：' + resourceClipboardLabel(rec.item));
+      const s2 = document.createElement('span');
+      s2.className = 'key';
+      s2.textContent = 'Ctrl+V';
+      li.append(s1, s2);
+      li.addEventListener('click', (e) => {
+        e.preventDefault();
+        e.stopPropagation();
+        closeMindMenu();
+        pasteResourceToNode(nodeId, rec).catch((err) => toast('粘贴资源失败：' + (err?.message || err), 3200));
+      });
+      list.appendChild(li);
+    }
+  }
   const addMarkItem = () => {
     const li = document.createElement('li');
     li.id = 'ml-ctx-mark';
@@ -3278,6 +3339,141 @@ function formatBytes(n) {
   return (n / 1024 / 1024 / 1024).toFixed(2) + ' GB';
 }
 
+// ---------------- 资源复制 / 粘贴（单个图片 / 视频 / 音频 / 文档 / 文件夹 / 网页链接 / 视频链接：复制后粘贴到别的节点，共用同一份文件） ----------------
+const RES_CLIP_KEY = 'weave.resourceClipboard.v1';
+let resClipMem = null;
+/** 复制资源时只带「资源本身」字段：不带视频书签 / 旧版区域标签等属于原节点的学习记录；片段视频保留 clip / 封面 / 字幕 */
+function resourceCopyPayload(item) {
+  const norm = normalizeMaterialItem(item);
+  if (!norm || !norm.url) return null;
+  if (norm.kind === 'image') {
+    const out = { kind: 'image', url: String(norm.url) };
+    if (norm.name) out.name = String(norm.name).slice(0, 200);
+    if (Number(norm.width) > 0) out.width = Math.round(Number(norm.width));
+    if (Number(norm.height) > 0) out.height = Math.round(Number(norm.height));
+    return out;
+  }
+  const out = { kind: norm.kind, url: String(norm.url) };
+  for (const k of ['name', 'title', 'size', 'width', 'height', 'poster', 'provider']) {
+    if (norm[k] !== undefined && norm[k] !== null && norm[k] !== '') out[k] = norm[k];
+  }
+  if (norm.clip && Number.isFinite(Number(norm.clip.start)) && Number.isFinite(Number(norm.clip.end))) {
+    out.clip = { start: Number(norm.clip.start), end: Number(norm.clip.end) };
+  }
+  if (norm.subtitle?.url) out.subtitle = { url: norm.subtitle.url, name: norm.subtitle.name || '字幕' };
+  return out;
+}
+function resourceClipboardLabel(item) {
+  const title = materialTitle(item) || item?.title || item?.name || item?.url || '';
+  return `${materialLabel(item) || '资源'}「${String(title).slice(0, 40)}」`;
+}
+/** 应用内资源剪贴板：localStorage 存一份（同源多个窗口共用），内存兜底 */
+function readResourceClipboard() {
+  let rec = null;
+  try {
+    const raw = localStorage.getItem(RES_CLIP_KEY);
+    if (raw) rec = JSON.parse(raw);
+  } catch { /* ignore */ }
+  if (!rec?.item?.url || !rec.item.kind) rec = resClipMem;
+  return rec?.item?.url ? rec : null;
+}
+function writeResourceClipboard(payload) {
+  const token = 'r' + Date.now().toString(36) + Math.random().toString(36).slice(2, 7);
+  const rec = { token, item: payload, at: Date.now() };
+  resClipMem = rec;
+  try { localStorage.setItem(RES_CLIP_KEY, JSON.stringify(rec)); } catch { /* ignore */ }
+  return rec;
+}
+/** 把资源标记同步写进系统剪贴板（带行内标记，Ctrl+V 能识别）；失败 / 无权限时静默 —— 右键节点「粘贴资源」仍然可用 */
+async function syncResourceToSystemClipboard(rec, payload) {
+  try {
+    const text = `Weave 资源：${materialTitle(payload) || payload.url}`;
+    const holder = document.createElement('div');
+    holder.textContent = text;
+    const html = `<!-- weave-resource:${rec.token} -->${holder.innerHTML}`;
+    if (!navigator.clipboard?.write || typeof ClipboardItem !== 'function') return;
+    await Promise.race([
+      navigator.clipboard.write([new ClipboardItem({
+        'text/plain': new Blob([text], { type: 'text/plain' }),
+        'text/html': new Blob([html], { type: 'text/html' }),
+      })]),
+      new Promise((resolve) => setTimeout(resolve, 800)),
+    ]);
+  } catch { /* 系统剪贴板不可用 / 被拒绝：忽略 */ }
+}
+/** 右键「复制资源」：记到应用剪贴板，并后台同步一份带标记的系统剪贴板（Ctrl+V 能认出是 Weave 资源） */
+async function copyResourceToClipboard(item) {
+  const payload = resourceCopyPayload(item);
+  if (!payload) { toast('这个资源没有可复制的内容', 2600); return null; }
+  const rec = writeResourceClipboard(payload);
+  syncResourceToSystemClipboard(rec, payload);
+  toast(`已复制${resourceClipboardLabel(payload)}：选中另一个节点按 Ctrl+V，或右键节点选「粘贴资源」`, 3800);
+  return rec;
+}
+/** 从图片右键 ctx 推出可复制的图片资源（画布节点图片 / 右侧图片行 / 资料窗口大图） */
+function resourceImageFromCtx(ctx) {
+  let node = ctx?.nodeId ? findNodeElement(ctx.nodeId)?.nodeObj : null;
+  let url = node?.image?.url || '';
+  if (!url && ctx?.src) {
+    const src = String(ctx.src);
+    for (const tpc of els.map?.querySelectorAll('.me-tpc') || []) {
+      const img = tpc.nodeObj?.image;
+      if (img?.url && (img.url === src || src.endsWith(img.url))) { node = tpc.nodeObj; url = img.url; break; }
+    }
+    if (!url) {
+      const rel = src.startsWith(location.origin) ? src.slice(location.origin.length) : src;
+      if (rel.startsWith('/assets/')) url = rel;
+    }
+  }
+  if (!url) return null;
+  const out = { kind: 'image', url };
+  if (node?.image?.name) out.name = node.image.name;
+  if (Number(node?.image?.width) > 0) out.width = Number(node.image.width);
+  if (Number(node?.image?.height) > 0) out.height = Number(node.image.height);
+  return out;
+}
+function nodeHasResource(node, payload) {
+  if (!node || !payload) return false;
+  if (payload.kind === 'image') return Boolean(node.image?.url) && node.image.url === payload.url;
+  const list = Array.isArray(node.media) ? node.media : [];
+  return list.some((m) => m && m.kind === payload.kind && m.url === payload.url && (payload.kind !== 'video' || sameMediaClip(m, payload)));
+}
+/** 把应用剪贴板里的资源粘贴到指定节点（图片→节点图片；其余→追加到 media 列表，同一份文件不重复上传） */
+async function pasteResourceToNode(nodeId, rec = readResourceClipboard()) {
+  const payload = rec?.item?.url ? resourceCopyPayload(rec.item) : null;
+  if (!payload) { toast('还没有复制资源：先在图片 / 视频 / 文档 / 文件夹 / 链接上右键「复制资源」', 3200); return false; }
+  const el = nodeId ? findNodeElement(nodeId) : null;
+  if (!el?.nodeObj) { toast('请先选中要粘贴资源的节点', 2600); return false; }
+  if (nodeHasResource(el.nodeObj, payload)) {
+    toast(`这个节点里已经有同一份${resourceClipboardLabel(payload)}了`, 2800);
+    return false;
+  }
+  if (payload.kind === 'image') {
+    const replaced = Boolean(el.nodeObj.image?.url);
+    const img = { url: payload.url, width: 0, height: 0 };
+    if (Number(payload.width) > 0 && Number(payload.height) > 0) {
+      img.width = Math.round(Number(payload.width)); img.height = Math.round(Number(payload.height));
+    } else {
+      const dim = await new Promise((resolve) => {
+        const probe = new Image();
+        probe.onload = () => resolve({ w: probe.naturalWidth, h: probe.naturalHeight });
+        probe.onerror = () => resolve(null);
+        probe.src = payload.url;
+      });
+      img.width = dim?.w > 0 ? dim.w : 240;
+      img.height = dim?.h > 0 ? dim.h : 160;
+    }
+    const ok = setNodeImage(nodeId, img);
+    if (!ok) { toast('节点已不存在'); return false; }
+    scheduleSave();
+    try { await flushSave(); } catch { /* ignore */ }
+    renderInspector();
+    toast(replaced ? `已把${resourceClipboardLabel(payload)}粘贴到这个节点（替换了原来的图片）` : `已把${resourceClipboardLabel(payload)}粘贴到这个节点`, 3000);
+    return true;
+  }
+  return addMediaAndSave(nodeId, resourceCopyPayload(payload), `已把${resourceClipboardLabel(payload)}粘贴到这个节点`);
+}
+
 function renderMediaSection(node) {
   els.mediaList.innerHTML = '';
   const media = Array.isArray(node?.media) ? node.media : [];
@@ -3465,7 +3661,9 @@ function addMediaToNode(nodeId, item) {
   if (!el?.nodeObj) return false;
   const beforeRect = el.getBoundingClientRect();
   const list = Array.isArray(el.nodeObj.media) ? el.nodeObj.media : [];
-  if (item.kind === 'url' || !item.url || !list.some((m) => m.url === item.url && m.kind === item.kind)) {
+  // 视频按「url + 片段区间」判重：同一原视频的不同片段子节点可以共存在一个节点里
+  const dup = list.some((m) => m && m.url === item.url && m.kind === item.kind && (item.kind !== 'video' || sameMediaClip(m, item)));
+  if (item.kind === 'url' || !item.url || !dup) {
     list.push(item);
   }
   el.nodeObj.media = list;
@@ -12523,6 +12721,12 @@ function bindEvents() {
     closeImgMenu();
     if (ctx) copyImageToClipboard(ctx);
   });
+  els.imCopyRes?.addEventListener('click', () => {
+    const ctx = state.imgMenuCtx;
+    closeImgMenu();
+    const item = resourceImageFromCtx(ctx);
+    if (item) copyResourceToClipboard(item).catch((err) => toast('复制资源失败：' + (err?.message || err), 3000));
+  });
   els.imRemove?.addEventListener('click', () => {
     const ctx = state.imgMenuCtx;
     closeImgMenu();
@@ -12568,6 +12772,11 @@ function bindEvents() {
     } else {
       copyAssetPath(item.url);
     }
+  });
+  els.mrCopyRes?.addEventListener('click', () => {
+    const ctx = state.mediaRowMenuCtx;
+    closeMediaRowMenu();
+    if (ctx?.item) copyResourceToClipboard(ctx.item).catch((err) => toast('复制资源失败：' + (err?.message || err), 3000));
   });
   els.mrEdit?.addEventListener('click', () => {
     const ctx = state.mediaRowMenuCtx;
@@ -12618,6 +12827,11 @@ function bindEvents() {
     }
   });
 
+  els.amCopyRes?.addEventListener('click', () => {
+    const ctx = state.assetMenuCtx;
+    closeAssetMenu();
+    if (ctx?.item) copyResourceToClipboard(ctx.item).catch((err) => toast('复制资源失败：' + (err?.message || err), 3000));
+  });
   els.amEdit?.addEventListener('click', () => {
     const ctx = state.assetMenuCtx;
     closeAssetMenu();
@@ -12658,6 +12872,11 @@ function bindEvents() {
     const ok = await copyText(p);
     toast(ok ? '已复制文件夹路径：' + p : '文件夹路径：' + p, ok ? 4000 : 6000);
   });
+  els.fldCopyRes?.addEventListener('click', () => {
+    const ctx = state.folderMenuCtx;
+    closeFolderMenu();
+    if (ctx?.item) copyResourceToClipboard(ctx.item).catch((err) => toast('复制资源失败：' + (err?.message || err), 3000));
+  });
   els.fldPin?.addEventListener('click', async () => {
     const ctx = state.folderMenuCtx;
     closeFolderMenu();
@@ -12693,6 +12912,11 @@ function bindEvents() {
     if (!u) return;
     const ok = await copyText(u);
     toast(ok ? '已复制网页链接：' + u : '网页链接：' + u, ok ? 4000 : 6000);
+  });
+  els.lkCopyRes?.addEventListener('click', () => {
+    const ctx = state.linkMenuCtx;
+    closeLinkMenu();
+    if (ctx?.item) copyResourceToClipboard(ctx.item).catch((err) => toast('复制资源失败：' + (err?.message || err), 3000));
   });
   els.lkEdit?.addEventListener('click', () => {
     const ctx = state.linkMenuCtx;
@@ -12758,6 +12982,18 @@ function bindEvents() {
     if (active && (active.tagName === 'INPUT' || active.tagName === 'TEXTAREA' || active.isContentEditable)) return;
     const plain = cd.getData('text/plain') || '';
     const html = cd.getData('text/html') || '';
+    // 0) 资源剪贴板：图片 / 视频 / 文档 / 文件夹 / 链接右键「复制资源」时写进系统剪贴板的标记 → 粘贴到当前选中节点
+    const resHit = /weave-resource:([a-z0-9]+)/i.exec(html + '\n' + plain);
+    if (resHit) {
+      const rec = readResourceClipboard();
+      if (rec && rec.token === resHit[1]) {
+        e.preventDefault();
+        e.stopPropagation();
+        if (!state.selectedNodeId) { toast('请先选中要粘贴资源的节点', 2600); return; }
+        pasteResourceToNode(state.selectedNodeId, rec).catch((err) => toast('粘贴资源失败：' + (err?.message || err), 3200));
+        return;
+      }
+    }
     // 先判断是不是树状大纲（XMind 复制分支 / 带缩进文本 / 嵌套列表）：这类要保留层级，不能被当成单张图片
     if (looksLikeOutlineClipboard(plain, html)) {
       e.preventDefault();
@@ -12959,13 +13195,24 @@ function bindEvents() {
   els.map.addEventListener('dblclick', (e) => {
     const text = e.target.closest?.('.text');
     const tpc = text?.parentElement;
-    if (!text || !tpc?.classList.contains('me-tpc') || !tpc.nodeObj || !mind) return;
-    if (e.target.closest('.ml-ilink')) return;
-    // 纯文本节点双击直接编辑；带格式节点双击先选中词（用于局部加粗 / 变色），F2 或右键菜单再编辑文字
-    if (!tpc.nodeObj.rich) {
-      e.preventDefault();
-      try { mind.editTopic(tpc); } catch (err) { console.warn(err); }
+    if (text && tpc?.classList.contains('me-tpc') && tpc.nodeObj && mind) {
+      if (e.target.closest('.ml-ilink')) return;
+      // 纯文本节点双击直接编辑；带格式节点双击先选中词（用于局部加粗 / 变色），F2 或右键菜单再编辑文字
+      if (!tpc.nodeObj.rich) {
+        e.preventDefault();
+        try { mind.editTopic(tpc); } catch (err) { console.warn(err); }
+      }
+      return;
     }
+    // 纯资源节点（没有文字）：双击卡片空白处 / 媒体容器空隙 / 图片（非编辑模式）也能补文字
+    // （空文字的 .text 现在有一条约 22px 的「＋ 添加文字（双击）」提示条，这里再兜底卡片其它空白区域）
+    const card = e.target.closest?.('.me-tpc');
+    if (!card || !card.nodeObj || !mind) return;
+    if (String(card.nodeObj.topic ?? '').trim()) return;
+    if (state.editMode) return;
+    if (e.target.closest('video, audio, button, a, input, .ml-video-wrap, .ml-doc-chip, .ml-link-card, .ml-ibadges, .ml-vstudy, .vreg-chip, .vmark-chip, .me-tpc > img')) return;
+    e.preventDefault();
+    try { mind.editTopic(card); } catch (err) { console.warn(err); }
   }, false);
 
   // 右键：图片 → 图片菜单（查看大图 / 复制）；文字有选区 → 富文本菜单；否则节点菜单

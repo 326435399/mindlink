@@ -115,10 +115,51 @@ async function startServer(dir) {
   return server.address().port;
 }
 
+// 自动化测试用：不真的拉起系统浏览器（与 server.js 的 MINDLINK_NO_OPEN 同类）；把外链目标打到 stdout 供断言
+const NO_EXTERNAL_OPEN = process.env.MINDLINK_NO_EXTERNAL === '1';
 function openExternalSafe(url) {
   try {
-    if (/^https?:\/\//i.test(url)) shell.openExternal(url).catch(() => {});
+    if (!/^https?:\/\//i.test(url)) return;
+    if (NO_EXTERNAL_OPEN) { console.log('[weave] external-link ' + url); return; }
+    shell.openExternal(url).catch(() => {});
   } catch { /* ignore */ }
+}
+/** 是不是 Weave 自己的页面地址（内置本地服务 http://127.0.0.1:<port>/…） */
+function isWeaveUrl(url) {
+  return Boolean(serverPort) && typeof url === 'string' && url.startsWith(`http://127.0.0.1:${serverPort}/`);
+}
+/**
+ * 所有 Weave 窗口（主窗口 / 参考窗 / 星空图谱 / 独立资料窗口）统一外链行为：
+ * 新开窗口 = Weave 自己的地址才允许（参考窗等）；其余 http(s) 一律交给系统默认浏览器（shell.openExternal），
+ * 不在 Electron 里新开裸窗口（以前只有主窗口挂了拦截，参考窗 / 独立资料窗口点网页链接会在 Electron 里弹一个自己的窗口）。
+ */
+function attachExternalLinkGuards(contents) {
+  if (!contents || contents.__weaveLinkGuards) return;
+  contents.__weaveLinkGuards = true;
+  contents.setWindowOpenHandler(({ url }) => {
+    if (isWeaveUrl(url)) {
+      return {
+        action: 'allow',
+        overrideBrowserWindowOptions: {
+          width: 1280,
+          height: 860,
+          minWidth: 960,
+          minHeight: 620,
+          autoHideMenuBar: true,
+          backgroundColor: '#f7f8fb',
+          icon: ICON_PATH,
+          webPreferences: { contextIsolation: true, nodeIntegration: false, sandbox: false },
+        },
+      };
+    }
+    openExternalSafe(url);
+    return { action: 'deny' };
+  });
+  contents.on('will-navigate', (e, url) => {
+    if (isWeaveUrl(url)) return;
+    e.preventDefault();
+    openExternalSafe(url);
+  });
 }
 
 /**
@@ -168,30 +209,7 @@ function createMainWindow() {
   });
   mainWindow.once('ready-to-show', () => mainWindow.show());
   mainWindow.on('closed', () => { mainWindow = null; });
-  mainWindow.webContents.setWindowOpenHandler(({ url }) => {
-    if (url.startsWith(base + '/')) {
-      return {
-        action: 'allow',
-        overrideBrowserWindowOptions: {
-          width: 1280,
-          height: 860,
-          minWidth: 960,
-          minHeight: 620,
-          autoHideMenuBar: true,
-          backgroundColor: '#f7f8fb',
-          icon: ICON_PATH,
-          webPreferences: { contextIsolation: true, nodeIntegration: false, sandbox: false },
-        },
-      };
-    }
-    openExternalSafe(url);
-    return { action: 'deny' };
-  });
-  mainWindow.webContents.on('will-navigate', (e, url) => {
-    if (url.startsWith(base + '/')) return;
-    e.preventDefault();
-    openExternalSafe(url);
-  });
+  attachExternalLinkGuards(mainWindow.webContents);
   mainWindow.loadURL(base + '/');
 }
 
@@ -466,6 +484,10 @@ if (!gotLock) {
   });
 
   app.whenReady().then(async () => {
+    // 所有窗口（含之后由 window.open / IPC 弹出的参考窗、独立资料窗口）统一挂外链守卫
+    app.on('web-contents-created', (_e, contents) => {
+      try { if (contents?.getType?.() === 'window') attachExternalLinkGuards(contents); } catch { /* ignore */ }
+    });
     try {
       vaultDir = await resolveVaultDir();
       if (!vaultDir) { app.quit(); return; }
