@@ -14,8 +14,8 @@
     <header id="topbar">
       <div class="brand" id="brand" title="操作约定：单击 = 内置打开 / 跳转；Shift+单击 = 用系统默认程序 / 新窗口打开；右键 = 更多菜单；中键拖动 = 平移画布；F = 聚焦选中节点">Weave</div>
       <div class="nav">
-        <button id="btnBack" class="icon-btn" title="后退 / 撤销上一步跳转（Ctrl+Z）" disabled><span class="wi wi-back"></span></button>
-        <button id="btnForward" class="icon-btn" title="前进 / 重做跳转（Ctrl+Y）" disabled><span class="wi wi-forward"></span></button>
+        <button id="btnBack" class="icon-btn" title="后退历史跳转（Alt+←）；Ctrl+Z 优先撤销节点文字修改，没有可撤销文字时后退" disabled><span class="wi wi-back"></span></button>
+        <button id="btnForward" class="icon-btn" title="前进历史跳转（Alt+→）；Ctrl+Y / Ctrl+Shift+Z 优先重做节点文字修改，没有可重做文字时前进" disabled><span class="wi wi-forward"></span></button>
       </div>
       <div id="mapTitle" class="map-title">未打开知识图谱</div>
       <!-- 顶栏「快捷访问」：全局文件夹书签（可拖动排序 / 拖出移除 / 超出时左右滚动；只存路径不复制文件） -->

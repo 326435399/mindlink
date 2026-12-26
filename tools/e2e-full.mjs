@@ -6942,7 +6942,7 @@ async function main() {
     }
   });
 
-  await step('C64', '专注 / 取消专注快捷键 H + 右键菜单清理：H 只显示选中节点及其子树，再按 H 或 Esc 取消；右键菜单不再有「摘要」，专注项标注 H，菜单不透明可滚动、注入项无原生 title 气泡', async () => {
+  await step('C64', '专注 / 取消专注快捷键 H + 退出专注回到原节点居中 + 右键菜单清理：H 只显示选中节点及其子树，再按 H / Esc / 右键「取消专注」退出并把原节点居中；右键菜单不再有「摘要」，专注项标注 H 且只显示当前可用的那一个（未专注=专注，已专注=取消专注），菜单不透明可滚动、注入项无原生 title 气泡', async () => {
     const created = await mutApi('/api/maps', jsonOpt('POST', { title: '专注快捷键测试', folder: '' }));
     const ids4 = { h1: 'h1' + Math.random().toString(36).slice(2, 6), h1a: 'ha' + Math.random().toString(36).slice(2, 6), h1aa: 'hb' + Math.random().toString(36).slice(2, 6), h2: 'h2' + Math.random().toString(36).slice(2, 6) };
     await mutApi('/api/maps/' + created.id, jsonOpt('PUT', {
@@ -6981,21 +6981,69 @@ async function main() {
       await sleep(450);
       const f1 = await focusDom();
       assert(f1.on && f1.topics.length === 3 && f1.topics.includes('专注根节点') && f1.topics.includes('子节点 A') && f1.topics.includes('孙节点 A1') && !f1.topics.includes('旁边节点 B'), 'H 未正确进入专注：' + JSON.stringify(f1));
-      // 2) 再按 H：取消专注，全部节点回来
+      const nodeCenter = (nid) => p.evaluate((id) => {
+        const map = document.getElementById('map');
+        const t = [...document.querySelectorAll('#map .me-tpc')].find((el) => el.nodeObj?.id === id);
+        const mr = map.getBoundingClientRect();
+        const r = t?.getBoundingClientRect();
+        return r ? { dx: Math.round((r.left + r.width / 2) - (mr.left + mr.width / 2)), dy: Math.round((r.top + r.height / 2) - (mr.top + mr.height / 2)) } : null;
+      }, nid);
+      const openNodeMenu = async (nid) => {
+        await selectNode(nid);
+        await p.evaluate((id) => {
+          const t = [...document.querySelectorAll('#map .me-tpc')].find((el) => el.nodeObj?.id === id);
+          const te = t.querySelector(':scope > .text');
+          const r = (te || t).getBoundingClientRect();
+          (te || t).dispatchEvent(new MouseEvent('contextmenu', { bubbles: true, cancelable: true, view: window, clientX: r.left + 12, clientY: r.top + 6, button: 2, buttons: 2 }));
+        }, nid);
+        // 菜单是库在 200ms 后才显示、随后本应用追加菜单项：等到注入项出现再多等一点，避免读到上一次留下的旧菜单项
+        await p.waitForFunction(() => Boolean(document.getElementById('ml-ctx-edittext')) && !document.querySelector('#map .context-menu')?.hidden, { timeout: 6000, polling: 50 });
+        await sleep(220);
+        return p.evaluate(() => {
+          const f = document.getElementById('cm-fucus'), u = document.getElementById('cm-unfucus');
+          const vis = (el) => { if (!el) return false; const cs = getComputedStyle(el); return cs.display !== 'none' && cs.visibility !== 'hidden' && el.getBoundingClientRect().height > 0; };
+          return { focusVis: vis(f), unfVis: vis(u) };
+        });
+      };
+      // 2) 再按 H：取消专注，全部节点回来，并且刚才专注的节点回到画布正中
       await p.keyboard.press('KeyH');
       await sleep(500);
       const f2 = await focusDom();
       assert(!f2.on && f2.topics.length === 5 && f2.topics.includes('旁边节点 B'), '再按 H 未取消专注：' + JSON.stringify(f2));
-      // 3) Esc 也能退出专注
+      const c2 = await nodeCenter(ids4.h1);
+      assert(c2 && Math.abs(c2.dx) <= 3 && Math.abs(c2.dy) <= 3, '按 H 退出专注后原节点未居中：' + JSON.stringify(c2));
+      // 3) Esc 也能退出专注；先进入专注并平移画布，退出后仍要回到原节点中间
       await selectNode(ids4.h1);
       await p.keyboard.press('KeyH');
       await sleep(400);
       assert((await focusDom()).on, '第二次 H 未进入专注');
+      await p.evaluate(() => { try { window.__mindlink.mind.move(300, 170, false); } catch { /* ignore */ } });
+      await sleep(150);
+      const cMoved = await nodeCenter(ids4.h1);
+      assert(cMoved && (Math.abs(cMoved.dx) > 20 || Math.abs(cMoved.dy) > 20), '专注模式下平移画布未生效（无法验证退出居中）：' + JSON.stringify(cMoved));
       await p.bringToFront();
       await p.keyboard.press('Escape');
-      await sleep(450);
+      await sleep(550);
       const f3 = await focusDom();
       assert(!f3.on && f3.topics.length === 5, 'Esc 未退出专注：' + JSON.stringify(f3));
+      const c3 = await nodeCenter(ids4.h1);
+      assert(c3 && Math.abs(c3.dx) <= 3 && Math.abs(c3.dy) <= 3, 'Esc 退出专注后原节点未居中：' + JSON.stringify(c3));
+      // 3b) 右键菜单：未专注只显示「专注 H」；点它进入专注；专注中右键只显示「取消专注 H」；点它退出并居中
+      const mNormal = await openNodeMenu(ids4.h1);
+      assert(mNormal.focusVis && !mNormal.unfVis, '未专注时右键菜单应只显示「专注」：' + JSON.stringify(mNormal));
+      await p.evaluate(() => document.getElementById('cm-fucus').click());
+      await sleep(550);
+      assert((await focusDom()).on, '右键「专注」未进入专注模式');
+      await p.evaluate(() => { try { window.__mindlink.mind.move(-260, 150, false); } catch { /* ignore */ } });
+      await sleep(120);
+      const mFocused = await openNodeMenu(ids4.h1);
+      assert(!mFocused.focusVis && mFocused.unfVis, '专注中右键菜单应只显示「取消专注」：' + JSON.stringify(mFocused));
+      await p.evaluate(() => document.getElementById('cm-unfucus').click());
+      await sleep(650);
+      const fMenuExit = await focusDom();
+      assert(!fMenuExit.on && fMenuExit.topics.length === 5, '右键「取消专注」未退出专注：' + JSON.stringify(fMenuExit));
+      const cMenu = await nodeCenter(ids4.h1);
+      assert(cMenu && Math.abs(cMenu.dx) <= 3 && Math.abs(cMenu.dy) <= 3, '右键「取消专注」退出后原节点未居中：' + JSON.stringify(cMenu));
       // 4) 正在编辑节点文字时按 H 只输入字母，不触发专注（真实点击节点让画布获得焦点）
       await p.evaluate((nid) => {
         const t = [...document.querySelectorAll('#map .me-tpc')].find((el) => el.nodeObj?.id === nid);
@@ -7021,7 +7069,8 @@ async function main() {
         const r = (te || t).getBoundingClientRect();
         (te || t).dispatchEvent(new MouseEvent('contextmenu', { bubbles: true, cancelable: true, view: window, clientX: r.left + 12, clientY: r.top + 6, button: 2, buttons: 2 }));
       }, ids4.h2);
-      await p.waitForFunction(() => Boolean(document.getElementById('ml-ctx-edittext')), { timeout: 6000, polling: 100 });
+      await p.waitForFunction(() => Boolean(document.getElementById('ml-ctx-edittext')) && !document.querySelector('#map .context-menu')?.hidden, { timeout: 6000, polling: 50 });
+      await sleep(220);
       const menu = await p.evaluate(() => {
         const list = document.querySelector('#map .context-menu .menu-list');
         const cs = getComputedStyle(list);
@@ -7032,15 +7081,17 @@ async function main() {
           summary: Boolean(document.getElementById('cm-summary')),
           focKey: document.getElementById('cm-fucus')?.querySelector('.key')?.textContent || '',
           unfKey: document.getElementById('cm-unfucus')?.querySelector('.key')?.textContent || '',
+          focVisible: (() => { const el = document.getElementById('cm-fucus'); if (!el) return false; return getComputedStyle(el).display !== 'none' && el.getBoundingClientRect().height > 0; })(),
+          unfVisible: (() => { const el = document.getElementById('cm-unfucus'); if (!el) return false; return getComputedStyle(el).display !== 'none' && el.getBoundingClientRect().height > 0; })(),
           titles: injected.map((li) => li.getAttribute('title')).filter(Boolean),
           bg: cs.backgroundColor, liBg, overflowY: cs.overflowY, maxH: cs.maxHeight,
           labels: [...list.children].map((li) => (li.textContent || '').replace(/\s+/g, ' ').trim()).join(' | '),
         };
       });
-      assert(menu.width > 100 && !menu.summary && menu.focKey === 'H' && menu.unfKey === 'H' && menu.titles.length === 0 && menu.bg === 'rgb(255, 255, 255)' && menu.liBg === 'rgb(255, 255, 255)' && menu.overflowY === 'auto' && menu.maxH !== 'none', '右键菜单清理 / 样式不符：' + JSON.stringify(menu));
+      assert(menu.width > 100 && !menu.summary && menu.focKey === 'H' && menu.unfKey === 'H' && menu.focVisible && !menu.unfVisible && menu.titles.length === 0 && menu.bg === 'rgb(255, 255, 255)' && menu.liBg === 'rgb(255, 255, 255)' && menu.overflowY === 'auto' && menu.maxH !== 'none', '右键菜单清理 / 样式不符：' + JSON.stringify(menu));
       assert(!/摘要/.test(menu.labels), '右键菜单仍出现「摘要」：' + menu.labels.slice(0, 160));
       assert(perr.length === 0, '专注快捷键 / 菜单测试页报错：' + perr.slice(0, 2).join(' | '));
-      return 'H 进入专注（只显示子树）✓ · 再按 H 取消 ✓ · Esc 退出专注 ✓ · 编辑文字时 H 只输入不专注 ✓ · 右键无「摘要」/ 专注项标 H / 无原生 title 气泡 / 实底可滚动 ✓';
+      return 'H 进入专注（只显示子树）✓ · 再按 H 取消并把原节点居中 ✓ · Esc 退出专注并居中 ✓ · 右键「专注 / 取消专注」互斥显示、点击生效并居中 ✓ · 编辑文字时 H 只输入不专注 ✓ · 右键无「摘要」/ 专注项标 H / 无原生 title 气泡 / 实底可滚动 ✓';
     } finally {
       await p.close().catch(() => {});
       await mutApi('/api/maps/' + created.id, { method: 'DELETE' }).catch(() => {});
@@ -7135,6 +7186,141 @@ async function main() {
       await r1.close().catch(() => {});
       await r2.close().catch(() => {});
       for (const m of [mapA, mapB, mapC]) await mutApi('/api/maps/' + m.id, { method: 'DELETE' }).catch(() => {});
+    }
+  });
+
+  await step('C66', '节点文字撤销 / 重做：Ctrl+Z 撤销打错字与清空全部文字，Ctrl+Y / Ctrl+Shift+Z 重做，落盘同步；撤销文字不影响节点上的图片 / 资源', async () => {
+    const created = await mutApi('/api/maps', jsonOpt('POST', { title: '文字撤销测试', folder: '' }));
+    await mutApi('/api/maps/' + created.id, jsonOpt('PUT', {
+      title: '文字撤销测试',
+      data: { nodeData: { id: 'uroot', topic: '文字撤销测试', children: [
+        { id: 'u1', topic: '原始文字', children: [{ id: 'u1a', topic: '子节点甲' }, { id: 'u1b', topic: '子节点乙' }] },
+        { id: 'u2', topic: '带图片节点', image: { url: assets.pic.url, width: 180, height: 120 } },
+        { id: 'u3', topic: '其它节点' },
+      ] } },
+      links: {},
+    }));
+    const savedNode = async (id) => {
+      const rec = await mutApi('/api/maps/' + created.id);
+      const walk = (x) => {
+        if (!x) return null;
+        if (x.id === id) return x;
+        for (const c of x.children || []) { const f = walk(c); if (f) return f; }
+        return null;
+      };
+      return walk(rec.data.nodeData);
+    };
+    const waitSaved = async (id, pred, what) => {
+      const end = Date.now() + 4000;
+      let last;
+      while (Date.now() < end) {
+        last = await savedNode(id);
+        if (pred(last)) return last;
+        await sleep(150);
+      }
+      throw new Error('未按预期落盘（' + what + '）：' + JSON.stringify({ topic: last?.topic, img: Boolean(last?.image?.url) }));
+    };
+    const p = await browser.newPage();
+    const perr = [];
+    p.on('pageerror', (e) => perr.push(e.message));
+    try {
+      await p.goto(`${mutBase}/?mapId=${created.id}`, { waitUntil: 'domcontentloaded' });
+      await p.bringToFront();
+      await p.evaluate(() => { try { localStorage.clear(); sessionStorage.clear(); } catch { /* ignore */ } });
+      await p.reload({ waitUntil: 'domcontentloaded' });
+      await p.waitForFunction(() => window.MindLinkHost && document.querySelectorAll('#map .me-tpc').length === 6, { timeout: 15000, polling: 100 });
+      await sleep(700);
+      const nodeInfo = (id) => p.evaluate((nid) => {
+        const t = [...document.querySelectorAll('#map .me-tpc')].find((el) => el.nodeObj?.id === nid);
+        if (!t) return null;
+        const img = t.querySelector(':scope > img');
+        return {
+          topic: t.nodeObj?.topic,
+          text: t.querySelector(':scope > .text')?.textContent ?? '',
+          hasText: t.classList.contains('has-text'),
+          hasImage: t.classList.contains('has-image'),
+          img: Boolean(img), imgW: Math.round(img?.getBoundingClientRect().width || 0),
+        };
+      }, id);
+      const editNodeText = async (id, text, { clear = false } = {}) => {
+        const pt = await p.evaluate((nid) => {
+          const t = [...document.querySelectorAll('#map .me-tpc')].find((el) => el.nodeObj?.id === nid);
+          const te = t.querySelector(':scope > .text') || t;
+          const r = te.getBoundingClientRect();
+          return { x: r.left + Math.min(Math.max(r.width / 2, 6), 40), y: r.top + r.height / 2 };
+        }, id);
+        await p.mouse.click(pt.x, pt.y);
+        await sleep(200);
+        await p.keyboard.press('F2');
+        await p.waitForFunction(() => !!document.getElementById('input-box'), { timeout: 6000, polling: 100 });
+        if (clear) {
+          await p.evaluate(() => {
+            const b = document.getElementById('input-box');
+            b.focus();
+            const sel = window.getSelection();
+            const r = document.createRange();
+            r.selectNodeContents(b);
+            sel.removeAllRanges();
+            sel.addRange(r);
+            document.execCommand?.('delete');
+            b.dispatchEvent(new InputEvent('input', { bubbles: true, inputType: 'deleteContent' }));
+          });
+        }
+        if (text) await p.keyboard.type(text);
+        await sleep(130);
+        await p.keyboard.press('Enter');
+        await sleep(420);
+      };
+      const hotkey = async (key, mods = []) => {
+        for (const m of mods) await p.keyboard.down(m);
+        await p.keyboard.press(key);
+        for (const m of [...mods].reverse()) await p.keyboard.up(m);
+        await sleep(420);
+      };
+      // 1) 打错字 → Ctrl+Z 撤销（界面 + 落盘）→ Ctrl+Y 重做 → Ctrl+Z / Ctrl+Shift+Z 再次重做
+      await editNodeText('u1', '打错了');
+      let n = await nodeInfo('u1');
+      assert(n.topic === '打错了' && n.text === '打错了', 'F2 改文字后节点文字不对：' + JSON.stringify(n));
+      await waitSaved('u1', (x) => x?.topic === '打错了', '改错字');
+      await hotkey('KeyZ', ['Control']);
+      n = await nodeInfo('u1');
+      assert(n.topic === '原始文字' && n.text === '原始文字', 'Ctrl+Z 未撤销打错字：' + JSON.stringify(n));
+      await waitSaved('u1', (x) => x?.topic === '原始文字', '撤销文字');
+      await hotkey('KeyY', ['Control']);
+      n = await nodeInfo('u1');
+      assert(n.topic === '打错了' && n.text === '打错了', 'Ctrl+Y 未重做文字修改：' + JSON.stringify(n));
+      await waitSaved('u1', (x) => x?.topic === '打错了', '重做文字');
+      await hotkey('KeyZ', ['Control']);
+      await hotkey('KeyZ', ['Control', 'Shift']);
+      n = await nodeInfo('u1');
+      assert(n.topic === '打错了', 'Ctrl+Shift+Z 未重做文字修改：' + JSON.stringify(n));
+      await hotkey('KeyZ', ['Control']);
+      n = await nodeInfo('u1');
+      assert(n.topic === '原始文字', '再次 Ctrl+Z 未回到原文字：' + JSON.stringify(n));
+      // 2) 不小心把文字全删光（清空提交）→ Ctrl+Z 恢复文字与 has-text
+      await editNodeText('u1', '', { clear: true });
+      n = await nodeInfo('u1');
+      assert(n.topic === '' && n.text === '' && !n.hasText, '清空文字后节点状态不对：' + JSON.stringify(n));
+      await waitSaved('u1', (x) => x?.topic === '', '清空文字');
+      await hotkey('KeyZ', ['Control']);
+      n = await nodeInfo('u1');
+      assert(n.topic === '原始文字' && n.text === '原始文字' && n.hasText, 'Ctrl+Z 未恢复被清空的文字：' + JSON.stringify(n));
+      await waitSaved('u1', (x) => x?.topic === '原始文字', '撤销清空');
+      // 3) 带图片节点改字后撤销：只回滚文字，图片 / 资源不受影响
+      await editNodeText('u2', '改了字');
+      const beforeUndo = await nodeInfo('u2');
+      assert(beforeUndo.topic === '改了字' && beforeUndo.img, '图片节点改字后状态不对：' + JSON.stringify(beforeUndo));
+      await waitSaved('u2', (x) => x?.topic === '改了字', '图片节点改字');
+      await hotkey('KeyZ', ['Control']);
+      n = await nodeInfo('u2');
+      assert(n.topic === '带图片节点' && n.text === '带图片节点' && n.img && n.imgW > 20 && n.hasImage, '撤销文字影响了图片节点：' + JSON.stringify(n));
+      const s2 = await waitSaved('u2', (x) => x?.topic === '带图片节点' && Boolean(x?.image?.url), '图片节点撤销');
+      assert(Boolean(s2?.image?.url), '撤销文字后图片资源丢失：' + JSON.stringify(s2));
+      assert(perr.length === 0, '文字撤销测试页报错：' + perr.slice(0, 2).join(' | '));
+      return 'Ctrl+Z 撤销打错字并落盘 ✓ · Ctrl+Y / Ctrl+Shift+Z 重做 ✓ · 清空全部文字 Ctrl+Z 恢复 ✓ · 撤销文字不丢图片 / 资源 ✓';
+    } finally {
+      await p.close().catch(() => {});
+      await mutApi('/api/maps/' + created.id, { method: 'DELETE' }).catch(() => {});
     }
   });
 

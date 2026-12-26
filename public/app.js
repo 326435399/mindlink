@@ -1936,6 +1936,14 @@ function decorateNodeContextMenu(nodeId) {
   if (!list) return;
   for (const el of list.querySelectorAll('[data-ml-ctx]')) el.remove();
   hideCtxFlyoutNow();
+  // 「专注 / 取消专注」只显示当前可用的那一个：未专注显示「专注 H」，已专注显示「取消专注 H」
+  try {
+    const inFocus = Boolean(mind?.isFocusMode);
+    const cmF = list.querySelector('#cm-fucus');
+    const cmU = list.querySelector('#cm-unfucus');
+    if (cmF) cmF.style.display = inFocus ? 'none' : '';
+    if (cmU) cmU.style.display = inFocus ? '' : 'none';
+  } catch { /* ignore */ }
   const markedNode = findNodeElement(nodeId)?.nodeObj;
   const markText = markedNode && typeof markedNode.mark === 'string' ? markedNode.mark.trim() : '';
   const links = getNodeMenuLinks(nodeId);
@@ -2710,6 +2718,7 @@ async function mountMind(data) {
   };
   const initData = structuredClone(data);
   initData.direction = 1;
+  focusReturnNodeId = null;
   mind = new MindElixir({
     el: els.map,
     // 固定布局：只要右向逻辑图（不提供左向/双侧/向下切换）
@@ -2722,16 +2731,33 @@ async function mountMind(data) {
     scaleMin: 0.3,
     scaleMax: 2.4,
     overflowHidden: false,
+    // 关掉库内置的「整图快照」撤销：它会连同直接改 nodeObj 的资源 / 标签一起回滚，而且每次操作都克隆整图。
+    // 节点文字的撤销 / 重做由应用自己维护轻量文字栈（Ctrl+Z / Ctrl+Y）。
+    allowUndo: false,
   });
   installCanvasView();
   mind.bus.addListener('operation', (op) => {
     // 正在编辑节点文字时，先别用富文本渲染覆盖编辑器
     if (op?.name === 'beginEdit') {
-      if (op.target?.id) state.editingNodeId = op.target.id;
+      if (op.target?.id) {
+        state.editingNodeId = op.target.id;
+        // 进入编辑前记下原文字 / 富文本：提交时压入文字撤销栈（Ctrl+Z 只回滚文字，不影响节点上的媒体 / 标签）
+        pendingTextEdit = { mapId: state.currentMapId, nodeId: op.target.id, before: nodeTextSnapshot(op.target) };
+      }
       scheduleApply();
       return; // 只是进入编辑（还没改数据）：不保存，避免编辑中途把旧内容存盘冲掉其它窗口的实时草稿
     }
-    if (op?.name === 'finishEdit') state.editingNodeId = null;
+    if (op?.name === 'finishEdit') {
+      state.editingNodeId = null;
+      const target = op.target;
+      const pend = pendingTextEdit && target && pendingTextEdit.nodeId === target.id ? pendingTextEdit : null;
+      pendingTextEdit = null;
+      if (target?.id && String(target.topic ?? '') !== String(op.origin ?? '')) {
+        const origin = String(op.origin ?? '');
+        const before = pend?.before && pend.before.topic === origin ? pend.before : { topic: origin };
+        pushTextUndo({ mapId: pend?.mapId || state.currentMapId, nodeId: target.id, before, after: nodeTextSnapshot(target) });
+      }
+    }
     scheduleApply();
     if (state.silent) return;
     scheduleSave();
@@ -2748,17 +2774,36 @@ async function mountMind(data) {
     }
     scheduleApply();
     syncImageResizer();
+    broadcastSwapView();
   });
   const err = await mind.init(structuredClone(initData));
   if (err) throw err;
   try {
     // 右键「摘要」用不到：直接移除该菜单项（不显示、不占位）
     els.map.querySelectorAll('#cm-summary').forEach((el) => el.remove());
-    // 「专注 / 取消专注」标上快捷键 H（与键盘 H 同步）
+    // 「专注 / 取消专注」标上快捷键 H（与键盘 H 同步），点击走应用逻辑（提示 / 节点增强刷新 / 退出后居中）
     for (const id of ['cm-fucus', 'cm-unfucus']) {
       const li = els.map.querySelector('#' + id);
       const keyEl = li?.querySelector('span:last-child');
       if (keyEl) { keyEl.className = 'key'; keyEl.textContent = 'H'; }
+    }
+    const cmFocus = els.map.querySelector('#cm-fucus');
+    const cmUnfocus = els.map.querySelector('#cm-unfucus');
+    if (cmFocus) {
+      cmFocus.onclick = (ev) => {
+        ev?.preventDefault?.();
+        ev?.stopPropagation?.();
+        closeMindMenu();
+        if (!mind?.isFocusMode) toggleMindFocusMode();
+      };
+    }
+    if (cmUnfocus) {
+      cmUnfocus.onclick = (ev) => {
+        ev?.preventDefault?.();
+        ev?.stopPropagation?.();
+        closeMindMenu();
+        if (mind?.isFocusMode) toggleMindFocusMode();
+      };
     }
   } catch { /* ignore */ }
   // XMind 式连线：节点右侧中点 → 子节点左侧中点（库默认是底部出线 / 二次曲线，改成横向平滑曲线）
@@ -2925,6 +2970,7 @@ async function openMap(mapId, { nodeId = null, pushHistory = true, focus = false
       state.saveLeaveArmed = false;
     }
     const rec = await api(`/api/maps/${mapId}`);
+    if (state.currentMapId !== rec.id) clearTextUndoHistory();
     state.currentMapId = rec.id;
     state.jumpFrom = fromMapId && fromMapId !== rec.id ? fromMapId : null;
     state.title = rec.title;
@@ -2973,6 +3019,7 @@ async function openMap(mapId, { nodeId = null, pushHistory = true, focus = false
     try { dock?.setTitle('map', state.title ? '知识图谱 · ' + state.title : '知识图谱'); } catch { /* ignore */ }
     syncDockedGraphs(rec.id, state.jumpFrom);
     renderBookmarks();
+    broadcastSwapView();
     return true;
   } catch (err) {
     toast(err.message || '打开失败');
@@ -3112,13 +3159,60 @@ function focusSelectedPart() {
   focusNodeElement(el, { toggle: true });
 }
 
+// 记住进入专注前聚焦的节点：退出专注后回到它并居中显示
+let focusReturnNodeId = null;
+
+/** 把某个节点移到画布正中间（不改缩放；临时关闭过渡，避免和节点尺寸变化打架而飞偏） */
+function centerNodeInViewport(nodeId, { pulse = false } = {}) {
+  if (!mind || !nodeId) return false;
+  const el = findNodeElement(nodeId);
+  if (!el) return false;
+  const transformEl = getMapTransformEl();
+  if (transformEl) transformEl.style.transition = 'none';
+  const canvas = els.map.getBoundingClientRect();
+  const r = el.getBoundingClientRect();
+  if (!canvas.width || !canvas.height || !r.width) return false;
+  const tr = readCanvasView();
+  const dx = canvas.left + canvas.width / 2 - (r.left + r.width / 2);
+  const dy = canvas.top + canvas.height / 2 - (r.top + r.height / 2);
+  applyCanvasView((tr.x || 0) + dx, (tr.y || 0) + dy, mind.scaleVal || tr.scale || 1);
+  if (pulse) {
+    el.classList.add('pulse');
+    setTimeout(() => { try { el.classList.remove('pulse'); } catch { /* ignore */ } }, 1500);
+  }
+  return true;
+}
+
 /** H 键：专注 / 取消专注（MindElixir 专注模式：只显示当前选中节点和它的子节点；再按 H 或 Esc 退出） */
 function toggleMindFocusMode() {
   if (!mind) return;
   if (mind.isFocusMode) {
+    const anchorId = focusReturnNodeId || state.selectedNodeId;
+    focusReturnNodeId = null;
+    const transformEl = getMapTransformEl();
+    if (transformEl) transformEl.style.transition = 'none';
     try { mind.cancelFocus(); } catch (err) { console.warn('[weave] 取消专注失败', err); }
-    setTimeout(() => { try { applyNodeEnhancements(); syncImageResizer(); } catch { /* ignore */ } }, 40);
-    toast('已取消专注：恢复显示全部节点', 2200);
+    // cancelFocus 内部会调 scrollIntoView 并写回 0.3s 过渡：立刻清掉，待节点增强套用完再精确居中
+    if (transformEl) transformEl.style.transition = 'none';
+    state.lastFocus = null;
+    try { applyNodeEnhancements(); syncImageResizer(); } catch { /* ignore */ }
+    if (anchorId) {
+      const el = findNodeElement(anchorId);
+      if (el) {
+        state.selectedNodeId = anchorId;
+        try { mind.selectNode(el, false); } catch { /* ignore */ }
+        renderInspector();
+      }
+    }
+    if (transformEl) transformEl.style.transition = 'none';
+    nextFrame().then(() => {
+      if (!mind || mind.isFocusMode) return;
+      if (transformEl) transformEl.style.transition = 'none';
+      // 节点增强（图片 / 视频 / 富文本大小）会改变布局：套用后再居中一次，保证退出专注时回到原节点中间
+      try { applyNodeEnhancements(); syncImageResizer(); } catch { /* ignore */ }
+      if (anchorId) centerNodeInViewport(anchorId, { pulse: true });
+    });
+    toast('已取消专注：恢复显示全部节点，并回到刚才专注的节点', 2400);
     return;
   }
   const el = state.selectedNodeId ? findNodeElement(state.selectedNodeId) : null;
@@ -3131,7 +3225,8 @@ function toggleMindFocusMode() {
     return;
   }
   const topic = String(el.nodeObj.topic || '未命名').slice(0, 18);
-  try { mind.focusNode(el); } catch (err) { toast('专注失败：' + (err?.message || err), 2800); return; }
+  focusReturnNodeId = el.nodeObj.id;
+  try { mind.focusNode(el); } catch (err) { focusReturnNodeId = null; toast('专注失败：' + (err?.message || err), 2800); return; }
   setTimeout(() => { try { applyNodeEnhancements(); syncImageResizer(); } catch { /* ignore */ } }, 40);
   toast(`已专注「${topic}」：只显示这个节点和它的子节点（再按 H 或 Esc 取消专注）`, 3000);
 }
@@ -9417,12 +9512,70 @@ function openRefWindow(target) {
 
 // ---------------- 主窗口 ↔ 参考窗口：交换显示（顶部「切换窗口」按钮，位于「文件」旁） ----------------
 // 只有一个可交换窗口（参考窗）时直接交换两窗正在看的图谱 / 节点；有多个时弹出选择。
-const SWAP_QUERY_WAIT = 260;
+// 实时注册表：各窗口在打开图谱 / 选中节点 / 启动时广播自己的当前视图（swap-view），
+// 点击「切换窗口」直接读注册表立即交换，不再每次固定等 260ms 询问回复；兜底才走一问一答。
+const SWAP_QUERY_WAIT = 140;
+const SWAP_PEER_TTL_MS = 60000;
+const SWAP_HEARTBEAT_MS = 5000;
+const swapPeers = new Map(); // clientId -> { clientId, role, view, lastSeen }
 const swapQueries = new Map(); // reqId -> { list: Map<clientId, peer>, timer }
 let swapReqSeq = 0;
+let swapHeartbeatTimer = 0;
 
 function isSwapRole() {
   return !IS_DOCWIN && !IS_EMBED;
+}
+
+function swapRoleName() {
+  return IS_REF ? 'ref' : 'main';
+}
+
+function postSwapMessage(msg) {
+  if (!windowChannel) return;
+  try { windowChannel.postMessage(msg); } catch { /* ignore */ }
+}
+
+function pruneSwapPeers() {
+  const now = Date.now();
+  for (const [id, p] of swapPeers) {
+    if (now - (p.lastSeen || 0) > SWAP_PEER_TTL_MS) swapPeers.delete(id);
+  }
+}
+
+function rememberSwapPeer(msg) {
+  if (!msg?.clientId || msg.clientId === CLIENT_ID) return;
+  if (msg.role !== 'main' && msg.role !== 'ref') return;
+  swapPeers.set(msg.clientId, {
+    clientId: msg.clientId,
+    role: msg.role,
+    view: msg.view || {},
+    lastSeen: Date.now(),
+  });
+}
+
+function liveSwapPeers() {
+  pruneSwapPeers();
+  return [...swapPeers.values()];
+}
+
+/** 广播本窗口当前显示（图谱 / 选中节点）给其它窗口的实时注册表；打开图谱、切换节点、交换完成后都会调用 */
+function broadcastSwapView() {
+  if (!windowChannel || !isSwapRole()) return;
+  postSwapMessage({ type: 'swap-view', clientId: CLIENT_ID, role: swapRoleName(), view: currentViewState() });
+}
+
+function startSwapPresence() {
+  if (!windowChannel || !isSwapRole()) return;
+  clearInterval(swapHeartbeatTimer);
+  swapHeartbeatTimer = setInterval(() => {
+    pruneSwapPeers();
+    broadcastSwapView();
+  }, SWAP_HEARTBEAT_MS);
+  const bye = () => postSwapMessage({ type: 'swap-bye', clientId: CLIENT_ID });
+  window.addEventListener('pagehide', bye);
+  window.addEventListener('beforeunload', bye);
+  document.addEventListener('visibilitychange', () => { if (!document.hidden && isSwapRole()) broadcastSwapView(); });
+  setTimeout(() => broadcastSwapView(), 0);
 }
 
 function currentViewState() {
@@ -9440,18 +9593,22 @@ function swapReqId() {
   return 'swap-' + Date.now().toString(36) + '-' + swapReqSeq.toString(36) + '-' + CLIENT_ID.slice(0, 6);
 }
 
-/** 询问其它窗口当前显示：收集主窗口 / 参考窗口的回应（等待一小段时间后返回） */
+/** 询问其它窗口当前显示（兜底路径）：收集主窗口 / 参考窗口的回应（等待一小段时间后返回） */
 function collectSwapPeers(waitMs = SWAP_QUERY_WAIT) {
   if (!windowChannel || !isSwapRole()) return Promise.resolve([]);
   const reqId = swapReqId();
   return new Promise((resolve) => {
-    const entry = { list: new Map(), timer: 0 };
-    entry.timer = setTimeout(() => {
+    const entry = { list: new Map(), timer: 0, finished: false };
+    const finish = () => {
+      if (entry.finished) return;
+      entry.finished = true;
+      clearTimeout(entry.timer);
       swapQueries.delete(reqId);
       resolve([...entry.list.values()]);
-    }, waitMs);
+    };
+    entry.timer = setTimeout(finish, waitMs);
     swapQueries.set(reqId, entry);
-    try { windowChannel.postMessage({ type: 'swap-query', reqId, source: CLIENT_ID }); } catch { resolve([]); }
+    try { windowChannel.postMessage({ type: 'swap-query', reqId, source: CLIENT_ID }); } catch { finish(); }
   });
 }
 
@@ -9472,9 +9629,11 @@ async function applySwappedView(view) {
         showInspectorEmpty();
       }
     }
+    broadcastSwapView();
     return true;
   }
   await openMap(view.mapId, { nodeId, pushHistory: false, focus: Boolean(nodeId), syncLibFolder: true });
+  broadcastSwapView();
   return true;
 }
 
@@ -9487,6 +9646,8 @@ async function swapWithPeer(peer) {
   try {
     windowChannel.postMessage({ type: 'swap-apply', reqId, target: peer.clientId, fromLabel: IS_REF ? '参考窗口' : '主窗口', view: mine });
   } catch { /* ignore */ }
+  // 立刻把对方在注册表里的视图更新成「它马上就会换成的这份」（防连续点击 / 双击时仍读到旧视图）
+  if (swapPeers.has(peer.clientId)) swapPeers.set(peer.clientId, { ...peer, view: mine, lastSeen: Date.now() });
   try {
     await applySwappedView(theirs);
     toast(`已和${peer.role === 'main' ? '主窗口' : '参考窗口'}交换显示：${theirs.mapTitle || '已切换'}`, 2600);
@@ -9528,25 +9689,42 @@ function openSwapChooser(candidates) {
   els.swapModal.classList.remove('hidden');
 }
 
+let swapBusy = false; // 本窗口正在交换显示：期间的点击排队一次，等当前交换完成后再换回去（防双击用旧视图连发）
+let swapPendingClick = false;
+let swapRemoteChain = Promise.resolve(); // 其它窗口发来的交换请求串行应用
+
 /** 点击顶部「切换窗口」：查询其它窗口；只有一个直接交换，多个弹出选择 */
 async function requestSwapWindow() {
   if (!isSwapRole() || !windowChannel) { toast('当前窗口不支持切换显示', 2600); return; }
   if (!state.currentMapId) { toast('当前窗口还没打开图谱，无法交换显示', 2600); return; }
-  const all = await collectSwapPeers();
-  // 主窗口点了切换：只找参考窗口（主窗口只有一个）；参考窗里点：可换主窗口或其它参考窗口
-  const peers = all
-    .filter((p) => p.clientId && p.clientId !== CLIENT_ID && p.view?.mapId)
-    .filter((p) => (IS_REF ? (p.role === 'main' || p.role === 'ref') : p.role === 'ref'))
-    .sort((a, b) => (a.role === 'main' ? -1 : 0) - (b.role === 'main' ? -1 : 0));
-  if (!peers.length) {
-    toast(IS_REF ? '没有可交换的主窗口或参考窗口' : '当前没有打开的参考窗口：先在「窗口 ▾」里新开一个参考窗口，再点「切换窗口」交换显示', 3600);
-    return;
+  if (swapBusy) { swapPendingClick = true; return; }
+  swapBusy = true;
+  try {
+    // 先用实时注册表（各窗口一有变化就广播当前图谱 / 选中节点）→ 点击立即交换，不等询问超时；注册表为空才兜底询问
+    let all = liveSwapPeers();
+    if (!all.length) all = await collectSwapPeers();
+    // 主窗口点了切换：只找参考窗口（主窗口只有一个）；参考窗里点：可换主窗口或其它参考窗口
+    const peers = all
+      .filter((p) => p.clientId && p.clientId !== CLIENT_ID && p.view?.mapId)
+      .filter((p) => (IS_REF ? (p.role === 'main' || p.role === 'ref') : p.role === 'ref'))
+      .sort((a, b) => (a.role === 'main' ? -1 : 0) - (b.role === 'main' ? -1 : 0));
+    if (!peers.length) {
+      toast(IS_REF ? '没有可交换的主窗口或参考窗口' : '当前没有打开的参考窗口：先在「窗口 ▾」里新开一个参考窗口，再点「切换窗口」交换显示', 3600);
+      return;
+    }
+    if (peers.length === 1) { await swapWithPeer(peers[0]); return; }
+    openSwapChooser(peers);
+  } finally {
+    swapBusy = false;
+    if (swapPendingClick) {
+      swapPendingClick = false;
+      requestSwapWindow().catch(() => {});
+    }
   }
-  if (peers.length === 1) { await swapWithPeer(peers[0]); return; }
-  openSwapChooser(peers);
 }
 
 function setupSwapWindowUI() {
+  startSwapPresence();
   els.btnSwapWin?.addEventListener('click', () => { requestSwapWindow().catch((err) => toast('切换显示失败：' + (err?.message || err), 3000)); });
   els.swapClose?.addEventListener('click', closeSwapChooser);
   els.swapCancel?.addEventListener('click', closeSwapChooser);
@@ -10897,7 +11075,83 @@ async function copySelectionText() {
   return true;
 }
 
-// Ctrl+Z = 后退 / 撤销上一步跳转；Ctrl+Y（或 Ctrl+Shift+Z）= 前进
+// ---------------- 节点文字撤销 / 重做（Ctrl+Z / Ctrl+Y 或 Ctrl+Shift+Z） ----------------
+// 只记录「节点文字（topic + 富文本标记）」的变化：撤销只回滚文字，不会连带影响节点上的媒体 / 标签 / 链接等资源；
+// 没有可撤销的文字修改时，Ctrl+Z / Ctrl+Y 保持原来的后退 / 前进历史跳转（后退 = 上一步打开的文件 / 节点）。
+const TEXT_UNDO_LIMIT = 200;
+let textUndoStack = [];
+let textRedoStack = [];
+let pendingTextEdit = null; // { mapId, nodeId, before }：进入编辑时记下原文字，提交时生成撤销记录
+
+function nodeTextSnapshot(nodeObj) {
+  const snap = { topic: String(nodeObj?.topic ?? '') };
+  if (Array.isArray(nodeObj?.rich) && nodeObj.rich.length) {
+    try { snap.rich = JSON.parse(JSON.stringify(nodeObj.rich)); } catch { /* ignore */ }
+  }
+  return snap;
+}
+function sameNodeText(a, b) {
+  return Boolean(a && b) && a.topic === b.topic && JSON.stringify(a.rich || null) === JSON.stringify(b.rich || null);
+}
+function clearTextUndoHistory() {
+  textUndoStack = [];
+  textRedoStack = [];
+  pendingTextEdit = null;
+}
+function pushTextUndo(entry) {
+  if (!entry || sameNodeText(entry.before, entry.after)) return;
+  // 纯文字相同（仅富文本归一化差异）时不记录
+  if (entry.before.topic === entry.after.topic && !entry.before.rich && !entry.after.rich) return;
+  textUndoStack.push(entry);
+  if (textUndoStack.length > TEXT_UNDO_LIMIT) textUndoStack.shift();
+  textRedoStack = [];
+}
+function restoreNodeTextSnapshot(nodeId, snap) {
+  if (!snap) return false;
+  const el = findNodeElement(nodeId);
+  if (!el?.nodeObj) return false;
+  const node = el.nodeObj;
+  node.topic = String(snap.topic ?? '');
+  if (snap.rich) node.rich = JSON.parse(JSON.stringify(snap.rich)); else delete node.rich;
+  const textEl = el.querySelector(':scope > .text');
+  if (textEl) {
+    delete textEl.dataset.mlRich;
+    textEl.textContent = node.topic;
+    if (node.rich) renderRichInto(textEl, node);
+  }
+  el.classList.toggle('has-text', Boolean(node.topic.trim()));
+  try { mind?.linkDiv?.(); } catch { /* ignore */ }
+  state.silent = true;
+  try { applyNodeEnhancements(); } catch { /* ignore */ }
+  state.silent = false;
+  syncImageResizer();
+  if (state.selectedNodeId === nodeId) renderInspector();
+  scheduleSave();
+  return true;
+}
+function applyTextUndo(direction) {
+  const from = direction < 0 ? textUndoStack : textRedoStack;
+  const to = direction < 0 ? textRedoStack : textUndoStack;
+  if (!from.length) return false;
+  const entry = from[from.length - 1];
+  if (state.currentMapId && entry.mapId && entry.mapId !== state.currentMapId) return false;
+  const el = findNodeElement(entry.nodeId);
+  const expect = direction < 0 ? entry.after : entry.before;
+  // 节点已不存在或文字已被别处改动：丢弃过期记录，不误覆盖
+  if (!el?.nodeObj || String(el.nodeObj.topic ?? '') !== String(expect?.topic ?? '')) {
+    from.pop();
+    return false;
+  }
+  from.pop();
+  const target = direction < 0 ? entry.before : entry.after;
+  if (!restoreNodeTextSnapshot(entry.nodeId, target)) return false;
+  to.push(entry);
+  if (to.length > TEXT_UNDO_LIMIT) to.shift();
+  toast(direction < 0 ? '已撤销文字修改' : '已重做文字修改', 1800);
+  return true;
+}
+
+// Ctrl+Z = 撤销节点文字修改（没有时后退历史跳转）；Ctrl+Y / Ctrl+Shift+Z = 重做文字修改（没有时前进历史跳转）
 function setupHistoryShortcuts() {
   document.addEventListener('keydown', (e) => {
     if (!(e.ctrlKey || e.metaKey) || e.altKey) return;
@@ -10910,6 +11164,7 @@ function setupHistoryShortcuts() {
     e.preventDefault();
     e.stopImmediatePropagation();
     const forward = key === 'y' || (key === 'z' && e.shiftKey);
+    if (applyTextUndo(forward ? 1 : -1)) return;
     goHistory(forward ? 1 : -1);
   }, true);
 }
@@ -10923,18 +11178,32 @@ function setupWindowChannel() {
   windowChannel.addEventListener('message', (ev) => {
     const msg = ev.data;
     if (!msg || typeof msg !== 'object') return;
-    // 主窗口 ↔ 参考窗口交换显示：一问一答收集各窗口当前看到的图谱 / 节点
+    // 主窗口 ↔ 参考窗口交换显示：实时注册表（各窗口状态变化 / 心跳 / 新窗口加入）
+    if ((msg.type === 'swap-view' || msg.type === 'swap-hello') && msg.clientId) {
+      if (msg.clientId === CLIENT_ID) return;
+      const known = swapPeers.has(msg.clientId);
+      rememberSwapPeer(msg);
+      // 第一次见到这个窗口（刚打开 / 刚建好）：回一份自己的视图，双方立刻互相可见，不用等心跳
+      if (!known && isSwapRole()) broadcastSwapView();
+      return;
+    }
+    if (msg.type === 'swap-bye' && msg.clientId) {
+      swapPeers.delete(msg.clientId);
+      return;
+    }
+    // 一问一答兜底：收集各窗口当前看到的图谱 / 节点
     if (msg.type === 'swap-query' && msg.reqId) {
       if (!isSwapRole()) return;
       try {
         windowChannel.postMessage({
           type: 'swap-state', reqId: msg.reqId, clientId: CLIENT_ID,
-          role: IS_REF ? 'ref' : 'main', view: currentViewState(),
+          role: swapRoleName(), view: currentViewState(),
         });
       } catch { /* ignore */ }
       return;
     }
     if (msg.type === 'swap-state' && msg.reqId) {
+      if (msg.clientId && msg.clientId !== CLIENT_ID) rememberSwapPeer({ clientId: msg.clientId, role: msg.role || 'ref', view: msg.view || {} });
       const q = swapQueries.get(msg.reqId);
       if (q && msg.clientId && msg.clientId !== CLIENT_ID) {
         q.list.set(msg.clientId, { clientId: msg.clientId, role: msg.role || 'ref', view: msg.view || {} });
@@ -10943,16 +11212,22 @@ function setupWindowChannel() {
     }
     if (msg.type === 'swap-apply' && msg.target === CLIENT_ID) {
       const view = msg.view || {};
-      applySwappedView(view).then((ok) => {
-        try { windowChannel.postMessage({ type: 'swap-applied', reqId: msg.reqId, clientId: CLIENT_ID, ok: ok !== false }); } catch { /* ignore */ }
-        if (ok !== false) {
-          toast(`已与${msg.fromLabel || '另一个窗口'}交换显示：${view.mapTitle || '已切换'}`, 2600);
+      const reqId = msg.reqId;
+      const fromLabel = msg.fromLabel || '另一个窗口';
+      // 串行应用：连续快速交换时排队，避免两次整图挂载互相打断
+      swapRemoteChain = swapRemoteChain.then(async () => {
+        let ok = false;
+        try {
+          ok = (await applySwappedView(view)) !== false;
+        } catch (err) {
+          toast('交换显示失败：' + (err?.message || err), 3200);
+        }
+        postSwapMessage({ type: 'swap-applied', reqId, clientId: CLIENT_ID, ok });
+        if (ok) {
+          toast(`已与${fromLabel}交换显示：${view.mapTitle || '已切换'}`, 2600);
           try { window.focus(); } catch { /* ignore */ }
         }
-      }).catch((err) => {
-        try { windowChannel.postMessage({ type: 'swap-applied', reqId: msg.reqId, clientId: CLIENT_ID, ok: false }); } catch { /* ignore */ }
-        toast('交换显示失败：' + (err?.message || err), 3200);
-      });
+      }).catch(() => {});
       return;
     }
     if (msg.type === 'open-node-request') {
@@ -11050,6 +11325,7 @@ function setupEditEndWatch() {
     if (!state.editingNodeId) return;
     if (document.getElementById('input-box')) { fitEditBoxToNode(); return; }
     state.editingNodeId = null;
+    pendingTextEdit = null;
     scheduleApply();
   };
   try { new MutationObserver(check).observe(document.body, { childList: true, subtree: true }); } catch { /* ignore */ }
@@ -11067,14 +11343,21 @@ function setupEmptyTopicCommit() {
     if (!id) return;
     const raw = String(box.innerText ?? '').replace(/\u00a0/g, ' ').trim();
     if (raw) return; // 有文字：交给库自己的 onCommit
+    const elNow = findNodeElement(id);
+    const beforeSnap = pendingTextEdit?.nodeId === id ? pendingTextEdit.before : (elNow?.nodeObj ? nodeTextSnapshot(elNow.nodeObj) : null);
+    const mapIdNow = pendingTextEdit?.mapId || state.currentMapId;
     setTimeout(() => {
       if (document.getElementById('input-box')) return; // 又进入了编辑状态
       const el = findNodeElement(id);
       if (state.editingNodeId === id) state.editingNodeId = null; // 库空提交不 fire finishEdit，这里补上
+      if (pendingTextEdit?.nodeId === id) pendingTextEdit = null;
       if (!el?.nodeObj) return;
       if (String(el.nodeObj.topic ?? '') === '') return;
+      const before = beforeSnap || nodeTextSnapshot(el.nodeObj);
       el.nodeObj.topic = '';
       delete el.nodeObj.rich;
+      // 清空全部文字同样记入文字撤销栈（库对空提交不触发 finishEdit）
+      pushTextUndo({ mapId: mapIdNow, nodeId: id, before, after: nodeTextSnapshot(el.nodeObj) });
       const textEl = el.querySelector(':scope > .text');
       if (textEl) { textEl.textContent = ''; delete textEl.dataset.mlRich; }
       try { mind?.linkDiv?.(); } catch { /* ignore */ }
@@ -13970,6 +14253,7 @@ async function boot() {
     toggleInlineImgZoom,
     toggleMindFocusMode,
     currentViewState,
+    getSwapPeers: () => liveSwapPeers(),
     requestSwapWindow,
     applySwappedView,
     splitNodeToNewMap,
