@@ -72,6 +72,8 @@ const PAGE_PARAMS = new URLSearchParams(location.search);
 const IS_REF = PAGE_PARAMS.has('ref');
 // embed = 被停靠面板 / 内嵌参考视图加载（隐藏多余按钮、默认收起左右栏、不写全局界面偏好）
 const IS_EMBED = PAGE_PARAMS.has('embed');
+// docwin = 独立「资料窗口」（Electron 顶层窗口，可放到另一块屏幕；只显示一份资料面板）
+const IS_DOCWIN = PAGE_PARAMS.get('docwin') === '1';
 // 书签页是主窗口专属功能（参考窗 / 独立参考窗 / 内嵌面板不显示书签栏与书签操作）
 const BOOKMARKS_ENABLED = !IS_REF && !IS_EMBED;
 // 每个窗口一个客户端标识：保存时随请求带给服务端，用于多窗口实时同步时跳过自己
@@ -3113,6 +3115,7 @@ function setupUnsavedGuard() {
 
 async function doSaveNow(mapId) {
   if (!mind || state.currentMapId !== mapId) return null;
+  captureAllVideoPlayback();
   state.dirty = false;
   saveInFlight += 1;
   setSaveStatus('保存中…');
@@ -3698,7 +3701,7 @@ function openDocPanel(spec, opts = {}) {
   const panel = dock.open('doc', { ...spec, key, title }, { title: '资料窗口 · ' + title, float, floatRect: rect });
   if (panel) {
     state.lastDocPanelId = panel.id;
-    if (float) rememberDocFloatRect(panel);
+    if (float && !IS_DOCWIN) rememberDocFloatRect(panel);
   }
   return panel;
 }
@@ -3726,7 +3729,17 @@ function docToolbar(root, panel, actions = []) {
   const bar = make('div', 'docp-bar');
   bar.appendChild(make('span', 'docp-title', panel.params?.title || '资料'));
   const tools = make('div', 'docp-tools');
-  for (const a of actions) {
+  const list = actions.filter(Boolean).slice();
+  // 所有资料窗口都能一键弹成独立顶层窗口（可拖到另一块屏幕；桌面版有副屏时自动开在副屏）
+  if (!IS_DOCWIN && panel?.params?.docKind && panel.params.docKind !== 'slot') {
+    list.push({
+      label: '⧉ 独立窗口',
+      title: '把整个资料窗口弹到独立窗口（工具台 / 字幕 / 逐帧都在；可拖到另一块屏幕，有副屏时自动开在副屏）',
+      onClick: () => openDetachedDocWindow(panel),
+      cls: 'docp-detach',
+    });
+  }
+  for (const a of list) {
     if (!a) continue;
     const b = make('button', 'docp-btn' + (a.cls ? ' ' + a.cls : ''));
     setIconLabel(b, a.label, a.icon);
@@ -3741,6 +3754,7 @@ function docToolbar(root, panel, actions = []) {
 }
 
 function renderDocPanel(panel, body) {
+  captureAllVideoPlayback();
   stopDocMedia(panel);
   body.innerHTML = '';
   const p = panel.params || {};
@@ -3815,6 +3829,7 @@ function renderDocPanel(panel, body) {
     if (vItem.poster) video.poster = vItem.poster;
     attachVideoSubtitleTrack(video, vItem);
     attachVideoClipGuard(video, vItem); // 片段子节点：资料窗口里也只播这一段
+    if (mediaOwner?.node) attachVideoProgress(video, mediaOwner.node, vItem, state.currentMapId);
     const pipSupported = typeof video.requestPictureInPicture === 'function' && Boolean(document.pictureInPictureEnabled);
     const pipBtn = pipSupported ? {
       label: '⧉ 画中画',
@@ -3831,7 +3846,6 @@ function renderDocPanel(panel, body) {
           pickSubtitleFileForVideo(video, vItem);
         },
       },
-      { label: '↗ 独立窗口', title: '在新的独立浏览器窗口打开播放器（可并排 / 拖到副屏，主窗口关掉也能继续播）', onClick: () => openPlayerWindow(vItem, video.currentTime || 0) },
       { label: '↗ 用系统默认程序打开', title: '用系统默认程序打开原视频（右键菜单也可）', onClick: () => openExternally(vItem.url, title) },
     ]);
     const wrap = make('div', 'docp-stage docp-video-stage');
@@ -4057,14 +4071,8 @@ function registerDocPanelKind() {
     },
     standalone(panel) {
       const p = panel.params || {};
-      if (p.docKind === 'video' && p.item?.url) return { url: playerUrlForItem({ kind: 'video', url: p.item.url, name: p.title }, 0) };
-      if (p.docKind === 'url' && p.item?.url) return { url: playerUrlForItem(p.item, 0) };
-      if (p.docKind === 'player' && (p.src || p.embedSrc)) {
-        const q = new URLSearchParams({ title: p.title || '视频播放' });
-        if (p.embedSrc) q.set('embed', p.embedSrc); else q.set('src', p.src);
-        return { url: '/player?' + q.toString() };
-      }
-      return null;
+      if (!p.docKind || p.docKind === 'slot') return null;
+      return { url: buildDocWindowUrl(p) };
     },
   });
 }
@@ -4095,6 +4103,116 @@ function playerUrlForItem(item, startAt = 0) {
     return '';
   }
   return '/player?' + p.toString();
+}
+
+// ---------------- 独立「资料窗口」（Electron 顶层窗口 / 浏览器弹窗）：可放到另一块屏幕，边看视频边在主窗口记笔记 ----------------
+function findNodeInData(root, id) {
+  if (!root) return null;
+  if (root.id === id) return root;
+  for (const c of root.children || []) {
+    const r = findNodeInData(c, id);
+    if (r) return r;
+  }
+  return null;
+}
+
+/** 构造资料窗口的 URL（/?docwin=1&mapId=...&nodeId=...&docKind=...&url=...） */
+function buildDocWindowUrl(params = {}) {
+  const p = params || {};
+  const item = p.item || null;
+  const q = new URLSearchParams();
+  q.set('docwin', '1');
+  if (state.currentMapId) q.set('mapId', state.currentMapId);
+  let ownerId = '';
+  try { if (item) ownerId = findMediaOwnerForItem(item)?.node?.id || ''; } catch { /* ignore */ }
+  if (ownerId) q.set('nodeId', ownerId);
+  q.set('docKind', p.docKind || '');
+  q.set('title', p.title || '');
+  if (p.docKind === 'image') {
+    q.set('src', p.src || '');
+  } else if (p.docKind === 'video') {
+    q.set('url', item?.url || p.src || '');
+    const clip = getVideoClip(item);
+    if (clip) q.set('clip', `${clip.start}-${clip.end}`);
+  } else if (p.docKind === 'url') {
+    if (item?.url) q.set('url', item.url);
+  } else if (p.docKind === 'player') {
+    if (p.embedSrc) q.set('embed', p.embedSrc);
+    else if (p.src) q.set('src', p.src);
+  } else {
+    if (item?.url) q.set('url', item.url);
+    else if (p.src) q.set('src', p.src);
+  }
+  return '/?' + q.toString();
+}
+
+/** 把面板里的资料弹成独立窗口：桌面版走主进程（有副屏时自动放到另一块屏幕），浏览器退回 window.open */
+function openDetachedDocWindow(panel) {
+  const p = panel?.params || {};
+  if (!p.docKind || p.docKind === 'slot') { toast('资料窗口里还没有资料'); return false; }
+  const url = buildDocWindowUrl(p);
+  const title = '资料窗口 · ' + (p.title || '资料');
+  const desktop = window.neuronDesktop;
+  if (desktop?.openDocWindow) {
+    desktop.openDocWindow({ url, title }).then((res) => {
+      if (!res?.ok) { toast('打开独立资料窗口失败：' + (res?.error || '未知错误'), 3600); return; }
+      if (res.movedToOther) toast('资料窗口已打开在另一块屏幕（可自由拖动 / 缩放）', 2800);
+      else toast('资料窗口已在独立窗口打开（可拖到另一块屏幕）', 2600);
+    }).catch((err) => toast('打开独立窗口失败：' + (err?.message || err), 3400));
+    return true;
+  }
+  let win = null;
+  try { win = window.open(url, '_blank', 'width=1280,height=860,menubar=no,toolbar=no,location=no,status=no,resizable=yes,scrollbars=yes'); } catch { /* ignore */ }
+  if (!win) { toast('新窗口被浏览器拦截了：请允许本站弹出窗口'); return false; }
+  try { win.focus(); } catch { /* ignore */ }
+  return true;
+}
+
+/** docwin 页面启动：只打开这一份资料（渲染与主窗口资料窗口完全同一套 renderDocPanel） */
+async function openDocWinFromParams() {
+  document.body.classList.add('docwin-mode');
+  const mapId = PAGE_PARAMS.get('mapId') || '';
+  const nodeId = PAGE_PARAMS.get('nodeId') || '';
+  const docKind = PAGE_PARAMS.get('docKind') || '';
+  const title = PAGE_PARAMS.get('title') || '资料窗口';
+  const url = PAGE_PARAMS.get('url') || '';
+  const src = PAGE_PARAMS.get('src') || '';
+  const clipStr = PAGE_PARAMS.get('clip') || '';
+  let node = null;
+  if (mapId && state.maps.some((m) => m.id === mapId)) {
+    try { await openMap(mapId, { pushHistory: false }); } catch (err) { console.warn('[weave] 独立资料窗口打开图谱失败', err?.message || err); }
+    if (mind && nodeId) node = findNodeInData(mind.nodeData, nodeId);
+  }
+  let spec = null;
+  if (docKind === 'image') {
+    const img = node?.image || null;
+    spec = { docKind: 'image', title: title || node?.topic || '图片', src: img?.url || src || url, caption: node?.topic || title };
+  } else if (docKind === 'player') {
+    spec = { docKind: 'player', title, src: customParam('src'), embedSrc: customParam('embed') };
+  } else {
+    let item = null;
+    if (node && url) {
+      const list = Array.isArray(node.media) ? node.media : [];
+      const sameUrl = list.filter((m) => m && m.url === url);
+      if (clipStr) {
+        item = sameUrl.find((m) => { const c = getVideoClip(m); return c && `${c.start}-${c.end}` === clipStr; }) || null;
+      }
+      item = item || sameUrl[0] || null;
+    }
+    if (!item && url) item = { kind: docKind === 'video' ? 'video' : (docKind || 'text'), url, name: title || url };
+    if (item) spec = materialDocSpec(item) || { docKind: materialDocKind(item), title: title || materialLabel(item), item };
+  }
+  if (!spec) {
+    document.body.innerHTML = '<div style="padding:32px;font:14px/1.8 Microsoft YaHei,sans-serif;color:#526057">找不到这份资料（所在节点或附件可能已被删除）。</div>';
+    return;
+  }
+  const panel = openDocPanel(spec, { float: true, floatRect: { x: 0, y: 0, width: window.innerWidth, height: window.innerHeight } });
+  try {
+    const floatEl = panel?.element?.closest?.('.dock-float');
+    if (floatEl) floatEl.classList.add('docwin-panel');
+  } catch { /* ignore */ }
+  document.title = '资料窗口 · ' + (spec.title || '资料');
+  function customParam(name) { return PAGE_PARAMS.get(name) || ''; }
 }
 
 // 在独立的浏览器窗口播放（/player）：可拖到副屏、与主窗口并排，主窗口关掉也能继续播
@@ -5913,6 +6031,181 @@ function openVideoRegionEditor({ item, video, owner }) {
   setTimeout(() => { const el = rowsBox.querySelector('.vr-label'); if (el) el.focus(); }, 30);
 }
 
+// ---------------- 视频播放进度：vault 级持久记忆（粘贴图片 / 切片 / 重开图谱 / 独立窗口都不丢） ----------------
+// 存服务端 .playback.json：key = `${mapId}|${nodeId}|${media.url}|${clip 区间}`；按视频原片绝对时间（秒）记录
+const playbackStore = new Map(); // fullKey -> { t, d, at }
+const playbackDirty = new Map(); // fullKey -> { mapId, key, t, d }
+const videoResumePlay = new Map(); // fullKey -> true（重绘前正在播放 → 新视频恢复位置后继续播）
+let playbackPushTimer = null;
+let playbackRetryTimer = null;
+
+function videoPlaybackKeyFor(nodeId, item) {
+  const clip = getVideoClip(item);
+  const clipKey = clip ? `${Number(clip.start).toFixed(2)}-${Number(clip.end).toFixed(2)}` : '';
+  return `${nodeId || ''}|${item?.url || ''}|${clipKey}`;
+}
+function playbackFullKey(mapId, key) { return `${mapId || ''}|${key}`; }
+function getSavedVideoProgress(mapId, key) {
+  return playbackStore.get(playbackFullKey(mapId, key)) || null;
+}
+
+async function loadPlaybackStore() {
+  try {
+    const data = await api('/api/playback');
+    const items = data && typeof data.items === 'object' && data.items ? data.items : {};
+    for (const mapId of Object.keys(items)) {
+      const bucket = items[mapId];
+      if (!bucket || typeof bucket !== 'object') continue;
+      for (const key of Object.keys(bucket)) {
+        const v = bucket[key];
+        if (!v || !Number.isFinite(Number(v.t))) continue;
+        const fk = playbackFullKey(mapId, key);
+        if (!playbackStore.has(fk)) playbackStore.set(fk, { t: Number(v.t) || 0, d: Number(v.d) || 0, at: Number(v.at) || 0 });
+      }
+    }
+  } catch (err) { console.warn('[weave] 读取播放进度失败', err?.message || err); }
+}
+
+function schedulePlaybackPush(delay = 900) {
+  if (playbackPushTimer) return;
+  playbackPushTimer = setTimeout(() => { playbackPushTimer = null; flushPlaybackPush().catch(() => {}); }, delay);
+}
+
+async function flushPlaybackPush({ beacon = false } = {}) {
+  if (playbackRetryTimer) { clearTimeout(playbackRetryTimer); playbackRetryTimer = null; }
+  if (!playbackDirty.size) return;
+  const entries = [...playbackDirty.values()];
+  playbackDirty.clear();
+  const failed = [];
+  for (const it of entries) {
+    const body = { mapId: it.mapId, key: it.key, t: it.t, d: it.d };
+    try {
+      if (beacon && typeof navigator !== 'undefined' && navigator.sendBeacon) {
+        const blob = new Blob([JSON.stringify(body)], { type: 'application/json' });
+        if (!navigator.sendBeacon('/api/playback', blob)) throw new Error('beacon rejected');
+      } else {
+        const res = await fetch('/api/playback', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json', 'X-MindLink-Client': CLIENT_ID },
+          body: JSON.stringify(body),
+          keepalive: true,
+        });
+        if (!res.ok) throw new Error('HTTP ' + res.status);
+      }
+    } catch { failed.push(it); }
+  }
+  if (failed.length) {
+    for (const it of failed) {
+      const fk = playbackFullKey(it.mapId, it.key);
+      if (!playbackDirty.has(fk)) playbackDirty.set(fk, it);
+    }
+    if (!playbackRetryTimer) playbackRetryTimer = setTimeout(() => { playbackRetryTimer = null; flushPlaybackPush().catch(() => {}); }, 4000);
+  }
+}
+
+function recordVideoProgress(mapId, key, t, d) {
+  if (!mapId || !key) return;
+  const fk = playbackFullKey(mapId, key);
+  const tv = Math.max(0, Math.round((Number(t) || 0) * 100) / 100);
+  const dv = Math.max(0, Math.round((Number(d) || 0) * 100) / 100);
+  const prev = playbackStore.get(fk);
+  if (prev && Math.abs(prev.t - tv) < 0.01 && Math.abs(prev.d - dv) < 0.5) return;
+  playbackStore.set(fk, { t: tv, d: dv, at: Date.now() });
+  playbackDirty.set(fk, { mapId, key, t: tv, d: dv });
+  schedulePlaybackPush();
+}
+
+/** 从某个 DOM 子树里的 <video> 抓取当前进度（重绘 / 保存前调用：先记住旧元素播到哪、是否正在播） */
+function captureVideoPlaybackFrom(rootEl) {
+  if (!rootEl) return;
+  const videos = rootEl.tagName === 'VIDEO' ? [rootEl] : [...(rootEl.querySelectorAll ? rootEl.querySelectorAll('video') : [])];
+  for (const v of videos) {
+    const info = v.__mlPlayback;
+    if (!info || !info.mapId || !info.key) continue;
+    const t = Number(v.currentTime);
+    const d = Number(v.duration);
+    if (Number.isFinite(t)) recordVideoProgress(info.mapId, info.key, v.ended ? 0 : t, Number.isFinite(d) ? d : 0);
+    const fk = playbackFullKey(info.mapId, info.key);
+    if (!v.paused && !v.ended) videoResumePlay.set(fk, true);
+    else videoResumePlay.delete(fk);
+  }
+}
+function captureAllVideoPlayback() {
+  for (const v of document.querySelectorAll('video')) {
+    const info = v.__mlPlayback;
+    if (!info || !info.mapId || !info.key) continue;
+    const t = Number(v.currentTime);
+    const d = Number(v.duration);
+    if (Number.isFinite(t)) recordVideoProgress(info.mapId, info.key, v.ended ? 0 : t, Number.isFinite(d) ? d : 0);
+    const fk = playbackFullKey(info.mapId, info.key);
+    if (!v.paused && !v.ended) videoResumePlay.set(fk, true);
+    else videoResumePlay.delete(fk);
+  }
+}
+
+/**
+ * 给 <video> 挂播放进度保存 / 恢复：
+ * - 元数据就绪后回到上次位置（片段子节点只恢复片段区间内的位置；接近片尾的位置视为看完，下次从头）
+ * - timeupdate 每秒记一次，pause / seeked / ended 立即记，并异步推送到服务端（窗口关闭用 sendBeacon 兜底）
+ * - 重绘前正在播放的（videoResumePlay）恢复位置后自动继续播
+ */
+function attachVideoProgress(video, node, item, mapId) {
+  if (!video || !mapId) return;
+  const key = videoPlaybackKeyFor(node?.id, item);
+  if (!key || key.startsWith('|')) return;
+  video.__mlPlayback = { mapId, key };
+  const fk = playbackFullKey(mapId, key);
+  let restoring = false;
+  let lastRecord = Date.now();
+  const saveNow = (force) => {
+    if (restoring) return;
+    const t = Number(video.currentTime), d = Number(video.duration);
+    if (!Number.isFinite(t)) return;
+    if (!force && !Number.isFinite(d)) return;
+    recordVideoProgress(mapId, key, video.ended ? 0 : t, Number.isFinite(d) ? d : 0);
+    lastRecord = Date.now();
+  };
+  const restore = () => {
+    try {
+      const saved = getSavedVideoProgress(mapId, key);
+      const d = Number(video.duration);
+      const clip = getVideoClip(item);
+      let target = saved ? Number(saved.t) : 0;
+      if (clip) {
+        if (!(target >= clip.start && target < clip.end - 0.05)) target = clip.start;
+      } else if (Number.isFinite(d) && d > 0) {
+        if (!(target > 0.3 && target < d - 0.5)) target = 0;
+      } else if (!(target > 0.3)) target = 0;
+      if (target > 0.05 && Math.abs((Number(video.currentTime) || 0) - target) > 0.05) {
+        restoring = true;
+        try { video.currentTime = target; } catch { restoring = false; }
+        const done = () => { restoring = false; };
+        video.addEventListener('seeked', done, { once: true });
+        setTimeout(done, 1500);
+      }
+      if (videoResumePlay.get(fk)) {
+        videoResumePlay.delete(fk);
+        try { const p = video.play(); if (p && p.catch) p.catch(() => {}); } catch { /* ignore */ }
+      }
+      lastRecord = Date.now();
+    } catch { /* ignore */ }
+  };
+  if (video.readyState >= 1) restore();
+  else video.addEventListener('loadedmetadata', restore, { once: true });
+  video.addEventListener('timeupdate', () => {
+    if (restoring) return;
+    if (Date.now() - lastRecord < 900) return;
+    saveNow(false);
+  });
+  video.addEventListener('pause', () => saveNow(true));
+  video.addEventListener('seeked', () => { if (!restoring) saveNow(true); });
+  video.addEventListener('ended', () => {
+    recordVideoProgress(mapId, key, 0, Number(video.duration) || 0);
+    videoResumePlay.delete(fk);
+  });
+  video.addEventListener('play', () => { if (Date.now() - lastRecord > 900) saveNow(true); });
+}
+
 function renderNodeMedia(el, node) {
   const media = Array.isArray(node?.media) ? node.media : [];
   // 老版本创建的片段节点没存过尺寸 / 字幕：渲染前从祖先视频补上（之后保存会一并落盘）
@@ -5933,6 +6226,7 @@ function renderNodeMedia(el, node) {
     })))
     : '';
   if ((el.dataset.mlMedia || '') === sig) return;
+  captureVideoPlaybackFrom(el);
   el.querySelectorAll(':scope > .ml-media').forEach((n) => n.remove());
   if (!media.length) {
     delete el.dataset.mlMedia;
@@ -5967,6 +6261,7 @@ function renderNodeMedia(el, node) {
       if (item.poster) video.poster = item.poster;
       attachVideoSubtitleTrack(video, item);
       attachVideoClipGuard(video, item); // 片段子节点：只播放 [start, end] 这一段
+      attachVideoProgress(video, node, item, state.currentMapId); // 记忆播放进度：重绘/切片/重开图谱后回到上次位置
       if (customH > 0) {
         // 片段：视频高度直接用父节点设置的高度（wrap 还要给控制条留位置）；普通视频维持 wrap 内 100%
         video.style.height = clipInfo ? Math.round(customH) + 'px' : '100%';
@@ -6653,6 +6948,7 @@ function setNodeImage(nodeId, image) {
   const el = findNodeElement(nodeId);
   if (!el || !mind) return false;
   const beforeRect = el.getBoundingClientRect();
+  captureAllVideoPlayback(); // reshapeNode 会重建节点内容（清掉 <video>）：先记住播放进度与是否正在播
   state.silent = true;
   try {
     mind.reshapeNode(el, { image });
@@ -10318,7 +10614,7 @@ function initDock() {
   // 只有主窗口持久化停靠布局：
   // - 内嵌视图（?embed=1，停靠的参考视图 / 说明页 iframe）不读取也不写入，只显示知识图谱本身（否则会恢复主窗口的布局，拼出「参考视图里再套参考视图」）
   // - 独立参考窗用 sessionStorage 各存各的，不覆盖主窗口布局
-  const embed = IS_EMBED;
+  const embed = IS_EMBED || IS_DOCWIN;
   const store = embed ? null : (IS_REF ? window.sessionStorage : window.localStorage);
   dock = createDock({
     layoutEl: els.dockLayout,
@@ -10335,6 +10631,7 @@ function initDock() {
   dock.init();
   window.__dock = dock;
   if (IS_EMBED) document.body.classList.add('embed');
+  if (IS_DOCWIN) document.body.classList.add('docwin-mode');
   setupDockUI();
 }
 
@@ -12362,6 +12659,7 @@ function getMapTransformEl() {
 
 // 另一个窗口保存了当前打开的 Weave：重新读取唯一数据源，保留本窗口的缩放 / 位置 / 选中
 async function reloadCurrentMapFromServer(mapId, { preserveView = true, reason = '' } = {}) {
+  captureAllVideoPlayback();
   const rec = await api(`/api/maps/${mapId}`);
   if (state.currentMapId !== mapId) return;
   const transformEl = getMapTransformEl();
@@ -12509,6 +12807,7 @@ function setupSync() {
 }
 
 async function boot() {
+  if (IS_DOCWIN) document.body.classList.add('docwin-mode');
   initRefModeUI();
   initHoverTips();
   bindEvents();
@@ -12545,7 +12844,14 @@ async function boot() {
   loadQuickAccess();
   checkVaultHealth();
   try {
-    await loadMaps();
+    await Promise.all([loadMaps(), loadPlaybackStore()]);
+    const flushPlaybackOnLeave = () => {
+      try { captureAllVideoPlayback(); flushPlaybackPush({ beacon: true }); } catch { /* ignore */ }
+    };
+    window.addEventListener('pagehide', flushPlaybackOnLeave);
+    window.addEventListener('beforeunload', flushPlaybackOnLeave);
+    document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'hidden') flushPlaybackOnLeave(); });
+    if (IS_DOCWIN) { await openDocWinFromParams(); return; }
     const paramMapId = PAGE_PARAMS.get('mapId');
     const paramNodeId = PAGE_PARAMS.get('nodeId');
     if (paramMapId && state.maps.some((m) => m.id === paramMapId)) {

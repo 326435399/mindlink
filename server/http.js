@@ -636,6 +636,20 @@ export function createHttpServer(vault, options = {}) {
         }
       }
 
+      // 视频播放进度（vault 级 .playback.json）：GET 全量，POST 记录单条 { mapId, key, t, d }
+      if (pathname === '/api/playback') {
+        try {
+          if (method === 'GET') return sendJson(res, 200, vault.getPlayback());
+          if (method === 'POST') {
+            const body = await readJson(req);
+            return sendJson(res, 200, vault.recordPlayback(body || {}));
+          }
+          return sendJson(res, 405, { error: 'Method Not Allowed' });
+        } catch (err) {
+          return sendJson(res, err.status || 400, { error: err.message || '播放进度保存失败' });
+        }
+      }
+
       const moveMatch = pathname.match(/^\/api\/maps\/([\w-]+)\/move$/);
       if (moveMatch && method === 'POST') {
         try {

@@ -14,6 +14,10 @@ export const FOLDERS_FILE = 'folders.json';
 export const QUICK_ACCESS_FILE = 'quick-access.json';
 const QUICK_ACCESS_MAX = 60;
 const QUICK_ACCESS_NAME_MAX = 60;
+// 视频播放进度（vault 级，不进知识图谱文件）：{ version, items: { [mapId]: { [nodeId|url|clip]: { t, d, at } } } }
+export const PLAYBACK_FILE = '.playback.json';
+const PLAYBACK_MAX_MAPS = 300;
+const PLAYBACK_MAX_PER_MAP = 600;
 // 软删除回收站：删除的知识图谱文件先移到这里（不进索引 / 搜索 / 备份），最多保留最近 TRASH_MAX 条
 export const TRASH_DIR = '.trash';
 const TRASH_MAX = 200;
@@ -1069,6 +1073,29 @@ export function parseXmindBuffer(buffer, resolveImage) {
   return out;
 }
 
+
+/** 播放进度文件容错清洗：只保留合法数字 / 字符串键，剔除坏数据 */
+function sanitizePlayback(raw) {
+  const out = { version: 1, items: {} };
+  const src = raw && typeof raw === 'object' && raw.items && typeof raw.items === 'object' ? raw.items : null;
+  if (!src) return out;
+  for (const mid of Object.keys(src).slice(0, PLAYBACK_MAX_MAPS)) {
+    if (!/^[\w-]{1,80}$/.test(mid)) continue;
+    const bucket = src[mid];
+    if (!bucket || typeof bucket !== 'object') continue;
+    const dst = {};
+    for (const k of Object.keys(bucket).slice(0, PLAYBACK_MAX_PER_MAP)) {
+      const v = bucket[k];
+      if (!v || typeof v !== 'object' || typeof k !== 'string' || !k || k.length > 300) continue;
+      const t = Number(v.t), d = Number(v.d);
+      if (!Number.isFinite(t) || !Number.isFinite(d) || t < 0 || d < 0) continue;
+      dst[k] = { t: Math.round(t * 100) / 100, d: Math.round(d * 100) / 100, at: Number.isFinite(Number(v.at)) ? Number(v.at) : 0 };
+    }
+    if (Object.keys(dst).length) out.items[mid] = dst;
+  }
+  return out;
+}
+
 export class Vault {
   constructor(dir, opts = {}) {
     this.dir = path.resolve(dir);
@@ -1090,6 +1117,8 @@ export class Vault {
     this._migrating = false;
     this.folders = new Set(); // 分类文件夹路径（"学习/Unity" 形式，已展开所有上级）
     this.quickAccess = []; // 顶栏快捷访问：[{ id, name, path }]（全局，vault 级，见 quick-access.json）
+    this.playback = { version: 1, items: {} }; // 视频播放进度（vault 级，见 .playback.json）
+    this._playbackTimer = null;
     this.corruptFiles = []; // 解析失败被跳过的 .mind.json（loadAll 时收集；供 /api/health 与启动提示，原文件不动）
     // 派生索引（链接计数 / 反向索引 / 搜索结果缓存），随每次 write 增量更新
     this._outIndex = new Map(); // mapId -> Map(targetMapId -> 链接条目数)
@@ -1782,6 +1811,8 @@ export class Vault {
     this.maps.clear();
     this.folders.clear();
     this.quickAccess = [];
+    this.playback = { version: 1, items: {} };
+    if (this._playbackTimer) { clearTimeout(this._playbackTimer); this._playbackTimer = null; }
     this.corruptFiles = [];
     this._outIndex = new Map();
     this._inIndex = new Map();
@@ -1810,6 +1841,14 @@ export class Vault {
     } catch (err) {
       console.warn(`[vault] 读取快捷访问失败: ${err.message}`);
       this.quickAccess = [];
+    }
+    // 视频播放进度：读盘容错（坏文件 / 旧格式不影响其它数据）
+    try {
+      const pbPath = path.join(this.dir, PLAYBACK_FILE);
+      if (fs.existsSync(pbPath)) this.playback = sanitizePlayback(JSON.parse(fs.readFileSync(pbPath, 'utf8')));
+    } catch (err) {
+      console.warn(`[vault] 读取播放进度失败: ${err.message}`);
+      this.playback = { version: 1, items: {} };
     }
     let cached = null;
     try {
@@ -2140,6 +2179,68 @@ export class Vault {
       return done();
     }
     throw Object.assign(new Error('未知的快捷访问操作：' + action), { status: 400 });
+  }
+
+  // ---------------- 视频播放进度（vault 级 .playback.json；按 图谱 / 节点+视频+片段 记住上次看到的位置） ----------------
+  getPlayback() {
+    return { version: 1, items: JSON.parse(JSON.stringify(this.playback?.items || {})) };
+  }
+
+  _prunePlaybackBucket(bucket) {
+    const keys = Object.keys(bucket);
+    if (keys.length <= PLAYBACK_MAX_PER_MAP) return;
+    keys.sort((a, b) => (bucket[a].at || 0) - (bucket[b].at || 0));
+    for (const k of keys.slice(0, keys.length - PLAYBACK_MAX_PER_MAP)) delete bucket[k];
+  }
+
+  _prunePlaybackMaps(items) {
+    const ids = Object.keys(items);
+    if (ids.length <= PLAYBACK_MAX_MAPS) return;
+    const latest = (id) => Math.max(0, ...Object.values(items[id] || {}).map((v) => Number(v?.at) || 0));
+    ids.sort((a, b) => latest(a) - latest(b));
+    for (const id of ids.slice(0, ids.length - PLAYBACK_MAX_MAPS)) delete items[id];
+  }
+
+  /**
+   * 记录一个视频的播放位置：{ mapId, key, t (秒，原视频绝对时间), d (时长秒) }
+   * key 由前端拼：节点 id | 视频 url | clip 区间（同节点多视频 / 片段子节点互不覆盖）
+   */
+  recordPlayback(input = {}) {
+    const mapId = String(input?.mapId || '');
+    const key = typeof input?.key === 'string' ? input.key : '';
+    if (!/^[\w-]{1,80}$/.test(mapId)) throw Object.assign(new Error('mapId 无效'), { status: 400 });
+    if (!key || key.length > 300) throw Object.assign(new Error('进度键无效'), { status: 400 });
+    let t = Number(input?.t);
+    let d = Number(input?.d);
+    if (!Number.isFinite(t) || t < 0) throw Object.assign(new Error('播放位置无效'), { status: 400 });
+    if (!Number.isFinite(d) || d < 0) d = 0;
+    const MAX_SEC = 1e6;
+    d = Math.min(d, MAX_SEC);
+    t = Math.min(t, d > 0 ? d : MAX_SEC);
+    const store = this.playback && this.playback.items ? this.playback : (this.playback = { version: 1, items: {} });
+    const bucket = store.items[mapId] || (store.items[mapId] = {});
+    bucket[key] = { t: Math.round(t * 100) / 100, d: Math.round(d * 100) / 100, at: Date.now() };
+    this._prunePlaybackBucket(bucket);
+    this._prunePlaybackMaps(store.items);
+    this.schedulePlaybackWrite();
+    return { ok: true, t: bucket[key].t, d: bucket[key].d };
+  }
+
+  schedulePlaybackWrite() {
+    if (this._playbackTimer) return;
+    this._playbackTimer = setTimeout(() => {
+      this._playbackTimer = null;
+      try { this.writePlayback(); } catch (err) { console.warn('[vault] 保存播放进度失败: ' + err.message); }
+    }, 400);
+  }
+
+  writePlayback() {
+    atomicWriteFileSync(path.join(this.dir, PLAYBACK_FILE), JSON.stringify(this.playback || { version: 1, items: {} }, null, 2) + '\n', { encoding: 'utf8' });
+  }
+
+  flushPlayback() {
+    if (this._playbackTimer) { clearTimeout(this._playbackTimer); this._playbackTimer = null; }
+    this.writePlayback();
   }
 
   createFolder(input) {

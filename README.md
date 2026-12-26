@@ -331,6 +331,13 @@ docs/台账.md             踩坑与正确做法台账
 
 ## 验证记录（2026-12-24，最新）
 
+- **第 60 轮（0.18.0：视频播放进度持久化 + 资料窗口弹到另一块屏幕，2026-12-26）：**
+  - **问题**：粘贴图片 / 截图（`reshapeNode`）或截取片段后节点内容重建，`<video>` 被新元素替换，播放位置回到 0；资料窗口只能留在主窗口内，无法移到第二块屏幕边看视频边记笔记。
+  - **播放进度记忆（vault 级）**：`server/vault.js` 新增 `PLAYBACK_FILE='.playback.json'`（`getPlayback` / `recordPlayback` / `schedulePlaybackWrite` / `flushPlayback`，裁剪 + 坏文件容错清洗）；`server/http.js` 新增 `GET/POST /api/playback`；`public/app.js` 新增 `playbackStore`、`attachVideoProgress`（元数据就绪后恢复位置；timeupdate 每秒 + pause / seeked / ended 立即记录；页面离开 sendBeacon 兜底）、`captureAllVideoPlayback`（`setNodeImage` 的 reshape / 保存 / 外部重载 / 资料窗口重建前先抓住当前进度与是否正在播）。节点内嵌视频、片段子节点、资料窗口视频、独立资料窗口共用同一 key（`节点id|视频url|片段区间`）；重载图谱 / 重启软件回到上次位置，接近片尾按从头播，重绘前正在播的恢复位置后自动续播。
+  - **独立资料窗口（可放到另一块屏幕）**：`public/app.js` 新增 `docwin` 模式（`/?docwin=1&mapId=…&nodeId=…&docKind=…` 整页只显示一份完整资料面板，工具台 / 字幕 / 逐帧都在），`docToolbar` 给所有资料窗口自动加「⧉ 独立窗口」按钮，`openDetachedDocWindow` 负责打开；`desktop/main.cjs` 新增 IPC `neuron:open-doc-window`（用 `screen` 检测显示器：有第二块屏自动居中开在副屏，只有一块屏则开在当前屏独立窗口，均可自由拖动 / 缩放 / 跨屏），`desktop/preload.cjs` 暴露 `openDocWindow`；`public/style.css` 增加 `body.docwin-mode` 全屏面板样式；dock 的 `standalone(doc)` 统一返回 docwin URL。
+  - **测试**：新建 `test/playback.test.js` 2 项（vault 记录 / 覆盖 / 校验 / 裁剪 / 落盘重启 / 坏文件容错 / 副本隔离；HTTP GET / POST / 400 / 405）；`tools/e2e-full.mjs` 新增 **C57**（内嵌视频 0.9s → 粘贴图片后仍在 0.9s → 重载恢复 0.9s → 片段 0.2–1.2s 内 0.7s 粘贴图片后仍在 0.7s → `/api/playback` 落盘 → 独立资料窗口 docwin 整页 + 工具台 ≥10 个），更新 C23（资料窗口「独立窗口」改为校验 docwin 独立资料窗口），A5b 领域数由写死 17 改为 `>=17`（真实库新增领域）。
+  - **验证**：`npm test` **149/149**（28 个测试文件）；`e2e-full` **82/82**（A10+B10+C59+D2+E1）；`dist/Weave-0.18.0-win-x64.exe`；桌面冒烟 6/6。
+
 - **第 59 轮（0.17.0：多知识库入口统一为「切换知识库」——打开 / 新建多个独立知识库）：**
   - **需求**：用户需要多个知识库分开存放（不把所有内容塞进一个库），并准备用新的干净知识库做公开版 exe（只公开 exe；首次启动为干净空库 + 新手指引）。现有「切换数据文件夹」能力已具备（`/api/vault/switch` 与弹窗），本轮把界面 / 菜单 / 对话框 / 引导 / 文档统一改叫「切换知识库」并明确多知识库口径。
   - **桌面端（`desktop/main.cjs`）**：首次启动对话框改为「选择 Weave 知识库」（按钮「新建默认知识库 / 打开已有知识库… / 退出」，说明默认库为空库、新建默认知识库路径 `文档\Weave\vault`）；窗口菜单「文件」改为「打开知识库文件夹」「切换知识库…」；切换对话框标题「切换 Weave 知识库」、按钮「使用这个知识库并重启」；关于窗口显示「知识库文件夹」。

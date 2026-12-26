@@ -1,5 +1,5 @@
 // Weave 桌面版主进程：启动内置本地服务（仅监听 127.0.0.1）并打开应用窗口
-const { app, BrowserWindow, dialog, ipcMain, Menu, shell } = require('electron');
+const { app, BrowserWindow, dialog, ipcMain, Menu, shell, screen } = require('electron');
 const fs = require('node:fs');
 const path = require('node:path');
 const { pathToFileURL } = require('node:url');
@@ -13,6 +13,7 @@ let httpServer = null;
 let serverPort = 0;
 let vaultDir = '';
 let switchingVault = false;
+const docWindows = new Set();
 
 const configFile = () => path.join(app.getPath('userData'), 'config.json');
 function readConfig() {
@@ -300,6 +301,47 @@ if (!gotLock) {
       });
       if (choice === 1) event.preventDefault(); // 允许本次卸载 / 关闭
     });
+  });
+
+  // 独立资料窗口：真正的顶层 BrowserWindow（不是主窗口里的浮动面板），有副屏时默认放到另一块屏幕
+  ipcMain.handle('neuron:open-doc-window', async (event, opts) => {
+    try {
+      const o = opts && typeof opts === 'object' ? opts : {};
+      const rel = String(o.url || '');
+      if (!serverPort) return { ok: false, error: '本地服务尚未就绪' };
+      if (!rel.startsWith('/') || rel.startsWith('//')) return { ok: false, error: '无效的窗口地址' };
+      const senderWin = BrowserWindow.fromWebContents(event.sender);
+      const srcDisplay = senderWin && !senderWin.isDestroyed() ? screen.getDisplayMatching(senderWin.getBounds()) : screen.getPrimaryDisplay();
+      const displays = screen.getAllDisplays();
+      const other = displays.find((d) => d.id !== srcDisplay.id) || srcDisplay;
+      const wa = other.workArea || other.bounds;
+      const width = Math.min(1360, Math.max(760, Math.round(wa.width * 0.74)));
+      const height = Math.min(920, Math.max(540, Math.round(wa.height * 0.84)));
+      const x = Math.round(wa.x + (wa.width - width) / 2);
+      const y = Math.round(wa.y + (wa.height - height) / 2);
+      const win = new BrowserWindow({
+        x, y, width, height,
+        minWidth: 640,
+        minHeight: 420,
+        title: String(o.title || 'Weave 资料窗口'),
+        backgroundColor: '#eef4ef',
+        autoHideMenuBar: true,
+        icon: ICON_PATH,
+        webPreferences: {
+          preload: path.join(APP_ROOT, 'desktop', 'preload.cjs'),
+          contextIsolation: true,
+          nodeIntegration: false,
+          sandbox: false,
+          spellcheck: false,
+        },
+      });
+      docWindows.add(win);
+      win.on('closed', () => { docWindows.delete(win); });
+      await win.loadURL(`http://127.0.0.1:${serverPort}${rel}`);
+      return { ok: true, movedToOther: other.id !== srcDisplay.id, displayId: other.id, bounds: { x, y, width, height } };
+    } catch (err) {
+      return { ok: false, error: String(err?.message || err) };
+    }
   });
 
   ipcMain.handle('neuron:pick-save-path', async (_e, defaultName) => {

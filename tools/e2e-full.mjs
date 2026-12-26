@@ -279,7 +279,7 @@ async function main() {
   await step('A5b', '真实库星空图谱：领域总览 / 当前文件关联网络 / 文件双链图谱 / 节点对应', async () => {
     const t = Date.now();
     const dom = await realApi('/api/graph?scope=domains');
-    assert(dom.scope === 'domains' && dom.domains.length === 17 && dom.maps.length === realList.maps.length, `domains=${dom.domains?.length} maps=${dom.maps?.length}`);
+    assert(dom.scope === 'domains' && dom.domains.length >= 17 && dom.maps.length === realList.maps.length, `domains=${dom.domains?.length} maps=${dom.maps?.length}`);
     assert(dom.domains[0].fileCount >= 100 && dom.links.length > 500, '领域聚合异常');
     const maya = pick('', 'Maya汇总');
     const fn = await realApi('/api/graph?scope=file&mapId=' + maya.id);
@@ -2086,14 +2086,25 @@ async function main() {
       await p.evaluate(() => document.querySelector('.dock-float .df-dock')?.click()); await sleep(600);
       const dockedDoc = await p.evaluate(() => ({ s: window.__dock.summary(), tab: [...document.querySelectorAll('.dock-tab .dt-label')].map((e) => e.textContent).find((t) => /^资料窗口/.test(t)) || '' }));
       assert(dockedDoc.s.floats.length === 0 && dockedDoc.s.panels.some((x) => x.kind === 'doc' && !x.float) && /资料窗口/.test(dockedDoc.tab), '资料窗口停靠失败：' + JSON.stringify({ floats: dockedDoc.s.floats.length, panels: dockedDoc.s.panels, tab: dockedDoc.tab }));
-      // 独立窗口（播放器）：视频资料窗口头部「↗ 独立窗口」→ 新开 /player 窗口
+      // 独立窗口（完整资料窗口 docwin）：资料窗口工具栏「⧉ 独立窗口」→ 新开独立资料窗口（可拖到副屏）
       const beforePages = (await browser.pages()).length;
       const winBtn = await p.evaluate(() => { const b = [...document.querySelectorAll('.dock-group .docp-btn')].find((x) => /独立窗口/.test(x.textContent)); const r = b?.getBoundingClientRect(); return r ? { x: r.x + r.width / 2, y: r.y + r.height / 2 } : null; });
       if (winBtn) await p.mouse.click(winBtn.x, winBtn.y);
-      await sleep(1400);
+      let plWin = null;
+      for (let i = 0; i < 25 && !plWin; i++) {
+        await sleep(200);
+        plWin = (await browser.pages()).find((q) => q !== p && q.url().includes('docwin=1')) || null;
+      }
       const afterPages = (await browser.pages()).length;
-      const plWin = (await browser.pages()).find((q) => q !== p && q.url().includes('/player?'));
-      assert(afterPages === beforePages + 1 && plWin, '资料窗口「独立窗口」未打开播放器窗口');
+      assert(afterPages === beforePages + 1 && plWin, '资料窗口「独立窗口」未打开独立资料窗口');
+      await plWin.waitForFunction(() => Boolean(document.querySelector('.dock-float .docp-video')), { timeout: 12000 });
+      const dwInfo = await plWin.evaluate(() => ({
+        mode: document.body.classList.contains('docwin-mode'),
+        video: Boolean(document.querySelector('.dock-float .docp-video')),
+        tools: document.querySelectorAll('.ml-vstudy .ml-vtool').length,
+        rect: (() => { const r = document.querySelector('.dock-float')?.getBoundingClientRect(); return r ? [Math.round(r.width), Math.round(r.height), innerWidth, innerHeight] : null; })(),
+      }));
+      assert(dwInfo.mode && dwInfo.video && dwInfo.tools >= 10 && dwInfo.rect && dwInfo.rect[0] === dwInfo.rect[2] && dwInfo.rect[1] === dwInfo.rect[3], '独立资料窗口内容异常：' + JSON.stringify(dwInfo));
       await plWin.close();
       await p.evaluate(() => { const t = [...document.querySelectorAll('.dock-tab')].find((x) => /^资料窗口/.test(x.querySelector('.dt-label')?.textContent || '')); t?.querySelector('.dt-close')?.click(); });
       await sleep(450);
@@ -6086,6 +6097,138 @@ async function main() {
     }
   });
 
+  await step('C57', '视频播放进度持久化：粘贴图片 / 片段子节点粘贴图片 / 重载图谱 / 独立资料窗口都不丢位置（vault 级 .playback.json）', async () => {
+    const created = await mutApi('/api/maps', jsonOpt('POST', { title: '视频进度测试', folder: '' }));
+    const rid = 'pbroot' + Math.random().toString(36).slice(2, 6);
+    await mutApi('/api/maps/' + created.id, jsonOpt('PUT', {
+      title: '视频进度测试',
+      data: { nodeData: { id: rid, topic: '视频进度测试', media: [{ kind: 'video', url: assets.video.url, name: 'tiny.mp4', width: 420, height: 236 }] } },
+      links: {},
+    }));
+    const pb = await newPage(`${mutBase}/?mapId=${created.id}`);
+    try {
+      await pb.waitForFunction(() => window.MindLinkHost && document.querySelectorAll('#map .me-tpc video').length >= 1, { timeout: 15000 });
+      await sleep(700);
+      await pb.evaluate(() => { try { localStorage.removeItem('mindlink.docFloatRect'); } catch { /* ignore */ } window.__dock?.reset?.(); });
+      await pb.waitForFunction((id) => Boolean([...document.querySelectorAll('#map .me-tpc')].find((el) => el.nodeObj?.id === id)?.querySelector('video')), { timeout: 8000 }, rid);
+      // 1) 内嵌视频暂停在 0.9s → 粘贴图片 → 新 <video> 仍在 0.9s（不归零）
+      const before = await pb.evaluate(async (id) => {
+        const wait = (ms) => new Promise((r) => setTimeout(r, ms));
+        const byId = () => [...document.querySelectorAll('#map .me-tpc')].find((el) => el.nodeObj?.id === id);
+        const tpc = byId();
+        window.__mindlink.mind.selectNode(tpc, false);
+        const v = tpc.querySelector('video');
+        v.muted = true;
+        if (!(v.readyState >= 2)) await new Promise((res) => { v.addEventListener('loadeddata', res, { once: true }); setTimeout(res, 2000); });
+        v.currentTime = 0.9; await wait(350); try { v.pause(); } catch { /* ignore */ }
+        window.__cpV = v;
+        return { t: v.currentTime, paused: v.paused };
+      }, rid);
+      assert(Math.abs(before.t - 0.9) < 0.08 && before.paused, '测试视频未停在 0.9s：' + JSON.stringify(before));
+      const pasteImg = async (page, w, h, color) => page.evaluate(async (w2, h2, col) => {
+        const c = document.createElement('canvas'); c.width = w2; c.height = h2;
+        const g = c.getContext('2d'); g.fillStyle = col; g.fillRect(0, 0, w2, h2);
+        const blob = await new Promise((r) => c.toBlob(r, 'image/png'));
+        const dt = new DataTransfer(); dt.items.add(new File([blob], 'shot.png', { type: 'image/png' }));
+        document.dispatchEvent(new ClipboardEvent('paste', { clipboardData: dt, bubbles: true, cancelable: true }));
+        await new Promise((r) => setTimeout(r, 1000));
+      }, w, h, color);
+      await pasteImg(pb, 64, 48, '#e33');
+      const afterPaste = await pb.evaluate((id) => {
+        const tpc = [...document.querySelectorAll('#map .me-tpc')].find((el) => el.nodeObj?.id === id);
+        const v = tpc?.querySelector('video');
+        return { sameEl: v === window.__cpV, hasVideo: Boolean(v), t: v?.currentTime, paused: v?.paused, img: Boolean(tpc?.nodeObj?.image), toast: document.getElementById('toast')?.textContent || '' };
+      }, rid);
+      assert(/已嵌入图片/.test(afterPaste.toast) && afterPaste.img && afterPaste.hasVideo && !afterPaste.sameEl, '粘贴图片后节点状态异常：' + JSON.stringify(afterPaste));
+      assert(Math.abs(Number(afterPaste.t) - 0.9) < 0.08 && afterPaste.paused, '粘贴图片后视频播放进度被清零：' + JSON.stringify(afterPaste));
+      // 等进度推送到服务端后检查 /api/playback
+      await sleep(1400);
+      const keyRoot = `${rid}|${assets.video.url}|`;
+      const stored = await mutApi('/api/playback');
+      const savedT = stored.items?.[created.id]?.[keyRoot]?.t;
+      assert(Math.abs(Number(savedT) - 0.9) < 0.08, '播放进度未写入 /api/playback：' + JSON.stringify(savedT));
+      // 2) 重载图谱 → 恢复到 0.9s（暂停状态）
+      await pb.reload({ waitUntil: 'domcontentloaded' });
+      await pb.waitForFunction(() => window.MindLinkHost && document.querySelectorAll('#map .me-tpc video').length >= 1, { timeout: 15000 });
+      await pb.waitForFunction((id) => {
+        const el = [...document.querySelectorAll('#map .me-tpc')].find((x) => x.nodeObj?.id === id);
+        const v = el?.querySelector('video');
+        return Boolean(v && Math.abs(Number(v.currentTime) - 0.9) < 0.08);
+      }, { timeout: 8000 }, rid);
+      const afterReload = await pb.evaluate((id) => {
+        const tpc = [...document.querySelectorAll('#map .me-tpc')].find((el) => el.nodeObj?.id === id);
+        const v = tpc?.querySelector('video');
+        return { t: v?.currentTime, paused: v?.paused };
+      }, rid);
+      assert(Math.abs(Number(afterReload.t) - 0.9) < 0.08 && afterReload.paused, '重载图谱后播放进度未恢复：' + JSON.stringify(afterReload));
+      // 3) 截取片段（0.2–1.2）→ 子节点视频暂停在 0.7s → 粘贴图片 → 片段视频仍在 0.7s（不回片段起点 / 不归零）
+      const childInfo = await pb.evaluate(async (id) => {
+        const wait = (ms) => new Promise((r) => setTimeout(r, ms));
+        const byId = (nid) => [...document.querySelectorAll('#map .me-tpc')].find((el) => el.nodeObj?.id === nid);
+        const tpc = byId(id);
+        window.__mindlink.mind.selectNode(tpc, false);
+        const v = tpc.querySelector('video');
+        v.muted = true;
+        if (!(v.readyState >= 2)) await new Promise((res) => { v.addEventListener('loadeddata', res, { once: true }); setTimeout(res, 2000); });
+        v.currentTime = 0.2; await wait(350);
+        tpc.querySelector('[data-vtool="set-start"]')?.click(); await wait(250);
+        v.currentTime = 1.2; await wait(200);
+        tpc.querySelector('[data-vtool="set-end"]')?.click();
+        let child = null;
+        for (let i = 0; i < 40 && !child; i++) { await wait(120); child = [...document.querySelectorAll('#map .me-tpc')].find((el) => el.nodeObj?.id !== id && el.querySelector('video')); }
+        const cv = child?.querySelector('video');
+        if (cv) {
+          cv.muted = true;
+          if (!(cv.readyState >= 2)) await new Promise((res) => { cv.addEventListener('loadeddata', res, { once: true }); setTimeout(res, 2000); });
+          cv.currentTime = 0.7; await wait(350); try { cv.pause(); } catch { /* ignore */ }
+        }
+        window.__cpChildV = cv;
+        return { childId: child?.nodeObj?.id || '', clip: child?.nodeObj?.media?.[0]?.clip || null, cT: cv?.currentTime, cPaused: cv?.paused };
+      }, rid);
+      assert(childInfo.childId && childInfo.clip && Math.abs(childInfo.clip.start - 0.2) < 0.03 && Math.abs(childInfo.clip.end - 1.2) < 0.03, '未生成片段子节点：' + JSON.stringify(childInfo));
+      assert(Math.abs(Number(childInfo.cT) - 0.7) < 0.08 && childInfo.cPaused, '片段视频未停在 0.7s：' + JSON.stringify(childInfo));
+      await pasteImg(pb, 40, 32, '#36c');
+      const childAfter = await pb.evaluate((cid) => {
+        const tpc = [...document.querySelectorAll('#map .me-tpc')].find((el) => el.nodeObj?.id === cid);
+        const v = tpc?.querySelector('video');
+        return { sameEl: v === window.__cpChildV, t: v?.currentTime, paused: v?.paused, clip: tpc?.nodeObj?.media?.[0]?.clip || null, img: Boolean(tpc?.nodeObj?.image) };
+      }, childInfo.childId);
+      assert(childAfter.img && Math.abs(Number(childAfter.t) - 0.7) < 0.08 && childAfter.paused, '片段子节点粘贴图片后进度被清空：' + JSON.stringify(childAfter));
+      assert(childAfter.clip && Math.abs(childAfter.clip.start - 0.2) < 0.03 && Math.abs(childAfter.clip.end - 1.2) < 0.03, '片段区间被改动：' + JSON.stringify(childAfter.clip));
+      await sleep(1400);
+      const stored2 = await mutApi('/api/playback');
+      const childKey = `${childInfo.childId}|${assets.video.url}|0.20-1.20`;
+      const childSaved = stored2.items?.[created.id]?.[childKey]?.t;
+      assert(Math.abs(Number(childSaved) - 0.7) < 0.08, '片段播放进度未写入 /api/playback：' + JSON.stringify({ childSaved, keys: Object.keys(stored2.items?.[created.id] || {}) }));
+      // 4) 独立资料窗口：工具栏「⧉ 独立窗口」→ 新窗口整页资料面板（含视频与工具台，进度同一份记忆）
+      await pb.evaluate((id) => { const tpc = [...document.querySelectorAll('#map .me-tpc')].find((el) => el.nodeObj?.id === id); window.__mindlink.mind.selectNode(tpc, false); tpc.querySelector('.ml-expand')?.click(); }, rid);
+      await pb.waitForFunction(() => Boolean(document.querySelector('.dock-float .docp-detach')), { timeout: 8000 });
+      const btnBox = await pb.evaluate(() => { const b = document.querySelector('.dock-float .docp-detach'); const r = b?.getBoundingClientRect(); return r ? { x: r.x + r.width / 2, y: r.y + r.height / 2 } : null; });
+      if (btnBox) await pb.mouse.click(btnBox.x, btnBox.y);
+      let dw = null;
+      for (let i = 0; i < 30 && !dw; i++) { await sleep(200); dw = (await browser.pages()).find((q) => q !== pb && q.url().includes('docwin=1')) || null; }
+      assert(dw, '点击「独立窗口」未打开独立资料窗口');
+      try {
+        await dw.waitForFunction(() => Boolean(document.querySelector('.dock-float .docp-video')), { timeout: 12000 });
+        await sleep(500);
+        const dwInfo = await dw.evaluate(() => {
+          const f = document.querySelector('.dock-float');
+          const v = f?.querySelector('video');
+          const r = f?.getBoundingClientRect();
+          return { mode: document.body.classList.contains('docwin-mode'), tool: f?.querySelectorAll('.docp-detach').length || 0, tools: document.querySelectorAll('.ml-vstudy .ml-vtool').length, video: Boolean(v), pb: Boolean(v?.__mlPlayback), rect: r ? [Math.round(r.width), Math.round(r.height), innerWidth, innerHeight] : null };
+        });
+        assert(dwInfo.mode && dwInfo.video && dwInfo.pb && dwInfo.tools >= 10 && dwInfo.rect && dwInfo.rect[0] === dwInfo.rect[2] && dwInfo.rect[1] === dwInfo.rect[3], '独立资料窗口异常：' + JSON.stringify(dwInfo));
+      } finally {
+        await dw.close().catch(() => {});
+      }
+      return `内嵌视频 0.9s → 粘贴图片后仍在 ${Number(afterPaste.t).toFixed(2)}s · 重载恢复 ${Number(afterReload.t).toFixed(2)}s · 片段 0.2–1.2s 内 0.7s → 粘贴图片后仍在 ${Number(childAfter.t).toFixed(2)}s · /api/playback 落盘 · 独立资料窗口可开（docwin 整页 + 工具台 ${'>=10'} 个）`;
+    } finally {
+      await pb.close().catch(() => {});
+      await mutApi('/api/maps/' + created.id, { method: 'DELETE' }).catch(() => {});
+      for (const q of await browser.pages()) if (q !== page && q.url().includes('127.0.0.1:5241')) await q.close().catch(() => {});
+    }
+  });
+
   beginGroup('D. 真实库只读：Maya汇总 媒体卡片与文档预览（浏览器）');
   await step('D1', '真实 Maya汇总：文档单元格 / 视频卡片 / 图片节点渲染', async () => {
     const mediaMapMeta = pick('', 'Maya汇总');
@@ -6106,12 +6249,12 @@ async function main() {
 
   await step('D2', '真实库星空图谱（浏览器）：领域→文件夹→文件→双链图谱（只画双链、无父子树、截断保护、悬停/详情/搜索、空态）；关联文件网络与关联文件夹钻取', async () => {
     const maya = pick('', 'Maya汇总');
-    // 1) 全部星系总览：17 个领域星系 + 领域间连线
+    // 1) 全部星系总览：领域星系 + 领域间连线（领域数量随真实库增长，不写死）
     const p0 = await newPage(`${realBase}/graph`);
     await p0.waitForFunction(() => window.__neuronGraph?.data?.scope === 'domains', { timeout: 20000 });
     await sleep(700);
     const dom = await p0.evaluate(() => ({ nodes: window.__neuronGraph.state.nodes.length, edges: window.__neuronGraph.state.edges.length, domains: window.__neuronGraph.state.data.domains.length, stats: document.getElementById('gStats').textContent }));
-    assert(dom.nodes === 17 && dom.domains === 17 && dom.edges > 0 && dom.edges <= 30 && /17 个领域/.test(dom.stats), JSON.stringify(dom));
+    assert(dom.nodes === dom.domains && dom.domains >= 17 && dom.edges > 0 && dom.edges <= 40 && new RegExp(dom.domains + ' 个领域').test(dom.stats), JSON.stringify(dom));
     // 孤岛提示（C2）：全库总览统计栏有「孤岛 N 个文件（无跨文件链接）」，点开右栏列出
     const orphanInfo = await p0.evaluate(() => ({ link: document.querySelector('#gStats .gs-link')?.textContent || '', prev: window.__neuronGraph.previewState() }));
     assert(/孤岛 \d+ 个文件（无跨文件链接）/.test(orphanInfo.link), '全库总览统计栏缺少孤岛提示：' + JSON.stringify(orphanInfo));

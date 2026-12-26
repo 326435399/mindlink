@@ -1513,3 +1513,21 @@ body.ml-node-dragging .me-tpc { cursor: grabbing; }
 .context-menu .menu-list li .key > .wi.key-wi { width: 13px; height: 13px; margin: 0; vertical-align: -2px; opacity: .8; }
 
 .badge-menu .bm-item .bm-check > .wi { width: 13px; height: 13px; margin: 0; vertical-align: middle; }
+
+/* ===== 独立资料窗口（/?docwin=1）：整页只显示一份资料面板，可拖到另一块屏幕 ===== */
+body.docwin-mode { overflow: hidden !important; background: #eef4ef !important; }
+body.docwin-mode #topbar,
+body.docwin-mode #sidebar,
+body.docwin-mode #sidebarResizer,
+body.docwin-mode #dockLayout,
+body.docwin-mode #dockDropMark,
+body.docwin-mode #emptyState,
+body.docwin-mode #edgeInspToggle,
+body.docwin-mode #edgeSideToggle { display: none !important; }
+body.docwin-mode #app { display: block !important; height: 100vh !important; }
+body.docwin-mode #dockRoot { position: fixed !important; inset: 0 !important; width: 100vw !important; height: 100vh !important; overflow: hidden !important; }
+body.docwin-mode #dockFloatLayer { position: fixed !important; inset: 0 !important; width: 100vw !important; height: 100vh !important; }
+body.docwin-mode #dockFloatLayer .dock-float { left: 0 !important; top: 0 !important; width: 100vw !important; height: 100vh !important; border: 0 !important; border-radius: 0 !important; box-shadow: none !important; }
+body.docwin-mode #dockFloatLayer .dock-float .dock-rs { display: none !important; }
+body.docwin-mode #dockFloatLayer .dock-float-head { cursor: default !important; }
+body.docwin-mode #dockFloatLayer .dock-float-head .df-btn:not(.df-close) { display: none !important; }
