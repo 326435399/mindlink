@@ -6529,6 +6529,161 @@ async function main() {
     }
   });
 
+  await step('C60', '跨窗口书签同步：主窗口加书签 → 已打开的独立资料窗口（docwin）立刻显示；独立资料窗口加书签 → 落盘且主窗口同步（地图重载后资料面板按 url + clip 重新绑定活附件，旧引用不再写丢）', async () => {
+    const created = await mutApi('/api/maps', jsonOpt('POST', { title: '书签跨窗口同步测试', folder: '' }));
+    const nid = 'xs' + Math.random().toString(36).slice(2, 6);
+    await mutApi('/api/maps/' + created.id, jsonOpt('PUT', {
+      title: '书签跨窗口同步测试',
+      data: { nodeData: { id: 'xsroot' + nid, topic: '书签跨窗口同步测试', children: [{ id: nid, topic: '跨窗口视频节点', media: [{ kind: 'video', url: assets.video.url, name: 'tiny.mp4', width: 420, height: 236 }] }] } },
+      links: {},
+    }));
+    const marksOf = async () => ((await mutApi('/api/maps/' + created.id)).data.nodeData.children.find((n) => n.id === nid)?.media?.[0]?.videoBookmarks || []);
+    const a = await browser.newPage();
+    const perr = [];
+    a.on('pageerror', (e) => perr.push('A: ' + e.message));
+    let b = null;
+    try {
+      await a.goto(`${mutBase}/?mapId=${created.id}`, { waitUntil: 'domcontentloaded' });
+      await a.waitForFunction(() => window.MindLinkHost && document.querySelectorAll('#map .me-tpc video').length >= 1, { timeout: 15000 });
+      await sleep(600);
+      await a.evaluate(() => { try { localStorage.removeItem('mindlink.docFloatRect'); } catch { /* ignore */ } window.__dock?.reset?.(); });
+      // 主窗口 Shift+单击节点内视频 → 浮动资料面板（浏览器环境不做桌面独立窗口）
+      await a.evaluate(async () => {
+        const wrap = document.querySelector('#map .me-tpc .ml-video-wrap');
+        const r = wrap.getBoundingClientRect();
+        wrap.dispatchEvent(new MouseEvent('click', { bubbles: true, cancelable: true, shiftKey: true, clientX: r.left + r.width / 2, clientY: r.top + r.height / 2 }));
+        await new Promise((res) => setTimeout(res, 800));
+      });
+      await a.waitForFunction(() => Boolean(document.querySelector('.dock-float .docp-video')), { timeout: 8000 });
+      // 点「⧉ 独立窗口」→ window.open 弹出真正的 docwin 页面（同源共享存储 / SSE / BroadcastChannel）
+      const popupP = new Promise((res) => a.once('popup', res));
+      await a.evaluate(() => document.querySelector('.docp-detach')?.click());
+      b = await Promise.race([popupP, sleep(4000).then(() => null)]);
+      assert(b, '点 ⧉ 独立窗口 没有弹出 docwin 页面');
+      b.on('pageerror', (e) => perr.push('B: ' + e.message));
+      await b.waitForFunction(() => window.MindLinkHost && document.querySelector('.docp-video-stage video'), { timeout: 15000 });
+      await sleep(900);
+      assert((await b.evaluate(() => document.body.classList.contains('docwin-mode'))), '弹出页不是 docwin 模式');
+      // 1) 主窗口节点卡片在 0.6s 加时间点书签 → 独立资料窗口应立刻出现同一书签
+      await a.evaluate(async () => {
+        const v = document.querySelector('#map .me-tpc video');
+        v.muted = true;
+        if (!(v.readyState >= 2)) await new Promise((res) => { v.addEventListener('loadeddata', res, { once: true }); setTimeout(res, 2000); });
+        v.pause(); v.currentTime = 0.6; await new Promise((res) => setTimeout(res, 350));
+        document.querySelector('#map .me-tpc [data-vtool="bookmark"]').click();
+      });
+      await a.waitForFunction(() => document.querySelectorAll('#map .me-tpc .vmark-chip').length === 1, { timeout: 8000 });
+      await sleep(1400);
+      const bAfterA = await b.evaluate(() => [...document.querySelectorAll('.docp .vmark-chip')].map((c) => ({ label: c.querySelector('.vmark-label')?.textContent, time: c.querySelector('.vmark-time')?.textContent, range: c.classList.contains('range') })));
+      assert(bAfterA.length === 1 && bAfterA[0].label === '书签 1' && bAfterA[0].time === '0:00.6', '主窗口加书签后独立资料窗口没有同步显示：' + JSON.stringify(bAfterA));
+      let marks = await marksOf();
+      assert(marks.length === 1 && Math.abs(marks[0].at - 0.6) < 0.08, '主窗口书签未落盘：' + JSON.stringify(marks));
+      // 2) 独立资料窗口（此前已因主窗口保存重载过地图，面板握的是旧附件引用）在 0.9s 加书签 → 必须写到活的附件上并落盘
+      await b.evaluate(async () => {
+        const v = document.querySelector('.docp-video-stage video');
+        v.muted = true;
+        if (!(v.readyState >= 2)) await new Promise((res) => { v.addEventListener('loadeddata', res, { once: true }); setTimeout(res, 2000); });
+        v.pause(); v.currentTime = 0.9; await new Promise((res) => setTimeout(res, 350));
+        document.querySelector('.ml-vstudy [data-vtool="bookmark"]').click();
+      });
+      await b.waitForFunction(() => document.querySelectorAll('.docp .vmark-chip').length === 2, { timeout: 8000 });
+      await sleep(1500);
+      marks = await marksOf();
+      assert(marks.length === 2 && Math.abs(marks[1].at - 0.9) < 0.08 && marks[1].label === '书签 2', '独立资料窗口加的书签没落盘或丢了：' + JSON.stringify(marks));
+      assert(marks.some((m) => Math.abs(m.at - 0.6) < 0.08), '独立资料窗口保存时把主窗口加的书签覆盖丢了：' + JSON.stringify(marks));
+      const aAfterB = await a.evaluate(() => [...document.querySelectorAll('#map .me-tpc .vmark-chip')].map((c) => c.querySelector('.vmark-label')?.textContent));
+      assert(aAfterB.length === 2 && aAfterB.includes('书签 2'), '独立资料窗口加书签后主窗口未同步：' + JSON.stringify(aAfterB));
+      const bFinal = await b.evaluate(() => [...document.querySelectorAll('.docp .vmark-chip')].map((c) => c.querySelector('.vmark-label')?.textContent));
+      assert(bFinal.length === 2 && bFinal.includes('书签 1') && bFinal.includes('书签 2'), '独立资料窗口最终书签行不对：' + JSON.stringify(bFinal));
+      assert(perr.length === 0, '跨窗口书签页报错：' + perr.slice(0, 2).join(' | '));
+      return '主窗口加书签 → 独立资料窗口同步显示「书签 1」✓ · 独立资料窗口（重载后的旧面板）加书签 → 落盘 2 个且互不覆盖 ✓ · 主窗口同步显示「书签 2」✓';
+    } finally {
+      await b?.close().catch(() => {});
+      await a.close().catch(() => {});
+      await mutApi('/api/maps/' + created.id, { method: 'DELETE' }).catch(() => {});
+    }
+  });
+
+  await step('C61', '范围书签右键「转为视频片段（生成子节点）」：时间点书签不显示该菜单项；范围书签生成片段子节点（clip 区间 / 封面 / 名称沿用书签名 / 原书签保留）', async () => {
+    const created = await mutApi('/api/maps', jsonOpt('POST', { title: '书签转片段测试', folder: '' }));
+    const nid = 'cv' + Math.random().toString(36).slice(2, 6);
+    await mutApi('/api/maps/' + created.id, jsonOpt('PUT', {
+      title: '书签转片段测试',
+      data: { nodeData: { id: 'cvroot' + nid, topic: '书签转片段测试', children: [{ id: nid, topic: '书签转片段视频节点', media: [{ kind: 'video', url: assets.video.url, name: 'tiny.mp4', width: 420, height: 236, videoBookmarks: [
+        { id: 'vbr1', label: '关键起跳', at: 0.2, end: 1.4 },
+        { id: 'vbp1', label: '时间点', at: 0.4 },
+      ] }] }] } },
+      links: {},
+    }));
+    const p = await browser.newPage();
+    const perr = [];
+    p.on('pageerror', (e) => perr.push(e.message));
+    try {
+      await p.goto(`${mutBase}/?mapId=${created.id}`, { waitUntil: 'domcontentloaded' });
+      await p.waitForFunction((id) => {
+        const tpc = [...document.querySelectorAll('#map .me-tpc')].find((el) => el.nodeObj?.id === id);
+        return Boolean(tpc && tpc.querySelectorAll('.vmark-chip').length === 2);
+      }, { timeout: 15000 }, nid);
+      await sleep(700);
+      // 1) 时间点书签右键菜单：没有「转为视频片段」
+      await p.evaluate((id) => {
+        const tpc = [...document.querySelectorAll('#map .me-tpc')].find((el) => el.nodeObj?.id === id);
+        const chip = tpc.querySelectorAll('.vmark-chip')[1];
+        const r = chip.getBoundingClientRect();
+        chip.dispatchEvent(new MouseEvent('contextmenu', { bubbles: true, cancelable: true, clientX: r.left + 8, clientY: r.top + 8, button: 2 }));
+      }, nid);
+      await p.waitForFunction(() => !!document.querySelector('.vmark-menu'), { timeout: 4000 });
+      const pointItems = await p.evaluate(() => [...document.querySelectorAll('.vmark-menu .im-item')].map((b) => b.textContent.trim()));
+      assert(!pointItems.some((t) => /转为视频片段/.test(t)), '时间点书签不应出现「转为视频片段」：' + JSON.stringify(pointItems));
+      await p.keyboard.press('Escape');
+      await sleep(300);
+      // 2) 范围书签右键菜单：出现「转为视频片段（生成子节点）」→ 点击生成
+      await p.evaluate((id) => {
+        const tpc = [...document.querySelectorAll('#map .me-tpc')].find((el) => el.nodeObj?.id === id);
+        const chip = tpc.querySelectorAll('.vmark-chip')[0];
+        const r = chip.getBoundingClientRect();
+        chip.dispatchEvent(new MouseEvent('contextmenu', { bubbles: true, cancelable: true, clientX: r.left + 8, clientY: r.top + 8, button: 2 }));
+      }, nid);
+      await p.waitForFunction(() => !!document.querySelector('.vmark-menu'), { timeout: 4000 });
+      const rangeItems = await p.evaluate(() => [...document.querySelectorAll('.vmark-menu .im-item')].map((b) => b.textContent.trim()));
+      assert(rangeItems.some((t) => /转为视频片段（生成子节点）/.test(t)), '范围书签右键菜单缺少「转为视频片段（生成子节点）」：' + JSON.stringify(rangeItems));
+      await p.evaluate(() => {
+        const b = [...document.querySelectorAll('.vmark-menu .im-item')].find((x) => /转为视频片段（生成子节点）/.test(x.textContent || ''));
+        b?.click();
+      });
+      // 等片段子节点落盘（父节点 children 里出现带 clip 的视频子节点，标题沿用书签名 + 区间）
+      let child = null;
+      for (let i = 0; i < 50 && !child; i++) {
+        await sleep(200);
+        const rec = await mutApi('/api/maps/' + created.id);
+        const parent = rec.data.nodeData.children.find((n) => n.id === nid);
+        child = (parent?.children || []).find((c) => (c.media || []).some((m) => m?.clip));
+      }
+      assert(child, '范围书签没有生成片段子节点');
+      const cm = child.media[0];
+      assert(Math.abs(cm.clip.start - 0.2) < 0.03 && Math.abs(cm.clip.end - 1.4) < 0.03, '片段子节点 clip 区间不对：' + JSON.stringify(cm.clip));
+      assert(cm.url === assets.video.url, '片段子节点应复用原视频不复制：' + cm.url);
+      assert(/关键起跳（0:00\.2–0:01\.4）/.test(child.topic), '片段子节点标题应沿用书签名称 + 区间：' + child.topic);
+      assert(typeof cm.poster === 'string' && cm.poster.startsWith('/assets/'), '片段子节点缺少起点封面缩略图：' + JSON.stringify(cm.poster));
+      // 原范围书签保留
+      const recEnd = await mutApi('/api/maps/' + created.id);
+      const pbm = recEnd.data.nodeData.children.find((n) => n.id === nid).media[0].videoBookmarks || [];
+      assert(pbm.length === 2 && pbm.some((b) => b.id === 'vbr1' && Math.abs(b.end - 1.4) < 0.03), '转换后原书签应保留：' + JSON.stringify(pbm));
+      // 画布上能看到片段子节点（含片段徽标）
+      await sleep(400);
+      const dom = await p.evaluate(() => {
+        const tpc = [...document.querySelectorAll('#map .me-tpc')].find((el) => (el.nodeObj?.topic || '').includes('关键起跳'));
+        return { found: Boolean(tpc), clipChip: Boolean(tpc?.querySelector('.vclip-chip')), video: Boolean(tpc?.querySelector('video')) };
+      });
+      assert(dom.found && dom.clipChip && dom.video, '画布上未出现片段子节点或缺少片段徽标：' + JSON.stringify(dom));
+      assert(perr.length === 0, '书签转片段页报错：' + perr.slice(0, 2).join(' | '));
+      return '时间点书签无「转为视频片段」✓ · 范围书签右键出现并生成片段子节点「关键起跳（0:00.2–0:01.4）」（clip 0.2–1.4 / 复用原视频 / 起点封面 / 原书签保留）✓';
+    } finally {
+      await p.close().catch(() => {});
+      await mutApi('/api/maps/' + created.id, { method: 'DELETE' }).catch(() => {});
+    }
+  });
+
   beginGroup('D. 真实库只读：Maya汇总 媒体卡片与文档预览（浏览器）');
   await step('D1', '真实 Maya汇总：文档单元格 / 视频卡片 / 图片节点渲染', async () => {
     const mediaMapMeta = pick('', 'Maya汇总');

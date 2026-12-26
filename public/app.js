@@ -3393,15 +3393,17 @@ function openAssetMenu(ctx, x, y) {
   updateEditMenuLabels();
   // 视频书签：右键视频画面可直接创建（当前位置时间点书签 / 当前范围书签）
   const bmVideo = item.kind === 'video' && ctx.video ? ctx.video : null;
-  const canBookmark = Boolean(bmVideo && resolveVideoBookmarkOwner(item, ctx.owner));
+  const bmOwn = bmVideo ? resolveVideoBookmarkOwner(item, ctx.owner) : null;
+  const canBookmark = Boolean(bmVideo && bmOwn);
   let rangeReady = false;
   if (canBookmark) {
     const st = videoStudyState(bmVideo);
-    const activeRegion = getVideoRegions(item).find((r) => r.id === st.activeId);
+    const liveItem = bmOwn.item || item; // 资料面板旧引用过期时按 url + clip 取活的附件（设起点 / 片段范围才读得到）
+    const activeRegion = getVideoRegions(liveItem).find((r) => r.id === st.activeId);
     rangeReady = Boolean(
       (st.pending && Number(bmVideo.currentTime) > st.pending.start + 0.05)
       || activeRegion
-      || getVideoClip(item)
+      || getVideoClip(liveItem)
     );
   }
   els.amAddBookmark?.classList.toggle('hidden', !canBookmark);
@@ -5257,7 +5259,7 @@ function newClipNodeId() {
  * 把当前视频的一段区间保存为「当前节点的子节点」：子节点里是同一个原视频 + clip 区间（不复制视频）。
  * 之后子节点可以继续写学习笔记 / 贴截图，也可以再设起点、设终点切出更小的子片段节点。
  */
-async function createSegmentChildNode({ owner, item, start, end, poster, index }) {
+async function createSegmentChildNode({ owner, item, start, end, poster, index, label = '', notice = '' }) {
   if (!mind || !owner?.el?.nodeObj) {
     toast('当前视频不在打开的知识图谱里，无法生成子节点', 3000);
     return null;
@@ -5271,9 +5273,10 @@ async function createSegmentChildNode({ owner, item, start, end, poster, index }
   if (eff.width > 0) mediaItem.width = eff.width;
   if (eff.height > 0) mediaItem.height = eff.height;
   if (poster) mediaItem.poster = poster;
+  const rangeText = `${formatClipTime(start)}–${formatClipTime(end)}`;
   const child = {
     id: newClipNodeId(),
-    topic: `片段 ${n}（${formatClipTime(start)}–${formatClipTime(end)}）`,
+    topic: label ? `${label}（${rangeText}）` : `片段 ${n}（${rangeText}）`,
     media: [mediaItem],
   };
   await mind.addChild(parentEl, child);
@@ -5286,7 +5289,7 @@ async function createSegmentChildNode({ owner, item, start, end, poster, index }
   scheduleApply();
   scheduleSave();
   try { await flushSave(); } catch { /* ignore */ }
-  toast(`已生成片段子节点「${child.topic}」：点子节点里的视频只播这一段，可继续拆分或写笔记`, 3600);
+  toast(notice || `已生成片段子节点「${child.topic}」：点子节点里的视频只播这一段，可继续拆分或写笔记`, 3800);
   return child.id;
 }
 
@@ -5375,12 +5378,46 @@ function jumpToVideoBookmark(video, bookmark) {
   try { video.pause(); } catch { /* ignore */ }
   try { video.currentTime = at; } catch { /* ignore */ }
 }
-/** 能否对当前视频用书签：必须属于打开着的知识图谱（保存 / 跳转都要用到节点） */
+/**
+ * 在当前打开的知识图谱数据里按 url + clip 找「活的」节点和视频附件对象。
+ * 资料面板（独立 docwin / 资料窗口）在地图因其它窗口保存而被重载（reloadCurrentMapFromServer）后，
+ * 面板闭包里还握着被替换掉的旧附件对象：只改旧对象不会随图谱保存，也读不到别处新加的书签。
+ */
+function findLiveMediaOwner(item, preferNodeId = '') {
+  if (!item || !mind?.nodeData) return null;
+  let first = null;
+  let preferred = null;
+  walkData(mind.nodeData, (node) => {
+    if (preferred) return;
+    const list = Array.isArray(node?.media) ? node.media : [];
+    const hit = list.find((m) => m && m.url === item.url && sameMediaClip(m, item));
+    if (!hit) return;
+    if (!first) first = { node, item: hit };
+    if (preferNodeId && node.id === preferNodeId) preferred = { node, item: hit };
+  });
+  return preferred || first;
+}
+
+/**
+ * 能否对当前视频用书签：必须属于打开着的知识图谱（保存 / 跳转都要用到节点）。
+ * 优先解析成当前图谱数据里「活的」节点 / 附件（资料面板旧引用过期时自动重新绑定），
+ * 这样在不同窗口之间加书签 / 改书签都写到同一份数据上，不会丢。
+ */
 function resolveVideoBookmarkOwner(item, owner) {
-  if (owner?.node) return { node: owner.node, item: owner.item || item, el: owner.el || null };
+  const live = item ? findLiveMediaOwner(item, owner?.node?.id || '') : null;
+  if (live) {
+    const freshEl = findNodeElement(live.node.id);
+    const el = freshEl || (owner?.el?.isConnected ? owner.el : null);
+    return { node: live.node, item: live.item, el };
+  }
+  if (owner?.node && owner.el?.isConnected) return { node: owner.node, item: owner.item || item, el: owner.el };
+  if (owner?.node && !mind?.nodeData) return { node: owner.node, item: owner.item || item, el: owner.el || null };
   try {
     const found = findMediaOwnerForItem(item);
-    if (found?.node) return { node: found.node, item: found.item || item, el: found.el || null };
+    if (found?.node) {
+      const el = findNodeElement(found.node.id) || found.el || null;
+      return { node: found.node, item: found.item || item, el };
+    }
   } catch { /* ignore */ }
   return null;
 }
@@ -5394,18 +5431,19 @@ async function addVideoBookmarkAtCurrent({ item, video, owner, mode = 'auto' }) 
   if (!item || !video) return null;
   const own = resolveVideoBookmarkOwner(item, owner);
   if (!own) { toast('当前视频不在打开的知识图谱里，无法保存书签（请在主窗口打开这张知识图谱后再试）', 3400); return null; }
+  const target = own.item || item; // 写当前图谱数据里的活附件对象（旧引用只在专门对象上改不会落盘）
   const dur = Number.isFinite(video.duration) && video.duration > 0 ? video.duration : Infinity;
   const now = roundVideoSec(clampVideoTime(Number(video.currentTime) || 0, dur));
   const st = videoStudyState(video);
-  const list = getVideoBookmarks(item);
+  const list = getVideoBookmarks(target);
   let at = now, end;
   const pendingRange = st.pending && now > st.pending.start + 0.05 ? { start: roundVideoSec(st.pending.start), end: now } : null;
   if (mode === 'range' || (mode === 'auto' && pendingRange)) {
     if (pendingRange) {
       at = pendingRange.start; end = pendingRange.end;
     } else {
-      const active = getVideoRegions(item).find((r) => r.id === st.activeId);
-      const clip = getVideoClip(item);
+      const active = getVideoRegions(target).find((r) => r.id === st.activeId);
+      const clip = getVideoClip(target);
       const bounds = active ? { start: active.start, end: active.end } : (clip ? { start: clip.start, end: clip.end } : null);
       if (bounds && bounds.end > bounds.start + 0.05) { at = roundVideoSec(bounds.start); end = roundVideoSec(bounds.end); }
       else {
@@ -5422,8 +5460,8 @@ async function addVideoBookmarkAtCurrent({ item, video, owner, mode = 'auto' }) 
   const bm = { id: newVideoBookmarkId(list), label: base + n, at };
   if (isRange) bm.end = end;
   list.push(bm);
-  syncOwnerBookmarks(own, item, list);
-  await persistVideoStudyChange(item, own);
+  syncOwnerBookmarks(own, target, list);
+  await persistVideoStudyChange(target, own);
   toast(isRange
     ? `已添加范围书签「${bm.label}」：${formatClipTime(at)}–${formatClipTime(end)}（单击书签播放这一段；双击或右键可修改）`
     : `已添加书签「${bm.label}」：${formatVideoTime(at)}（单击书签跳转；双击或右键可修改成范围）`, 3400);
@@ -5433,11 +5471,12 @@ async function addVideoBookmarkAtCurrent({ item, video, owner, mode = 'auto' }) 
 async function removeVideoBookmark({ item, video, owner, bookmarkId }) {
   const own = resolveVideoBookmarkOwner(item, owner);
   if (!own || !bookmarkId) return false;
-  const list = getVideoBookmarks(item);
+  const target = own.item || item;
+  const list = getVideoBookmarks(target);
   const next = list.filter((b) => b.id !== bookmarkId);
   if (next.length === list.length) return false;
-  syncOwnerBookmarks(own, item, next);
-  await persistVideoStudyChange(item, own);
+  syncOwnerBookmarks(own, target, next);
+  await persistVideoStudyChange(target, own);
   toast('已删除视频书签', 2000);
   return true;
 }
@@ -5445,7 +5484,8 @@ async function removeVideoBookmark({ item, video, owner, bookmarkId }) {
 async function updateVideoBookmarkTime({ item, video, owner, bookmarkId, field }) {
   const own = resolveVideoBookmarkOwner(item, owner);
   if (!own || !bookmarkId) return false;
-  const list = getVideoBookmarks(item);
+  const target = own.item || item;
+  const list = getVideoBookmarks(target);
   const idx = list.findIndex((b) => b.id === bookmarkId);
   if (idx < 0) return false;
   const dur = Number.isFinite(video.duration) && video.duration > 0 ? video.duration : Infinity;
@@ -5461,10 +5501,47 @@ async function updateVideoBookmarkTime({ item, video, owner, bookmarkId, field }
     bm.at = t;
   }
   list[idx] = bm;
-  syncOwnerBookmarks(own, item, list);
-  await persistVideoStudyChange(item, own);
+  syncOwnerBookmarks(own, target, list);
+  await persistVideoStudyChange(target, own);
   toast(field === 'end' ? `书签「${bm.label}」终点已改为 ${formatClipTime(t)}` : `书签「${bm.label}」位置已改为 ${formatClipTime(t)}`, 2400);
   return true;
+}
+
+/**
+ * 范围书签 → 视频片段子节点：以书签的起点 / 终点为 clip 区间，在当前节点下生成「片段子节点」
+ * （原视频不复制，只引用这一段），并用起点那一帧截封面；书签本身保留。
+ */
+async function convertBookmarkToVideoClip({ item, video, owner, bookmarkId }) {
+  const own = resolveVideoBookmarkOwner(item, owner);
+  if (!own?.node || !own?.el) { toast('当前视频不在打开的知识图谱里，无法转换为片段子节点', 3200); return null; }
+  const target = own.item || item;
+  const bm = getVideoBookmarks(target).find((b) => b.id === bookmarkId);
+  if (!bm || !(Number(bm.end) > bm.at + 0.05)) { toast('只有带起点和终点的范围书签才能转为视频片段', 3000); return null; }
+  const dur = Number.isFinite(Number(video?.duration)) && video.duration > 0 ? video.duration : Infinity;
+  const start = roundVideoSec(clampVideoTime(bm.at, dur));
+  const end = roundVideoSec(clampVideoTime(bm.end, dur));
+  if (!(end > start + 0.05)) { toast('这个书签的范围太短，无法生成视频片段', 3000); return null; }
+  const curClip = getVideoClip(target);
+  if (curClip && (start < curClip.start - 0.005 || end > curClip.end + 0.005)) {
+    toast(`书签范围超出当前片段（${formatClipTime(curClip.start)}–${formatClipTime(curClip.end)}）：片段子节点只能落在当前片段内`, 3800);
+    return null;
+  }
+  let poster = '';
+  try {
+    const blob = await captureFrameBlobAt(target.url, start, { maxWidth: 480, mime: 'image/jpeg', quality: 0.82 });
+    if (blob) poster = await uploadVideoThumbBlob(blob) || '';
+  } catch { /* 截封面失败不影响生成片段 */ }
+  const generic = /^(书签|范围)\s*\d+$/.test(String(bm.label || ''));
+  const label = bm.label && !generic ? bm.label : '';
+  return createSegmentChildNode({
+    owner: own,
+    item: target,
+    start,
+    end,
+    poster,
+    label,
+    notice: `已把范围书签「${bm.label}」转为片段子节点（${formatClipTime(start)}–${formatClipTime(end)}），书签保留`,
+  });
 }
 
 /** 视频书签编辑弹窗（新建 / 修改）：名称、位置（时间点）、终点（可留空 = 时间点书签；填了 = 范围段书签）、删除 */
@@ -5556,7 +5633,10 @@ function openVideoBookmarkEditor({ item, video, owner, bookmark = null, init = n
       if (!(endR > at + 0.05)) { showErr('终点必须晚于位置（起点）；只想记一个时间点就把终点留空'); endInput.focus(); return; }
       end = endR;
     }
-    const list = getVideoBookmarks(item);
+    // 保存时重新按 url + clip 绑定当前图谱数据里的活附件（打开编辑器期间地图可能被别的窗口同步重载过）
+    const curOwn = resolveVideoBookmarkOwner(item, owner) || own;
+    const target = curOwn.item || item;
+    const list = getVideoBookmarks(target);
     let label = nameInput.value.trim().replace(/\s+/g, ' ').slice(0, 80);
     let saved;
     if (bookmark) {
@@ -5580,8 +5660,8 @@ function openVideoBookmarkEditor({ item, video, owner, bookmark = null, init = n
     errEl.classList.add('hidden');
     saveBtn.disabled = true;
     try {
-      syncOwnerBookmarks(own, item, list);
-      await persistVideoStudyChange(item, own);
+      syncOwnerBookmarks(curOwn, target, list);
+      await persistVideoStudyChange(target, curOwn);
       close();
       toast(end !== undefined
         ? `已保存范围书签「${saved.label}」：${formatClipTime(at)}–${formatClipTime(end)}`
@@ -5615,7 +5695,10 @@ function openVMarkMenu(bookmark, { item, video, owner }, x, y) {
   closeAssetMenu();
   const menu = make('div', 'img-menu vmark-menu');
   const ctx = { item, video, owner };
-  const current = () => getVideoBookmarks(item).find((b) => b.id === bookmark.id) || bookmark;
+  const current = () => {
+    const live = resolveVideoBookmarkOwner(item, owner);
+    return getVideoBookmarks(live?.item || item).find((b) => b.id === bookmark.id) || bookmark;
+  };
   const addItem = (ico, text, fn, cls = '') => {
     const b = make('button', 'im-item' + (cls ? ' ' + cls : ''));
     b.type = 'button';
@@ -5632,13 +5715,20 @@ function openVMarkMenu(bookmark, { item, video, owner }, x, y) {
   };
   const bm = current();
   const isRange = Number.isFinite(Number(bm.end)) && Number(bm.end) > bm.at + 0.05;
+  const liveOwn = resolveVideoBookmarkOwner(item, owner);
+  const liveClip = getVideoClip(liveOwn?.item || item);
+  const clipOk = !liveClip || (bm.at >= liveClip.start - 0.005 && Number(bm.end) <= liveClip.end + 0.005);
+  const canConvert = isRange && Boolean(liveOwn?.node && liveOwn?.el) && clipOk;
   addItem('play', isRange ? '播放这一段书签' : '跳转到这个位置', () => jumpToVideoBookmark(video, bm));
   addItem('pencil', '编辑书签…', () => openVideoBookmarkEditor({ ...ctx, bookmark: bm }));
+  if (canConvert) addItem('video', '转为视频片段（生成子节点）', () => convertBookmarkToVideoClip({ ...ctx, bookmarkId: bm.id }));
   addItem('pin', isRange ? '把起点设为当前播放位置' : '把位置设为当前播放位置', () => updateVideoBookmarkTime({ ...ctx, bookmarkId: bm.id, field: 'start' }));
   if (isRange) addItem('pin', '把终点设为当前播放位置', () => updateVideoBookmarkTime({ ...ctx, bookmarkId: bm.id, field: 'end' }));
   menu.appendChild(make('div', 'im-sep'));
   addItem('close', '删除书签', () => removeVideoBookmark({ ...ctx, bookmarkId: bm.id }), 'im-danger');
-  menu.appendChild(make('div', 'im-tip', isRange ? `范围书签 ${formatClipTime(bm.at)}–${formatClipTime(bm.end)} · 单击播放这一段` : `时间点书签 ${formatVideoTime(bm.at)} · 单击跳转到此处 · 双击也可编辑`));
+  menu.appendChild(make('div', 'im-tip', isRange
+    ? `范围书签 ${formatClipTime(bm.at)}–${formatClipTime(bm.end)} · 单击播放这一段${canConvert ? ' · 右键可转为视频片段' : ''}`
+    : `时间点书签 ${formatVideoTime(bm.at)} · 单击跳转到此处 · 双击也可编辑`));
   document.body.appendChild(menu);
   vmarkMenuEl = menu;
   const rect = menu.getBoundingClientRect();
@@ -5872,9 +5962,24 @@ function buildVideoStudyPanel({ item, video, owner, allowAdd = true }) {
   root.append(tools, marks, bar);
 
   const needOwner = () => {
+    liveSync();
     if (owner && owner.node) return true;
     toast('当前视频不在打开的知识图谱里，无法保存片段（请在主窗口打开这张知识图谱后再试）', 3000);
     return false;
+  };
+  /**
+   * 资料面板（独立 docwin / 资料窗口）所在页面若因别的窗口保存而重载过地图（reloadCurrentMapFromServer），
+   * 面板闭包里的 item / owner 会指向被替换掉的旧对象：每次刷新 / 操作前按 url + clip 重新绑定到当前图谱数据里的活附件。
+   */
+  const liveSync = () => {
+    const live = item ? findLiveMediaOwner(item, owner?.node?.id || '') : null;
+    if (!live) return { item, owner };
+    if (live.item !== item) item = live.item;
+    const node = live.node;
+    if (!owner || owner.node !== node || owner.item !== item) {
+      owner = { node, item, el: findNodeElement(node.id) || (owner?.el?.isConnected ? owner.el : null) };
+    }
+    return { item, owner };
   };
   const findActive = (regions = getVideoRegions(item)) => regions.find((r) => r.id === st.activeId) || null;
 
@@ -6051,6 +6156,7 @@ function buildVideoStudyPanel({ item, video, owner, allowAdd = true }) {
   });
   addTool('screenshot', '📷 截图', '截取当前停下的这一帧：复制成 PNG 到剪贴板（可直接粘贴到其它软件当讲解图，也可以在选中节点 / 编辑节点标题 / 写备注时直接 Ctrl+V 贴进节点）；剪贴板不可用时自动下载 PNG', () => captureFrameForClipboard(video));
   addTool('subtitle', '💬 字幕', '选择本地字幕文件（.srt / .vtt）：自动转成 WebVTT 并保存到库里；节点内与资料窗口都会显示，之后切出的片段子节点也会继承字幕', () => {
+    liveSync();
     if (!owner || !owner.node) { toast('当前视频不在打开的知识图谱里，无法挂字幕（请在主窗口打开这张知识图谱后再试）', 3000); return; }
     pickSubtitleFileForVideo(video, item);
   });
@@ -6073,6 +6179,7 @@ function buildVideoStudyPanel({ item, video, owner, allowAdd = true }) {
   };
 
   const fill = () => {
+    liveSync();
     bar.innerHTML = '';
     const regions = getVideoRegions(item);
     const clip = getVideoClip(item);
@@ -6191,6 +6298,7 @@ function buildVideoStudyPanel({ item, video, owner, allowAdd = true }) {
   };
 
   function fillMarks() {
+    liveSync();
     marks.innerHTML = '';
     const list = getVideoBookmarks(item);
     marks.classList.toggle('hidden', !list.length);
@@ -6239,6 +6347,7 @@ function buildVideoStudyPanel({ item, video, owner, allowAdd = true }) {
       window.removeEventListener('neuron:video-meta-changed', onMeta);
       return;
     }
+    liveSync();
     if (e.detail?.url && e.detail.url !== item.url) return;
     // 字幕增删后同步当前视频元素上的 <track>
     try {
@@ -13180,6 +13289,9 @@ async function reloadCurrentMapFromServer(mapId, { preserveView = true, reason =
     }
     await nextFrame();
     applyNodeEnhancements();
+    // 地图重载后：资料窗口（独立 docwin / 资料面板）里的视频学习面板可能还握着被替换掉的旧附件引用，
+    // 发一个不带 url 的刷新通知，让它们按 url + clip 重新绑定到新数据并刷新书签 / 片段 / 字幕（scope='reload' 供测试区分）
+    try { window.dispatchEvent(new CustomEvent('neuron:video-meta-changed', { detail: { url: '', scope: 'reload' } })); } catch { /* ignore */ }
     if (selId) {
       const el = findNodeElement(selId);
       if (el) {
