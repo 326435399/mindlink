@@ -81,8 +81,8 @@ npm test           # 仓库层 + HTTP 接口 + 星空图谱 + SSE 同步测试
 | 星空图谱：只展示链接关系（回归）+ 星系预览 + 全库搜索 + 链接量定大小（0.10.2） | 按讨论结论「星系图只展现互链关系、不评判父子；搜索要能搜全库；悬停/选中要有预览」重做：**A 去掉父/子/孙分层**——`public/graph.js` 删除 `PARENT_COLOR` / `isParentStar` / from 模式三层节点（isOrigin 中心 + isCurrent 子星 + isGrandchild 孙星）与三档强制尺寸、`layoutView` 文件范围恢复「当前文件居中 + 关联文件对等一圈（`ringPack` / 等角圆环）」；文件星系中心仍橙色大星 `CURRENT_COLOR = '#e8792b'`（`isCenter + isCurrent`），关联文件按与当前文件的链接条数定星大小（`7.5 + log2(st+1)*1.25`，8–12）；领域核 / 文件夹核 / 关联文件夹核恢复领域色 `colorOfIndex`；`activeOrigin()` 只校验来源是与当前文件有链接的关联文件，来源文件在 `buildView()` 里标 `isOrigin`：`draw()` 给它画橙色描边（实线 + 虚线外环）+ 上方「来自」胶囊徽标，副标签「来源文件 · 从这里跳来 · N 条链接」——当前文件（橙色大星）与来源文件（橙边「来自」）是仅有的两个特殊对象，不分父/子；双击任意文件星以它为中心进入它的星系网络；图例 `RELATION_LEGEND = '橙色大星 = 当前文件 · 橙边 = 来源文件（刚从它跳来）· 星越大链接越多'`、`DOMAIN_LEGEND = '星越大 = 链接越多 · 连线越粗 = 链接越多'`；提示 / 统计栏 / 详情标题去掉父子孙说法（`当前文件 · 链接网络`、`来源文件 · 刚从这跳来`、`当前领域星系`、`当前文件夹星系`、`关联文件夹星系`）。**B 全库搜索**——`runSearch()` 先 `refreshGlobalIndex()`（未建时异步拉 `/api/graph?scope=domains` 建 `globalMaps` + `globalLinkWeight`：每对文件按 `max(ab, ba)` 计一次并加到两端）；`searchFiles` 文件命中（标题 / 文件夹 / 领域，多词 AND，前缀优先再按链接量降序），`searchNodeHits` 接 `/api/search?q=`（标题 / 备注 / 标签，带 mapTitle / field / snippet）；`applySearchMatches()` 在画布高亮命中文件星 / 其宿主容器 / 双链节点；`renderSearchPanel()` 分「文件（全库 N 个，列前 12）」与「节点（N 个命中，最多 30）」两组 `.gd-hit` 行，点文件行 `pickSearchFile → enterFileNetwork`，点节点行 `pickSearchNode → enterFileNetwork → enterInsideFile → revealLinkNode → centerOn`（无链节点 `showNodeInMainView`）；回车开第一个文件命中否则节点命中；输入 220ms 防抖；清空 / `Esc` / 切图重置；placeholder 改「搜索全库：文件（标题 / 文件夹 / 领域）· 节点（标题 / 备注 / 标签）」。**C 链接量 / 孤岛 / 方向清单**——领域总览领域星半径 `22 + log2(1+领域链接总量)*1.6`（23–46）、文件夹星 `13 + log2(1+gw)*1.35`（15–24）、文件夹内文件星按 `totalLinkStrength || globalLinkWeight` 定大小；domains 统计栏尾可点 `.gs-link`「孤岛 N 个文件（无跨文件链接）」→ `renderOrphanPanel()` 右栏列出前 120 个；选中当前文件时右栏 `appendFileDirectionLists()` 两列「它引用了谁（当前文件 → 对方）」「谁引用了它（对方 → 当前文件）」，按 `out` / `in` 条数排序。**D 星系预览（悬停 + 选中）**——`showStarHoverCard(node)`：`onPointerMove` 对非 lnode 也 `showHoverCard(node.id)`，鼠标旁 `#gHover` 弹出预览卡（标题 + 类型 `starKindLabel` + 概要 `starOverviewText` + 文件列表 `starPreviewFiles` 前 7 / 文件根节点预览 `fillRootPreview`）；`renderPreview()` 对非 lnode 走 `renderStarPreview()`：右侧下方 `#gPreview` 显示「星系预览」——元信息 + 包含文件列表（前 24，点行进该文件星系）或**根节点预览**（只渲染该文件根节点自身的内容卡 `buildNodeCard` + 备注 + 标签，**不渲染子节点**，按用户反馈「只要显示那一个父节点的预览」）+「在新窗口打开参考窗 ↗」；`graph.css` 新增 `.root-preview / .gp-star-meta / .gp-file-* / .gp-outline / .gh-outline / .gh-file-* / .gs-link` 样式。`__neuronGraph` 新增 `searchNow(q)` 与 `previewState()`（hoverOpen / hoverText / hoverRoot / previewOpen / previewText / previewRoot）供 E2E。 |
 | 节点图片 | 单击 → 选中节点并在**资料窗口**打开图片（可拖动 / 缩放 / 停靠）；**Shift+单击** → 用系统默认程序打开；右键图片 → 查看大图（资料窗口）/ 用系统默认程序打开 / 打开文件所在位置 / 复制文件路径 / 复制图片 |
 | `F` | 聚焦到当前选中节点（放大到看得清的尺度并居中）；再按一次回到整体视图；输入框 / 编辑节点文字时不触发 |
-| `Ctrl+Z` | 后退（撤销上一步跳转，`goHistory(-1)`）；输入框 / 节点文字编辑中不拦截，保留原生撤销 |
-| `Ctrl+Y` / `Ctrl+Shift+Z` | 前进（重做上一步跳转） |
+| `Ctrl+Z` | 优先撤销节点文字修改（打错字 / 清空文字；只回滚文字与富文本标记，不动图片 / 视频 / 标签等资源）；没有可撤销文字时后退历史跳转（`goHistory(-1)`）；输入框 / 节点文字编辑中不拦截，保留原生撤销 |
+| `Ctrl+Y` / `Ctrl+Shift+Z` | 优先重做节点文字修改；没有可重做文字时前进历史跳转 |
 | `Ctrl+K` | 全局搜索全部 Weave（标题 / 备注 / 标签） |
 | `Ctrl+S` | 立即保存到库（数据已在库文件夹里自动保存） |
 | `Ctrl+Shift+S` | 把当前知识图谱另存为 `.lcyx` 单文件（兼容旧 `.neuron`）（自选保存位置） |
@@ -101,7 +101,7 @@ npm test           # 仓库层 + HTTP 接口 + 星空图谱 + SSE 同步测试
 ## 已实现功能
 
 ### 知识图谱编辑（逻辑图式）
-- 树形节点：新增子 / 同级节点、重命名、删除、拖拽移动、折叠展开、快捷键（Tab、Enter、F2、方向键；Ctrl+Z/Y 留给全局后退/前进）
+- 树形节点：新增子 / 同级节点、重命名、删除、拖拽移动、折叠展开、快捷键（Tab、Enter、F2、方向键）；节点文字修改支持多步撤销 / 重做（Ctrl+Z / Ctrl+Y，见节点文字编辑条目），没有可撤销文字时 Ctrl+Z/Y 回退为历史后退 / 前进
 - 布局固定为右向逻辑图（白底卡片 + 灰色细边 + 暖色分支线），隐藏库自带的布局切换按钮
 - 缩放平移、适配窗口；缩放以鼠标位置为锚点，大图（数百节点 / 大量图片）放大不会跑飞；`F` 聚焦选中节点 / 再按回整体
 - 节点备注、标签、别名（右侧面板「标签」「别名」chips 可增删，同时进入全局搜索；标签显示在节点卡片上，可用于标签聚合 / `tag:` 搜索；别名不显示在卡片上，用于搜索与提及匹配）
@@ -323,13 +323,22 @@ docs/台账.md             踩坑与正确做法台账
 
 ## 技术选型
 
-- **Mind Elixir 6**：知识图谱核心（右向逻辑图布局、编辑、折叠、缩放、撤销）
+- **Mind Elixir 6**：知识图谱核心（右向逻辑图布局、编辑、折叠、缩放）；内置整图快照撤销已关闭（`allowUndo:false`），节点文字撤销 / 重做由应用自己维护轻量文字栈
 - **fflate**：读取 `.xmind` zip、导出备份包
 - **Node 内置 http**：零框架依赖；SSE 用原生 `EventSource` 对接
 - **原生 ES Modules**：无打包步骤，改完刷新即生效
 - **自写确定式环形 / 扇形布局 + Canvas 星系绘制**：星空图谱不需要引入 d3 或物理模拟；每个星系层只排当前这一层的节点，层级切换用镜头平滑缩放转场
 
 ## 验证记录（2026-12-24，最新）
+
+- **第 65 轮（0.20.1：退出专注回到原节点居中 + 切换窗口实时注册表消除卡顿 + 右键专注项互斥单显示 + 节点文字撤销 / 重做，2026-12-26）：**
+  - **问题 1（按 H 退出专注后节点飞走）**：`toggleMindFocusMode` 进入专注时记录 `focusReturnNodeId`；退出（H / Esc / 右键「取消专注」）时先清掉 `mind.cancelFocus()` 内部 `scrollIntoView` 写回的 `transform 0.3s` 过渡，套用 `applyNodeEnhancements`（图片 / 视频 / 富文本改变节点尺寸）后再选中原节点并在 `nextFrame` 后调用新增 `centerNodeInViewport(nodeId)`（按画布中心与节点中心差平移 `.map-canvas`，不改缩放）；`mountMind` 开头重置 `focusReturnNodeId`。C64 实测：按 H 取消 / Esc 退出 / 平移画布后再退出，原节点中心与画布中心偏差均 ≤3px。
+  - **问题 2（切换窗口卡顿）**：原 `requestSwapWindow → collectSwapPeers` 每次固定等 `SWAP_QUERY_WAIT=260ms` 收 `swap-state`（实测交换 280–305ms）。改为**实时注册表** `swapPeers`（`Map<clientId,{role,view,lastSeen}>`）：`openMap` 成功、`selectNodes` 选中节点、`applySwappedView` 后、每 5s 心跳、页面重新可见、首次收到陌生窗口视图时都会 `broadcastSwapView()` 广播 `swap-view`；点击按钮直接用注册表立即交换，注册表为空才走一问一答兜底（等待降到 140ms，收到回复可提前结束）；`swapWithPeer` 发出 `swap-apply` 后立刻把对方在注册表里的视图乐观更新为「对方马上会换成的这份」，连续点击 / 双击仍能正确换回；`swapBusy` 期间的点击排队一次（完成后自动执行），远端 `swap-apply` 用 `swapRemoteChain` 串行应用；`pagehide`/`beforeunload` 发 `swap-bye` 立即移除。实测交换降到 ~30ms。
+  - **问题 3（右键同时出现专注 / 取消专注）**：`decorateNodeContextMenu` 按 `mind.isFocusMode` 只显示当前可用的那一项（未专注显示 `#cm-fucus`「专注 H」并隐藏 `#cm-unfucus`；专注中反过来），`mountMind` 里把两个菜单项的 `onclick` 改为走应用 `toggleMindFocusMode()`（带提示、增强刷新、退出居中；根节点仍保留库的 disabled 样式）。
+  - **问题 4（撤销不支持文字修改 / 误删文字）**：原因：全局捕获 `Ctrl+Z` 一直走 `goHistory(-1)`（历史跳转），MindElixir 内置 undo 从未被调用且其整图快照还会把直接改 `nodeObj` 的媒体 / 标签一起回滚。改为应用自维护轻量**文字撤销 / 重做栈**：`beginEdit` 时 `pendingTextEdit` 记原 `topic + rich`，`finishEdit` 与清空文字提交（`setupEmptyTopicCommit`，库对空提交不 fire `finishEdit`）压入 `{mapId,nodeId,before,after}`（上限 200，栈满丢最旧，新编辑清空 redo）；`Ctrl+Z` 优先 `applyTextUndo(-1)`，`Ctrl+Y` / `Ctrl+Shift+Z` 优先 `applyTextUndo(1)`，没有可撤销 / 重做记录时保持原后退 / 前进历史跳转；`restoreNodeTextSnapshot` 只恢复节点文字 / 富文本并刷新 `has-text` / 连线 / 面板 / 自动保存，验证节点文字已变化（如别处改过）时丢弃过期记录；换图（`openMap` 到不同 mapId）清空文字栈；MindElixir 初始化设 `allowUndo: false` 关掉内置整图快照撤销。
+  - **测试**：更新 **C64**（右键「专注 / 取消专注」互斥显示 + 点击进入 / 退出 + 退出后居中，含平移画布后 Esc 退出居中）；新增 **C66**（打错字 Ctrl+Z 撤销并落盘 → Ctrl+Y 重做 → Ctrl+Z / Ctrl+Shift+Z → 清空全部文字提交后 Ctrl+Z 恢复文字与 `has-text` → 带图片节点改字撤销后图片仍在且落盘不含丢失）。
+  - **验证**：`npm test` **153/153**（30 个测试文件）；`e2e-full` **91/91**（A10+B10+C68+D2+E1）；桌面冒烟 **8/8**；`dist/Weave-0.20.1-win-x64.exe`。
+  - **坑**：节点右键菜单由库在 200ms 后显示、本应用再追加注入项；E2E 关闭 / 重新打开菜单后若只等 `#ml-ctx-edittext` 存在会读到上一次残留菜单项，必须等 `.context-menu` 可见后再多等约 220ms（或等目标菜单项状态变化）。E2E C66 以探针 `kb/probe-0201b.mjs` 验证过：Ctrl+Z 表单直接输入 / 清空提交 / 富文本（带图节点）三条路径与落盘延迟（确认落盘需轮询，约 400ms 防抖后写盘）。
 
 - **第 64 轮（0.20.0：图片原位放大修复 + 去掉空节点添加文字提示条 + 专注快捷键 H + 右键菜单清理（移除摘要 / 花屏修复）+ 主窗口↔参考窗口切换按钮，2026-12-26）：**
   - **问题 1（单击图片异常放大：只剩一条白色说明条、看不到图）**：`toggleInlineImgZoom` 旧实现用 flex 百分比高度撑图片，盒子总高按 `w / ratio` 算；遇到很宽的横条截图（如工具栏截图）时 `h` 只有二三十像素，被固定 27px 的说明条占满，`<img>` 被压成 0 高。重写：`public/app.js` 按自然比例计算 `iw / ih` 并写入 `<img>` 显式像素宽高，盒子总高 = 图片高 + `IZ_CAP_H(27)` + 2px 边框，先给安全占位再按 `onload` 重排一次；`public/style.css` 的 `.iiz-img` 改 `flex: none` + `max-width/max-height: none`，`.iiz-cap` 固定 27px，改为纯透明度淡入（去掉宽高过渡）。
