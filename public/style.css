@@ -390,6 +390,23 @@ body.side-collapsed .sidebar-resizer { display: none; }
 .picker-map-item .pi-file-ico { margin-right: 5px; font-size: 12px; }
 .picker-empty { padding: 14px 6px; color: var(--muted); font-size: 12px; }
 
+/* 切换窗口（主窗口 ↔ 参考窗口交换显示）选择弹窗 */
+.swap-box { width: min(470px, 92vw); }
+.swap-hint { font-size: 12px; color: var(--muted); line-height: 1.6; }
+.swap-list { display: flex; flex-direction: column; gap: 6px; max-height: 46vh; overflow-y: auto; }
+.swap-item {
+  display: flex; align-items: center; gap: 10px; width: 100%; text-align: left; padding: 9px 10px;
+  border: 1px solid var(--border); border-radius: 9px; background: var(--panel-2); cursor: pointer; font: inherit; color: inherit;
+}
+.swap-item:hover { border-color: var(--accent); background: var(--accent-soft); }
+.swap-item .si-icon { flex: none; width: 22px; height: 22px; display: inline-flex; align-items: center; justify-content: center; }
+.swap-item .si-icon .wi { margin-right: 0; }
+.swap-item .si-main { flex: 1; min-width: 0; }
+.swap-item .si-name { font-size: 13px; font-weight: 600; color: var(--text); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.swap-item .si-meta { font-size: 11.5px; color: var(--muted); margin-top: 2px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.swap-item .si-go { flex: none; font-size: 11.5px; color: var(--accent); }
+.swap-empty { padding: 14px 6px; color: var(--muted); font-size: 12.5px; line-height: 1.7; }
+
 /* ---------- Toast ---------- */
 .toast {
   position: fixed; left: 50%; bottom: 34px; transform: translateX(-50%);
@@ -471,17 +488,6 @@ body.side-collapsed .sidebar-resizer { display: none; }
 /* 只有媒体、没有文字：媒体与卡片底部之间不要多余间距；空文字节点保留可点面积 */
 #map .me-parent .me-tpc:not(.has-text) > img { margin-bottom: 0; }
 #map .me-parent .me-tpc:not(.has-text):not(.has-image):not(.has-media) { min-width: 44px; min-height: 30px; justify-content: center; }
-/* 没有文字的节点（纯资源节点 / 空节点）：底部留一条「＋ 添加文字（双击）」虚线提示条，双击就能补文字（右键节点「编辑文字」/ F2 同效） */
-#map .me-parent .me-tpc:not(.has-text) > .text,
-#map .me-root .me-tpc:not(.has-text) > .text {
-  display: flex; align-items: center; justify-content: center; box-sizing: border-box;
-  min-height: 24px; min-width: 120px; margin-top: 6px; padding: 2px 9px;
-  border: 1px dashed #b8d2c2; border-radius: 6px; background: #f4faf6;
-  color: #6f927f; font-size: 12.5px; font-weight: 400; line-height: 1.2; white-space: nowrap; overflow: visible;
-}
-#map .me-parent .me-tpc:not(.has-text) > .text::before,
-#map .me-root .me-tpc:not(.has-text) > .text::before { content: '＋ 添加文字（双击）'; pointer-events: none; }
-
 /* 媒体与文字之间的分隔线改到下方（原来在上方） */
 .map-container .me-tpc.has-text > .ml-media {
   margin-top: 0; padding-top: 0; border-top: 0;
@@ -674,6 +680,19 @@ body.shift-held .map-container .ml-video-wrap::after {
 .map-container .me-tpc.selected > .ml-mark-badge { box-shadow: 0 0 0 2px rgba(217, 119, 6, .25), 0 2px 6px rgba(15, 25, 45, .28); }
 
 /* 右键节点菜单里的链接项 + 弹出子菜单 */
+/* 右键节点菜单：实底不透明 + 超高时在菜单内滚动；悬停用背景色（不用 filter: brightness，避免合成层花屏 / 条状残影） */
+.map-container .context-menu .menu-list {
+  background: #fff; border: 1px solid #dce8df; border-radius: 8px;
+  box-shadow: 0 14px 34px rgba(15, 25, 45, .22);
+  max-height: calc(100vh - 16px); overflow-y: auto; overscroll-behavior: contain;
+}
+.map-container .context-menu .menu-list li { background: #fff; filter: none !important; }
+.map-container .context-menu .menu-list li:hover { background: #eef6f1; filter: none !important; }
+.map-container .context-menu .menu-list li .wi { filter: none !important; }
+.map-container .context-menu .menu-list::-webkit-scrollbar { width: 8px; }
+.map-container .context-menu .menu-list::-webkit-scrollbar-thumb { background: #c9dcd0; border-radius: 4px; }
+/* 「摘要」右键功能已移除（不显示、不占位） */
+.map-container .context-menu .menu-list li#cm-summary { display: none !important; }
 .map-container .context-menu .menu-list li.ml-ctx-sep {
   min-width: 200px; height: 1px; padding: 0; margin: 3px 0; background: var(--border, #dce8df);
   border: 0; pointer-events: none; overflow: hidden;
@@ -904,13 +923,14 @@ body.fp-dragging { user-select: none; cursor: move; }
 .inline-img-zoom.open { display: block; }
 .inline-img-zoom::before { content: ''; position: absolute; inset: 0; background: rgba(15, 25, 20, .08); }
 .inline-img-zoom .iiz-box {
-  position: fixed; z-index: 1; display: flex; flex-direction: column; background: #fff; border-radius: 10px; overflow: hidden;
-  border: 1px solid #cfe0d5; box-shadow: 0 14px 42px rgba(15, 35, 24, .28);
-  transition: left .16s ease, top .16s ease, width .16s ease, height .16s ease, opacity .14s ease;
+  position: fixed; z-index: 1; display: flex; flex-direction: column; box-sizing: border-box; background: #fff; border-radius: 10px; overflow: hidden;
+  border: 1px solid #cfe0d5; box-shadow: 0 14px 42px rgba(15, 35, 24, .28); opacity: 0;
 }
-.inline-img-zoom .iiz-img { flex: 1 1 auto; min-height: 0; width: 100%; height: 100%; object-fit: contain; display: block; background: #fff; }
+.inline-img-zoom .iiz-box.ready { opacity: 1; transition: opacity .12s ease; }
+/* 图片用 JS 写入的显式像素宽高渲染（不靠 flex 百分比高度，横条图 / 极端比例也完整显示） */
+.inline-img-zoom .iiz-img { flex: none; display: block; width: auto; height: auto; max-width: none; max-height: none; object-fit: contain; background: #fff; }
 .inline-img-zoom .iiz-cap {
-  flex: none; padding: 4px 10px; font-size: 12px; line-height: 1.5; color: #4c6555; background: #f4f9f5;
+  flex: none; box-sizing: border-box; height: 27px; line-height: 26px; padding: 0 10px; font-size: 12px; color: #4c6555; background: #f4f9f5;
   border-top: 1px solid #e2ede6; white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
 }
 

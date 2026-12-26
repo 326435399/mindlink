@@ -87,6 +87,11 @@ const els = {
   brand: $('brand'),
   btnSave: $('btnSave'),
   btnFile: $('btnFile'),
+  btnSwapWin: $('btnSwapWin'),
+  swapModal: $('swapModal'),
+  swapList: $('swapList'),
+  swapClose: $('swapClose'),
+  swapCancel: $('swapCancel'),
   btnTemplate: $('btnTemplate'),
   btnOrganize: $('btnOrganize'),
   btnOpenWin: $('btnOpenWin'),
@@ -1939,7 +1944,6 @@ function decorateNodeContextMenu(nodeId) {
     const li = document.createElement('li');
     li.id = 'ml-ctx-edittext';
     li.dataset.mlCtx = '1';
-    li.title = '改这个节点的文字；节点只有图片 / 视频 / 文档等资源、没有文字时用它补文字（F2 同效，也可双击节点底部「添加文字」提示条）';
     const s1 = document.createElement('span');
     s1.className = 'ml-ctx-label';
     setWiText(s1, 'pencil', '编辑文字');
@@ -1962,7 +1966,6 @@ function decorateNodeContextMenu(nodeId) {
       const li = document.createElement('li');
       li.id = 'ml-ctx-paste-resource';
       li.dataset.mlCtx = '1';
-      li.title = `把刚复制的${resourceClipboardLabel(rec.item)}粘贴到这个节点（同一份文件 / 同一个位置，不重复上传、不复制文件）；选中节点按 Ctrl+V 同效`;
       const s1 = document.createElement('span');
       s1.className = 'ml-ctx-label';
       setWiText(s1, 'plus', '粘贴资源：' + resourceClipboardLabel(rec.item));
@@ -1991,9 +1994,6 @@ function decorateNodeContextMenu(nodeId) {
     s2.textContent = markText ? '×' : '';
     li.appendChild(s1);
     li.appendChild(s2);
-    li.title = markText
-      ? `取消标记「${markText}」：移除节点上的 🏷 角标与星空图谱最终节点身份`
-      : '给这个节点打标记：知识图谱节点上显示 🏷 角标；星空图谱里作为最终节点（默认不展开它的子节点，防止星图过大）';
     li.addEventListener('click', (e) => {
       e.preventDefault();
       e.stopPropagation();
@@ -2008,7 +2008,6 @@ function decorateNodeContextMenu(nodeId) {
     const li = document.createElement('li');
     li.id = 'ml-ctx-badges';
     li.dataset.mlCtx = '1';
-    li.title = '给节点打图示标签：学习进度（艾宾浩斯遗忘曲线提醒复习）、重要程度（1–5 档圆形文字牌）、通用图标标签（高频 / 易错 / 疑问 / 灵感 / 常看）；都可以不打。与上面的「打标记」不同：打标记是星空图谱的最终节点分组，这里是节点卡片上方的一排小图标';
     const s1 = document.createElement('span');
     s1.className = 'ml-ctx-label';
     setWiText(s1, 'bookmark', '图示标签（学习进度 / 重要程度 / 图标）');
@@ -2039,7 +2038,6 @@ function decorateNodeContextMenu(nodeId) {
       const li = document.createElement('li');
       li.id = id;
       li.dataset.mlCtx = '1';
-      li.title = title;
       const s1 = document.createElement('span');
       s1.className = 'ml-ctx-label';
       const wico = EMOJI_TO_WI[ico];
@@ -2071,7 +2069,6 @@ function decorateNodeContextMenu(nodeId) {
       const splitLi = document.createElement('li');
       splitLi.id = 'ml-ctx-split';
       splitLi.dataset.mlCtx = '1';
-      splitLi.title = '把当前节点和它的全部子节点移到一个新建的独立知识图谱文件（放在同一文件夹）；原位置留下一个链接节点（标题取首行，点击跳转新文件），新文件根节点也会链回这里。适合内容变大时拆分 + 跳转';
       const s1 = document.createElement('span');
       s1.className = 'ml-ctx-label';
       setWiText(s1, 'folder', '拆分为新知识图谱（保留链接）');
@@ -2091,7 +2088,6 @@ function decorateNodeContextMenu(nodeId) {
     const mdLi = document.createElement('li');
     mdLi.id = 'ml-ctx-md';
     mdLi.dataset.mlCtx = '1';
-    mdLi.title = '把这个节点及其子节点导出为 Markdown 文档（标题层级 + 备注 + 子节点 + 标签 + 附件链接）';
     const m1 = document.createElement('span');
     m1.className = 'ml-ctx-label';
     setWiText(m1, 'md', '导出 Markdown（当前分支）');
@@ -2755,6 +2751,16 @@ async function mountMind(data) {
   });
   const err = await mind.init(structuredClone(initData));
   if (err) throw err;
+  try {
+    // 右键「摘要」用不到：直接移除该菜单项（不显示、不占位）
+    els.map.querySelectorAll('#cm-summary').forEach((el) => el.remove());
+    // 「专注 / 取消专注」标上快捷键 H（与键盘 H 同步）
+    for (const id of ['cm-fucus', 'cm-unfucus']) {
+      const li = els.map.querySelector('#' + id);
+      const keyEl = li?.querySelector('span:last-child');
+      if (keyEl) { keyEl.className = 'key'; keyEl.textContent = 'H'; }
+    }
+  } catch { /* ignore */ }
   // XMind 式连线：节点右侧中点 → 子节点左侧中点（库默认是底部出线 / 二次曲线，改成横向平滑曲线）
   installXmindLines(mind);
   try { mind.scaleFit(); } catch { /* ignore */ }
@@ -3104,6 +3110,30 @@ function focusSelectedPart() {
   }
   // 若节点在折叠的分支里（理论上选中即在视野内），直接聚焦
   focusNodeElement(el, { toggle: true });
+}
+
+/** H 键：专注 / 取消专注（MindElixir 专注模式：只显示当前选中节点和它的子节点；再按 H 或 Esc 退出） */
+function toggleMindFocusMode() {
+  if (!mind) return;
+  if (mind.isFocusMode) {
+    try { mind.cancelFocus(); } catch (err) { console.warn('[weave] 取消专注失败', err); }
+    setTimeout(() => { try { applyNodeEnhancements(); syncImageResizer(); } catch { /* ignore */ } }, 40);
+    toast('已取消专注：恢复显示全部节点', 2200);
+    return;
+  }
+  const el = state.selectedNodeId ? findNodeElement(state.selectedNodeId) : null;
+  if (!el?.nodeObj) {
+    toast('先选中一个节点，再按 H 专注（只显示这个节点和它的子节点）', 2800);
+    return;
+  }
+  if (!el.nodeObj.parent) {
+    toast('根节点就是整张图谱，先选中一个子节点再按 H 专注', 2800);
+    return;
+  }
+  const topic = String(el.nodeObj.topic || '未命名').slice(0, 18);
+  try { mind.focusNode(el); } catch (err) { toast('专注失败：' + (err?.message || err), 2800); return; }
+  setTimeout(() => { try { applyNodeEnhancements(); syncImageResizer(); } catch { /* ignore */ } }, 40);
+  toast(`已专注「${topic}」：只显示这个节点和它的子节点（再按 H 或 Esc 取消专注）`, 3000);
 }
 
 // ---------------- 保存 ----------------
@@ -4545,10 +4575,12 @@ function closeInlineImgZoom() {
   return true;
 }
 
-/** 以图片当前位置为中心放大展开；点击任意处 / 滚轮 / Esc 关闭。再次点击同一图片也关闭 */
+const IZ_CAP_H = 27; // 底部说明条固定高度（与 style.css .iiz-cap 一致）
+/** 以图片当前位置为中心放大展开；点击任意处 / 滚轮 / Esc 关闭。再次点击同一图片也关闭
+ *  注意：图片按显式像素宽高渲染（不靠 flex 百分比高度），盒子总高 = 图片高 + 说明条高，再宽的横条图也不会被挤成一条细线 */
 function toggleInlineImgZoom({ src, rect, caption = '' }) {
   if (!src) return;
-  if (inlineImgZoomEl && inlineImgZoomEl.classList.contains('open') && inlineImgZoomSrc === src) {
+  if (inlineImgZoomEl?.classList.contains('open') && inlineImgZoomSrc === src) {
     closeInlineImgZoom();
     return;
   }
@@ -4570,42 +4602,47 @@ function toggleInlineImgZoom({ src, rect, caption = '' }) {
   const cap = layer.querySelector('.iiz-cap');
   const box = layer.querySelector('.iiz-box');
   inlineImgZoomSrc = src;
-  img.src = src;
   img.alt = caption || '图片';
   cap.textContent = (caption ? caption + ' · ' : '') + '单击任意处关闭';
   const vw = window.innerWidth, vh = window.innerHeight, pad = 14;
   const r = rect && rect.width > 8 && rect.height > 8 ? rect : { left: vw / 2 - 80, top: vh / 2 - 60, width: 160, height: 120 };
   const place = () => {
-    const nw = img.naturalWidth || r.width || 320;
-    const nh = img.naturalHeight || r.height || 240;
-    const maxW = Math.max(120, vw - pad * 2);
-    const maxH = Math.max(100, vh - pad * 2 - 26);
-    const ratio = nw && nh ? nw / nh : (r.width / r.height || 1);
-    let w = Math.max(r.width * 1.12, Math.min(nw, maxW, 760));
-    if (w < 180) w = Math.min(maxW, 180);
-    let h = w / ratio;
-    if (h > maxH) { h = maxH; w = h * ratio; }
+    // 还没加载完时先用节点里的显示尺寸占位，加载完再按自然尺寸重排一次
+    const nw = img.naturalWidth > 0 ? img.naturalWidth : (r.width || 320);
+    const nh = img.naturalHeight > 0 ? img.naturalHeight : (r.height || 240);
+    const ratio = nw > 0 && nh > 0 ? nw / nh : 1;
+    const maxW = Math.max(160, Math.min(960, vw - pad * 2));
+    const maxImgH = Math.max(120, vh - pad * 2 - IZ_CAP_H - 2);
+    // 至少比节点里大一点（放大），但不超过原图自然尺寸（小图不会被拉糊）和视口上限
+    let iw = Math.min(Math.max(nw, Math.round(r.width * 1.15)), maxW);
+    let ih = iw / ratio;
+    if (ih > maxImgH) { ih = maxImgH; iw = Math.max(120, Math.round(ih * ratio)); }
+    iw = Math.round(Math.max(48, iw));
+    ih = Math.round(Math.max(18, Math.min(maxImgH, iw / ratio)));
+    const boxW = iw + 2; // 左右 1px 边框（box-sizing: border-box）
+    const boxH = ih + IZ_CAP_H + 2;
     const cx = Math.min(vw - pad, Math.max(pad, r.left + r.width / 2));
     const cy = Math.min(vh - pad, Math.max(pad, r.top + r.height / 2));
-    const left = Math.min(Math.max(pad, cx - w / 2), Math.max(pad, vw - pad - w));
-    const top = Math.min(Math.max(pad, cy - h / 2), Math.max(pad, vh - pad - h - 26));
+    const left = Math.min(Math.max(pad, cx - boxW / 2), Math.max(pad, vw - pad - boxW));
+    const top = Math.min(Math.max(pad, cy - boxH / 2), Math.max(pad, vh - pad - boxH));
+    img.style.width = iw + 'px';
+    img.style.height = ih + 'px';
     box.style.left = Math.round(left) + 'px';
     box.style.top = Math.round(top) + 'px';
-    box.style.width = Math.round(w) + 'px';
-    box.style.height = Math.round(h) + 'px';
+    box.style.width = Math.round(boxW) + 'px';
+    box.style.height = Math.round(boxH) + 'px';
   };
-  // 从图片原本位置 / 尺寸平滑放大展开，保持「就在原处」的观感
-  box.style.transition = 'none';
+  img.onload = place;
+  img.src = src;
+  // 先给个安全占位，避免加载完成前盒子是 0 高
   box.style.left = Math.round(r.left) + 'px';
   box.style.top = Math.round(r.top) + 'px';
-  box.style.width = Math.round(r.width) + 'px';
-  box.style.height = Math.round(r.height) + 'px';
-  box.style.opacity = '0.35';
+  box.style.width = Math.round(r.width + 2) + 'px';
+  box.style.height = Math.round(r.height + IZ_CAP_H + 2) + 'px';
+  img.style.width = Math.round(r.width) + 'px';
+  img.style.height = Math.round(r.height) + 'px';
+  box.classList.add('ready');
   layer.classList.add('open');
-  void box.offsetWidth;
-  box.style.transition = '';
-  box.style.opacity = '1';
-  img.onload = place;
   place();
 }
 
@@ -9378,9 +9415,153 @@ function openRefWindow(target) {
   return win;
 }
 
+// ---------------- 主窗口 ↔ 参考窗口：交换显示（顶部「切换窗口」按钮，位于「文件」旁） ----------------
+// 只有一个可交换窗口（参考窗）时直接交换两窗正在看的图谱 / 节点；有多个时弹出选择。
+const SWAP_QUERY_WAIT = 260;
+const swapQueries = new Map(); // reqId -> { list: Map<clientId, peer>, timer }
+let swapReqSeq = 0;
+
+function isSwapRole() {
+  return !IS_DOCWIN && !IS_EMBED;
+}
+
+function currentViewState() {
+  const nodeEl = state.selectedNodeId ? findNodeElement(state.selectedNodeId) : null;
+  return {
+    mapId: state.currentMapId || '',
+    mapTitle: state.title || '',
+    nodeId: nodeEl?.nodeObj ? state.selectedNodeId : null,
+    nodeTopic: nodeEl?.nodeObj ? String(nodeEl.nodeObj.topic || '').slice(0, 60) : '',
+  };
+}
+
+function swapReqId() {
+  swapReqSeq += 1;
+  return 'swap-' + Date.now().toString(36) + '-' + swapReqSeq.toString(36) + '-' + CLIENT_ID.slice(0, 6);
+}
+
+/** 询问其它窗口当前显示：收集主窗口 / 参考窗口的回应（等待一小段时间后返回） */
+function collectSwapPeers(waitMs = SWAP_QUERY_WAIT) {
+  if (!windowChannel || !isSwapRole()) return Promise.resolve([]);
+  const reqId = swapReqId();
+  return new Promise((resolve) => {
+    const entry = { list: new Map(), timer: 0 };
+    entry.timer = setTimeout(() => {
+      swapQueries.delete(reqId);
+      resolve([...entry.list.values()]);
+    }, waitMs);
+    swapQueries.set(reqId, entry);
+    try { windowChannel.postMessage({ type: 'swap-query', reqId, source: CLIENT_ID }); } catch { resolve([]); }
+  });
+}
+
+/** 把一个窗口的显示状态应用到当前窗口：换到对应图谱并选中 / 聚焦同一个节点 */
+async function applySwappedView(view) {
+  if (!view?.mapId) return false;
+  const nodeId = view.nodeId || null;
+  if (view.mapId === state.currentMapId) {
+    state.lastFocus = null;
+    if (nodeId) {
+      const el = findNodeElement(nodeId);
+      if (el?.nodeObj) {
+        state.selectedNodeId = nodeId;
+        try { mind?.selectNode(el); } catch { /* ignore */ }
+        focusNodeElement(el, { silent: true });
+        renderInspector();
+      } else {
+        showInspectorEmpty();
+      }
+    }
+    return true;
+  }
+  await openMap(view.mapId, { nodeId, pushHistory: false, focus: Boolean(nodeId), syncLibFolder: true });
+  return true;
+}
+
+async function swapWithPeer(peer) {
+  if (!windowChannel || !peer?.clientId) return false;
+  const mine = currentViewState();
+  const theirs = peer.view || {};
+  if (!theirs.mapId) { toast('对方窗口还没有打开图谱，无法交换显示', 2800); return false; }
+  const reqId = swapReqId();
+  try {
+    windowChannel.postMessage({ type: 'swap-apply', reqId, target: peer.clientId, fromLabel: IS_REF ? '参考窗口' : '主窗口', view: mine });
+  } catch { /* ignore */ }
+  try {
+    await applySwappedView(theirs);
+    toast(`已和${peer.role === 'main' ? '主窗口' : '参考窗口'}交换显示：${theirs.mapTitle || '已切换'}`, 2600);
+    return true;
+  } catch (err) {
+    toast('交换显示失败：' + (err?.message || err), 3200);
+    return false;
+  }
+}
+
+function closeSwapChooser() {
+  els.swapModal?.classList.add('hidden');
+  if (els.swapList) els.swapList.innerHTML = '';
+}
+
+function openSwapChooser(candidates) {
+  if (!els.swapModal || !els.swapList) return;
+  els.swapList.innerHTML = '';
+  candidates.forEach((peer, idx) => {
+    const btn = document.createElement('button');
+    btn.type = 'button';
+    btn.className = 'swap-item';
+    btn.dataset.peerId = peer.clientId;
+    btn.dataset.role = peer.role || 'ref';
+    const ico = make('span', 'si-icon');
+    ico.appendChild(wi(peer.role === 'main' ? 'home' : 'window'));
+    const main = make('span', 'si-main');
+    const label = peer.role === 'main' ? '主窗口' : `参考窗口 ${idx + 1}`;
+    main.appendChild(make('div', 'si-name', `${label} ·《${peer.view?.mapTitle || '未打开图谱'}》`));
+    main.appendChild(make('div', 'si-meta', peer.view?.nodeTopic ? `当前节点：${peer.view.nodeTopic}` : '未选中节点'));
+    const go = make('span', 'si-go', '交换显示');
+    btn.append(ico, main, go);
+    btn.addEventListener('click', () => {
+      closeSwapChooser();
+      swapWithPeer(peer).catch(() => {});
+    });
+    els.swapList.appendChild(btn);
+  });
+  els.swapModal.classList.remove('hidden');
+}
+
+/** 点击顶部「切换窗口」：查询其它窗口；只有一个直接交换，多个弹出选择 */
+async function requestSwapWindow() {
+  if (!isSwapRole() || !windowChannel) { toast('当前窗口不支持切换显示', 2600); return; }
+  if (!state.currentMapId) { toast('当前窗口还没打开图谱，无法交换显示', 2600); return; }
+  const all = await collectSwapPeers();
+  // 主窗口点了切换：只找参考窗口（主窗口只有一个）；参考窗里点：可换主窗口或其它参考窗口
+  const peers = all
+    .filter((p) => p.clientId && p.clientId !== CLIENT_ID && p.view?.mapId)
+    .filter((p) => (IS_REF ? (p.role === 'main' || p.role === 'ref') : p.role === 'ref'))
+    .sort((a, b) => (a.role === 'main' ? -1 : 0) - (b.role === 'main' ? -1 : 0));
+  if (!peers.length) {
+    toast(IS_REF ? '没有可交换的主窗口或参考窗口' : '当前没有打开的参考窗口：先在「窗口 ▾」里新开一个参考窗口，再点「切换窗口」交换显示', 3600);
+    return;
+  }
+  if (peers.length === 1) { await swapWithPeer(peers[0]); return; }
+  openSwapChooser(peers);
+}
+
+function setupSwapWindowUI() {
+  els.btnSwapWin?.addEventListener('click', () => { requestSwapWindow().catch((err) => toast('切换显示失败：' + (err?.message || err), 3000)); });
+  els.swapClose?.addEventListener('click', closeSwapChooser);
+  els.swapCancel?.addEventListener('click', closeSwapChooser);
+  els.swapModal?.addEventListener('click', (e) => { if (e.target === els.swapModal) closeSwapChooser(); });
+  window.addEventListener('keydown', (e) => {
+    if (e.key === 'Escape' && els.swapModal && !els.swapModal.classList.contains('hidden')) {
+      e.preventDefault();
+      e.stopPropagation();
+      closeSwapChooser();
+    }
+  }, true);
+}
+
 // 链接点击：默认在当前窗口跳转；按住 Shift 点击 → 打开一个新的完整参考窗口（所有功能一致）
-async function followNodeLink(mapId, nodeId, { newWindow = false } = {}) {
-  if (!mapId || !nodeId) return;
+async function followNodeLink(mapId, nodeId, { newWindow = false } = {}) {  if (!mapId || !nodeId) return;
   if (newWindow) {
     openRefWindow({ mapId, nodeId });
     return;
@@ -9451,9 +9632,11 @@ function initInspectorCollapse() {
 }
 
 function initRefModeUI() {
+  if (IS_DOCWIN) els.btnSwapWin?.classList.add('hidden');
   if (IS_EMBED) {
     // 内嵌面板（停靠的参考视图 / iframe）：默认收起左右栏，不读写全局界面偏好，避免影响主窗口
     document.body.classList.add('embed');
+    els.btnSwapWin?.classList.add('hidden');
     applySidebarCollapsed(true, { persist: false });
     applyInspectorCollapsed(true, { persist: false });
     if (getHostWindow()) els.btnRefLinkHost.classList.remove('hidden');
@@ -10740,6 +10923,38 @@ function setupWindowChannel() {
   windowChannel.addEventListener('message', (ev) => {
     const msg = ev.data;
     if (!msg || typeof msg !== 'object') return;
+    // 主窗口 ↔ 参考窗口交换显示：一问一答收集各窗口当前看到的图谱 / 节点
+    if (msg.type === 'swap-query' && msg.reqId) {
+      if (!isSwapRole()) return;
+      try {
+        windowChannel.postMessage({
+          type: 'swap-state', reqId: msg.reqId, clientId: CLIENT_ID,
+          role: IS_REF ? 'ref' : 'main', view: currentViewState(),
+        });
+      } catch { /* ignore */ }
+      return;
+    }
+    if (msg.type === 'swap-state' && msg.reqId) {
+      const q = swapQueries.get(msg.reqId);
+      if (q && msg.clientId && msg.clientId !== CLIENT_ID) {
+        q.list.set(msg.clientId, { clientId: msg.clientId, role: msg.role || 'ref', view: msg.view || {} });
+      }
+      return;
+    }
+    if (msg.type === 'swap-apply' && msg.target === CLIENT_ID) {
+      const view = msg.view || {};
+      applySwappedView(view).then((ok) => {
+        try { windowChannel.postMessage({ type: 'swap-applied', reqId: msg.reqId, clientId: CLIENT_ID, ok: ok !== false }); } catch { /* ignore */ }
+        if (ok !== false) {
+          toast(`已与${msg.fromLabel || '另一个窗口'}交换显示：${view.mapTitle || '已切换'}`, 2600);
+          try { window.focus(); } catch { /* ignore */ }
+        }
+      }).catch((err) => {
+        try { windowChannel.postMessage({ type: 'swap-applied', reqId: msg.reqId, clientId: CLIENT_ID, ok: false }); } catch { /* ignore */ }
+        toast('交换显示失败：' + (err?.message || err), 3200);
+      });
+      return;
+    }
     if (msg.type === 'open-node-request') {
       try { windowChannel.postMessage({ type: 'open-node-ack', reqId: msg.reqId, clientId: CLIENT_ID, lastFocusAt }); } catch { /* ignore */ }
       return;
@@ -11800,7 +12015,6 @@ function addBookmarkMenuItems(list, nodeId) {
     s2.textContent = '';
     li.appendChild(s1);
     li.appendChild(s2);
-    li.title = title || '';
     li.addEventListener('click', (e) => { e.preventDefault(); e.stopPropagation(); closeMindMenu(); fn(); });
     list.appendChild(li);
     return li;
@@ -13392,6 +13606,16 @@ function bindEvents() {
         return;
       }
     }
+    // H：专注 / 取消专注（只显示当前选中节点和它的子节点；再按 H 或 Esc 取消）
+    if (!e.ctrlKey && !e.metaKey && !e.altKey && !e.shiftKey && (e.key === 'h' || e.key === 'H')) {
+      const aeH = document.activeElement;
+      const typingH = aeH && (aeH.tagName === 'INPUT' || aeH.tagName === 'TEXTAREA' || aeH.isContentEditable || aeH.id === 'input-box');
+      if (!typingH && !document.querySelector('#input-box') && !isMindMenuOpen()) {
+        e.preventDefault();
+        toggleMindFocusMode();
+        return;
+      }
+    }
     // F：快速聚焦到选中节点（再按 F 回到整体）；输入框 / 正在编辑节点文字时不触发
     if (!e.ctrlKey && !e.metaKey && !e.altKey && (e.key === 'f' || e.key === 'F')) {
       const ae = document.activeElement;
@@ -13437,6 +13661,7 @@ function bindEvents() {
       else if (els.assetMenu && !els.assetMenu.classList.contains('hidden')) closeAssetMenu();
       else if (els.mapItemMenu && !els.mapItemMenu.classList.contains('hidden')) closeMapItemMenu();
       else if (isMindMenuOpen()) closeMindMenu();
+      else if (mind?.isFocusMode) { e.preventDefault(); toggleMindFocusMode(); return; }
       else if (!els.linkPicker.classList.contains('hidden')) closeLinkPicker();
       else if (state.editMode) {
         setEditMode(false);
@@ -13665,6 +13890,7 @@ async function boot() {
   initDock();
   setupPromptModal();
   setupWindowChannel();
+  setupSwapWindowUI();
   setupLiveDraftSync();
   setupEmptyTopicCommit();
   setupEditLiveResize();
@@ -13742,6 +13968,10 @@ async function boot() {
     openExternally,
     activateMaterial,
     toggleInlineImgZoom,
+    toggleMindFocusMode,
+    currentViewState,
+    requestSwapWindow,
+    applySwappedView,
     splitNodeToNewMap,
     openDocPanel,
     openLightbox,

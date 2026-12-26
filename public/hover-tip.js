@@ -74,6 +74,8 @@ export function initHoverTips() {
   });
   document.addEventListener('focusout', () => hideTip());
   document.addEventListener('mousedown', hideTip, true);
+  document.addEventListener('contextmenu', hideTip, true);
+  document.addEventListener('wheel', hideTip, true);
   document.addEventListener('keydown', (e) => { if (e.key === 'Escape') hideTip(); }, true);
   document.addEventListener('scroll', hideTip, true);
   window.addEventListener('resize', hideTip);

@@ -32,6 +32,7 @@
         <span id="saveStatus" class="save-status"></span>
         <button id="btnSave" class="btn primary" title="立即保存当前 Weave（Ctrl+S）；平时也会自动保存，这个按钮用于手动确认保存">保存</button>
         <button id="btnFile" class="btn" title="文件：新建 / 打开 / 导入 XMind / 保存 / 另存为 .lcyx">文件 ▾</button>
+        <button id="btnSwapWin" class="btn" type="button" title="和参考窗口交换显示：把本窗口与参考窗口正在看的图谱 / 节点互换（只有一个参考窗口时直接交换；有多个时弹出选择）"><span class="wi wi-swap"></span>切换窗口</button>
         <button id="btnTemplate" class="btn" title="模板：常用模板快速新建 / 把当前 Weave 保存为自定义模板">模板 ▾</button>
         <button id="btnOpenWin" class="btn" title="窗口 / 视口：参考窗、星空图谱、资料窗口（单击在新窗口打开；Shift+单击或菜单里「⧉ 拼入」= 直接拼进主窗口作为停靠面板）；以后新增的窗口 / 视口也会出现在这个菜单里">窗口 ▾</button>
         <button id="btnHelpWin" class="btn" title="帮助：新手指引（所有功能 + 范例知识图谱）/ 使用说明（单击新窗口打开；Shift+单击或行内「⧉ 拼入」= 拼进主窗口作为面板）">帮助 ▾</button>
@@ -360,6 +361,21 @@
     </div>
 
     <!-- 通用文字输入弹窗：保存布局命名 / 书签改名等 -->
+    <!-- 主窗口 ↔ 参考窗口交换显示：有多个可选窗口时弹出选择 -->
+    <div id="swapModal" class="modal hidden">
+      <div class="modal-box swap-box">
+        <div class="modal-head">
+          <span>和哪个窗口交换显示？</span>
+          <button id="swapClose" class="icon-btn" type="button" title="关闭"><span class="wi wi-close no-mr"></span></button>
+        </div>
+        <div class="swap-hint">交换后两个窗口会互换当前打开的图谱和选中的节点，窗口位置不变。</div>
+        <div id="swapList" class="swap-list"></div>
+        <div class="url-actions">
+          <button id="swapCancel" class="btn" type="button">取消</button>
+        </div>
+      </div>
+    </div>
+
     <div id="promptModal" class="modal hidden">
       <div class="modal-box prompt-box">
         <div class="modal-head">

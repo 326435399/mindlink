@@ -2602,11 +2602,18 @@ async function main() {
         const layer = document.getElementById('inlineImgZoom');
         const box = layer?.querySelector('.iiz-box');
         const img = layer?.querySelector('.iiz-img');
+        const cap = layer?.querySelector('.iiz-cap');
         const r = box?.getBoundingClientRect();
-        return { open: !!layer?.classList.contains('open'), src: img?.getAttribute('src') || '', rect: r ? { x: Math.round(r.x), y: Math.round(r.y), w: Math.round(r.width), h: Math.round(r.height) } : null };
+        const ir = img?.getBoundingClientRect();
+        const cr = cap?.getBoundingClientRect();
+        return {
+          open: !!layer?.classList.contains('open'), src: img?.getAttribute('src') || '',
+          rect: r ? { x: Math.round(r.x), y: Math.round(r.y), w: Math.round(r.width), h: Math.round(r.height) } : null,
+          imgH: ir ? Math.round(ir.height) : 0, imgW: ir ? Math.round(ir.width) : 0, capH: cr ? Math.round(cr.height) : 0, gap: ir && cr ? Math.round(cr.top - ir.top) : 0,
+        };
       });
       let d = await dockInfo();
-      assert(zoom.open && zoom.src.endsWith(assets.pic.url) && zoom.rect && zoom.rect.w > 200 && d.floats === 0 && d.docPanels === 0 && (await openCalls()).length === 0, '单击图片应在知识图谱原位放大且不打开资料窗口：' + JSON.stringify({ zoom, d }));
+      assert(zoom.open && zoom.src.endsWith(assets.pic.url) && zoom.rect && zoom.rect.w > 200 && zoom.imgH >= 40 && zoom.imgW >= 60 && zoom.capH >= 20 && zoom.gap >= 0 && d.floats === 0 && d.docPanels === 0 && (await openCalls()).length === 0, '单击图片应在知识图谱原位放大且不显示为一条空说明条：' + JSON.stringify({ zoom, d }));
       await p.keyboard.press('Escape'); await sleep(250);
       assert(await p.evaluate(() => !document.getElementById('inlineImgZoom')?.classList.contains('open')), 'Esc 未关闭原位放大图片');
 
@@ -6684,7 +6691,7 @@ async function main() {
     }
   });
 
-  await step('C62', '纯资源节点补文字：没有文字的节点底部有「＋ 添加文字（双击）」提示条；双击提示条进入编辑并输入落盘；右键节点菜单「编辑文字」/ F2 也能给资源节点补文字', async () => {
+  await step('C62', '纯资源节点补文字：无文字节点不再显示「添加文字」提示条（底部干净）；选中后 F2 补文字并落盘；右键节点菜单「编辑文字」/ F2 也能给资源节点补文字', async () => {
     const created = await mutApi('/api/maps', jsonOpt('POST', { title: '纯资源节点补文字测试', folder: '' }));
     const ids2 = { img: 'et' + Math.random().toString(36).slice(2, 6), vid: 'ev' + Math.random().toString(36).slice(2, 6), doc: 'ed' + Math.random().toString(36).slice(2, 6) };
     await mutApi('/api/maps/' + created.id, jsonOpt('PUT', {
@@ -6702,39 +6709,44 @@ async function main() {
     p.on('pageerror', (e) => perr.push(e.message));
     try {
       await p.goto(`${mutBase}/?mapId=${created.id}`, { waitUntil: 'domcontentloaded' });
-      await p.waitForFunction(() => window.MindLinkHost && document.querySelectorAll('#map .me-tpc').length === 4, { timeout: 15000 });
+      await p.bringToFront();
+      // 清掉前面用例残留的本地界面状态（停靠布局 / 浮动资料窗 / 编辑模式等），保证本用例环境干净
+      await p.evaluate(() => { try { localStorage.clear(); sessionStorage.clear(); } catch { /* ignore */ } });
+      await p.reload({ waitUntil: 'domcontentloaded' });
+      await p.waitForFunction(() => window.MindLinkHost && document.querySelectorAll('#map .me-tpc').length === 4, { timeout: 15000, polling: 100 });
       await sleep(700);
-      // 1) 空文字节点：.text 提示条可见（画布缩放后仍有高度、虚线药丸样式、::before「＋ 添加文字（双击）」）
+      // 1) 空文字节点：不再有「＋ 添加文字（双击）」提示条（.text 的 ::before 为空，无虚线框）
       const strip = await p.evaluate((id) => {
         const t = [...document.querySelectorAll('#map .me-tpc')].find((el) => el.nodeObj?.id === id);
         const te = t.querySelector(':scope > .text');
-        const r = te.getBoundingClientRect();
         const cs = getComputedStyle(te);
-        return { h: Math.round(r.height), w: Math.round(r.width), cls: t.className, disp: cs.display, border: cs.borderTopStyle, before: getComputedStyle(te, '::before').content };
+        return { cls: t.className, border: cs.borderTopStyle, before: getComputedStyle(te, '::before').content, disp: cs.display };
       }, ids2.img);
-      assert(!/has-text/.test(strip.cls) && strip.h >= 9 && strip.w >= 50 && strip.disp === 'flex' && strip.border === 'dashed' && /添加文字/.test(strip.before), '无文字节点的「添加文字」提示条异常：' + JSON.stringify(strip));
-      // 2) 双击提示条 → 进入编辑 → 输入文字 → Enter → 落盘 + has-text + 提示条消失
-      await p.evaluate((id) => {
+      assert(!/has-text/.test(strip.cls) && !/添加文字/.test(strip.before) && (strip.before === 'none' || strip.before === 'normal') && strip.border !== 'dashed', '无文字节点仍显示「添加文字」提示条：' + JSON.stringify(strip));
+      // 2) 真实点击空图片节点卡片边缘（选中并让画布获得焦点）→ F2 进入编辑 → 输入文字 → Enter → 落盘 + has-text
+      const imgPt = await p.evaluate((id) => {
         const t = [...document.querySelectorAll('#map .me-tpc')].find((el) => el.nodeObj?.id === id);
-        window.__mindlink.mind.selectNode(t, false);
-        const te = t.querySelector(':scope > .text');
-        te.dispatchEvent(new MouseEvent('dblclick', { bubbles: true, cancelable: true, view: window }));
+        const r = t.getBoundingClientRect();
+        return { x: r.left + 4, y: r.top + r.height / 2 };
       }, ids2.img);
-      await p.waitForFunction(() => !!document.getElementById('input-box'), { timeout: 4000 });
+      await p.mouse.click(imgPt.x, imgPt.y);
+      await sleep(250);
+      await p.keyboard.press('F2');
+      await p.waitForFunction(() => !!document.getElementById('input-box'), { timeout: 6000, polling: 100 });
       await p.keyboard.type('图片节点补文字');
       await sleep(120);
       await p.keyboard.press('Enter');
       await p.waitForFunction((id) => {
         const t = [...document.querySelectorAll('#map .me-tpc')].find((el) => el.nodeObj?.id === id);
         return t && t.nodeObj?.topic === '图片节点补文字' && t.classList.contains('has-text');
-      }, { timeout: 5000 }, ids2.img);
+      }, { timeout: 8000, polling: 100 }, ids2.img);
       await sleep(900);
-      assert((await savedNode(ids2.img)).topic === '图片节点补文字', '双击提示条补的文字未落盘');
+      assert((await savedNode(ids2.img)).topic === '图片节点补文字', 'F2 补的文字未落盘');
       const after = await p.evaluate((id) => {
         const t = [...document.querySelectorAll('#map .me-tpc')].find((el) => el.nodeObj?.id === id);
         return { text: t.querySelector(':scope > .text')?.textContent, before: getComputedStyle(t.querySelector(':scope > .text'), '::before').content, input: Boolean(document.getElementById('input-box')) };
       }, ids2.img);
-      assert(after.text === '图片节点补文字' && !after.input && (after.before === 'none' || after.before === 'normal'), '补文字后节点文字 / 提示条状态不对：' + JSON.stringify(after));
+      assert(after.text === '图片节点补文字' && !after.input && (after.before === 'none' || after.before === 'normal'), '补文字后节点文字状态不对：' + JSON.stringify(after));
       // 3) 文档资源节点：右键提示条（节点菜单）→「编辑文字」→ 输入文字落盘
       await p.evaluate((id) => {
         const t = [...document.querySelectorAll('#map .me-tpc')].find((el) => el.nodeObj?.id === id);
@@ -6742,30 +6754,30 @@ async function main() {
         const r = te.getBoundingClientRect();
         te.dispatchEvent(new MouseEvent('contextmenu', { bubbles: true, cancelable: true, view: window, clientX: r.left + 10, clientY: r.top + 5, button: 2, buttons: 2 }));
       }, ids2.doc);
-      await p.waitForFunction(() => Boolean(document.getElementById('ml-ctx-edittext')), { timeout: 4000 });
+      await p.waitForFunction(() => Boolean(document.getElementById('ml-ctx-edittext')), { timeout: 6000, polling: 100 });
       const menuEdit = await p.evaluate(() => document.getElementById('ml-ctx-edittext').textContent.trim());
       assert(/编辑文字/.test(menuEdit), '节点右键菜单缺少「编辑文字」：' + menuEdit);
       await p.evaluate(() => document.getElementById('ml-ctx-edittext').click());
-      await p.waitForFunction(() => !!document.getElementById('input-box'), { timeout: 4000 });
+      await p.waitForFunction(() => !!document.getElementById('input-box'), { timeout: 6000, polling: 100 });
       await p.keyboard.type('文档节点补文字');
       await sleep(120);
       await p.keyboard.press('Enter');
       await p.waitForFunction((id) => {
         const t = [...document.querySelectorAll('#map .me-tpc')].find((el) => el.nodeObj?.id === id);
         return t && t.nodeObj?.topic === '文档节点补文字';
-      }, { timeout: 5000 }, ids2.doc);
+      }, { timeout: 8000, polling: 100 }, ids2.doc);
       await sleep(900);
       assert((await savedNode(ids2.doc)).topic === '文档节点补文字', '右键「编辑文字」补的文字未落盘');
       // 4) 视频资源节点：选中后 F2 也能打开空文字编辑框（Esc 取消不改内容）
       await p.evaluate((id) => { const t = [...document.querySelectorAll('#map .me-tpc')].find((el) => el.nodeObj?.id === id); window.__mindlink.mind.selectNode(t, false); }, ids2.vid);
       await p.keyboard.press('F2');
-      await p.waitForFunction(() => !!document.getElementById('input-box'), { timeout: 4000 });
+      await p.waitForFunction(() => !!document.getElementById('input-box'), { timeout: 6000, polling: 100 });
       await p.keyboard.press('Escape');
       await sleep(300);
       const vidAfter = await p.evaluate((id) => { const t = [...document.querySelectorAll('#map .me-tpc')].find((el) => el.nodeObj?.id === id); return { topic: t.nodeObj?.topic, input: Boolean(document.getElementById('input-box')), cls: t.className }; }, ids2.vid);
       assert(vidAfter.topic === '' && !vidAfter.input && !/has-text/.test(vidAfter.cls), 'F2 取消后空资源节点状态异常：' + JSON.stringify(vidAfter));
       assert(perr.length === 0, '纯资源节点补文字页报错：' + perr.slice(0, 2).join(' | '));
-      return '提示条「＋ 添加文字（双击）」可见 ✓ · 双击提示条补文字并落盘（提示条随之消失）✓ · 右键节点「编辑文字」补文字 ✓ · F2 进入空文字编辑 Esc 取消保持空白 ✓';
+      return '无文字节点不显示「添加文字」提示条 ✓ · 选中后 F2 补文字并落盘 ✓ · 右键节点「编辑文字」补文字 ✓ · F2 进入空文字编辑 Esc 取消保持空白 ✓';
     } finally {
       await p.close().catch(() => {});
       await mutApi('/api/maps/' + created.id, { method: 'DELETE' }).catch(() => {});
@@ -6927,6 +6939,202 @@ async function main() {
     } finally {
       await p.close().catch(() => {});
       await mutApi('/api/maps/' + created.id, { method: 'DELETE' }).catch(() => {});
+    }
+  });
+
+  await step('C64', '专注 / 取消专注快捷键 H + 右键菜单清理：H 只显示选中节点及其子树，再按 H 或 Esc 取消；右键菜单不再有「摘要」，专注项标注 H，菜单不透明可滚动、注入项无原生 title 气泡', async () => {
+    const created = await mutApi('/api/maps', jsonOpt('POST', { title: '专注快捷键测试', folder: '' }));
+    const ids4 = { h1: 'h1' + Math.random().toString(36).slice(2, 6), h1a: 'ha' + Math.random().toString(36).slice(2, 6), h1aa: 'hb' + Math.random().toString(36).slice(2, 6), h2: 'h2' + Math.random().toString(36).slice(2, 6) };
+    await mutApi('/api/maps/' + created.id, jsonOpt('PUT', {
+      title: '专注快捷键测试',
+      data: { nodeData: { id: 'hroot', topic: '专注快捷键测试', children: [
+        { id: ids4.h1, topic: '专注根节点', children: [{ id: ids4.h1a, topic: '子节点 A', children: [{ id: ids4.h1aa, topic: '孙节点 A1' }] }] },
+        { id: ids4.h2, topic: '旁边节点 B' },
+      ] } },
+      links: {},
+    }));
+    const p = await browser.newPage();
+    const perr = [];
+    p.on('pageerror', (e) => perr.push(e.message));
+    try {
+      await p.goto(`${mutBase}/?mapId=${created.id}`, { waitUntil: 'domcontentloaded' });
+      await p.bringToFront();
+      // 清掉前面用例残留的本地界面状态（停靠布局 / 浮动资料窗 / 编辑模式等），保证本用例环境干净
+      await p.evaluate(() => { try { localStorage.clear(); sessionStorage.clear(); } catch { /* ignore */ } });
+      await p.reload({ waitUntil: 'domcontentloaded' });
+      await p.waitForFunction(() => window.MindLinkHost && document.querySelectorAll('#map .me-tpc').length === 5, { timeout: 15000, polling: 100 });
+      await sleep(700);
+      const selectNode = async (id) => {
+        await p.evaluate((nid) => {
+          const t = [...document.querySelectorAll('#map .me-tpc')].find((el) => el.nodeObj?.id === nid);
+          window.__mindlink.mind.selectNode(t, false);
+        }, id);
+        await sleep(150);
+      };
+      const focusDom = () => p.evaluate(() => ({
+        on: Boolean(window.__mindlink.mind?.isFocusMode),
+        topics: [...document.querySelectorAll('#map .me-tpc')].map((el) => el.nodeObj?.topic),
+      }));
+      // 1) 选中「专注根节点」按 H：只显示它 + 子树（3 个节点），旁边节点 B 被隐藏
+      await selectNode(ids4.h1);
+      await p.keyboard.press('KeyH');
+      await sleep(450);
+      const f1 = await focusDom();
+      assert(f1.on && f1.topics.length === 3 && f1.topics.includes('专注根节点') && f1.topics.includes('子节点 A') && f1.topics.includes('孙节点 A1') && !f1.topics.includes('旁边节点 B'), 'H 未正确进入专注：' + JSON.stringify(f1));
+      // 2) 再按 H：取消专注，全部节点回来
+      await p.keyboard.press('KeyH');
+      await sleep(500);
+      const f2 = await focusDom();
+      assert(!f2.on && f2.topics.length === 5 && f2.topics.includes('旁边节点 B'), '再按 H 未取消专注：' + JSON.stringify(f2));
+      // 3) Esc 也能退出专注
+      await selectNode(ids4.h1);
+      await p.keyboard.press('KeyH');
+      await sleep(400);
+      assert((await focusDom()).on, '第二次 H 未进入专注');
+      await p.bringToFront();
+      await p.keyboard.press('Escape');
+      await sleep(450);
+      const f3 = await focusDom();
+      assert(!f3.on && f3.topics.length === 5, 'Esc 未退出专注：' + JSON.stringify(f3));
+      // 4) 正在编辑节点文字时按 H 只输入字母，不触发专注（真实点击节点让画布获得焦点）
+      await p.evaluate((nid) => {
+        const t = [...document.querySelectorAll('#map .me-tpc')].find((el) => el.nodeObj?.id === nid);
+        const r = t.getBoundingClientRect();
+        window.__h2pt = { x: r.left + r.width / 2, y: r.top + r.height / 2 };
+      }, ids4.h2);
+      const h2pt = await p.evaluate(() => window.__h2pt);
+      await p.mouse.click(h2pt.x, h2pt.y);
+      await sleep(250);
+      await p.keyboard.press('F2');
+      await p.waitForFunction(() => !!document.getElementById('input-box'), { timeout: 6000, polling: 100 });
+      await p.keyboard.type('h');
+      await sleep(150);
+      const typing = await p.evaluate(() => ({ focus: Boolean(window.__mindlink.mind?.isFocusMode), val: document.getElementById('input-box')?.textContent || document.getElementById('input-box')?.value || '' }));
+      assert(!typing.focus && /h/.test(typing.val), '编辑文字时按 H 不应触发专注：' + JSON.stringify(typing));
+      await p.keyboard.press('Escape');
+      await sleep(300);
+      // 5) 右键节点菜单：没有「摘要」；专注 / 取消专注标注 H；注入项没有原生 title 气泡；菜单实底不透明 + 可滚动
+      await selectNode(ids4.h2);
+      await p.evaluate((nid) => {
+        const t = [...document.querySelectorAll('#map .me-tpc')].find((el) => el.nodeObj?.id === nid);
+        const te = t.querySelector(':scope > .text');
+        const r = (te || t).getBoundingClientRect();
+        (te || t).dispatchEvent(new MouseEvent('contextmenu', { bubbles: true, cancelable: true, view: window, clientX: r.left + 12, clientY: r.top + 6, button: 2, buttons: 2 }));
+      }, ids4.h2);
+      await p.waitForFunction(() => Boolean(document.getElementById('ml-ctx-edittext')), { timeout: 6000, polling: 100 });
+      const menu = await p.evaluate(() => {
+        const list = document.querySelector('#map .context-menu .menu-list');
+        const cs = getComputedStyle(list);
+        const liBg = getComputedStyle(list.querySelector('li')).backgroundColor;
+        const injected = [...list.querySelectorAll('[data-ml-ctx]')];
+        return {
+          width: Math.round(list.getBoundingClientRect().width),
+          summary: Boolean(document.getElementById('cm-summary')),
+          focKey: document.getElementById('cm-fucus')?.querySelector('.key')?.textContent || '',
+          unfKey: document.getElementById('cm-unfucus')?.querySelector('.key')?.textContent || '',
+          titles: injected.map((li) => li.getAttribute('title')).filter(Boolean),
+          bg: cs.backgroundColor, liBg, overflowY: cs.overflowY, maxH: cs.maxHeight,
+          labels: [...list.children].map((li) => (li.textContent || '').replace(/\s+/g, ' ').trim()).join(' | '),
+        };
+      });
+      assert(menu.width > 100 && !menu.summary && menu.focKey === 'H' && menu.unfKey === 'H' && menu.titles.length === 0 && menu.bg === 'rgb(255, 255, 255)' && menu.liBg === 'rgb(255, 255, 255)' && menu.overflowY === 'auto' && menu.maxH !== 'none', '右键菜单清理 / 样式不符：' + JSON.stringify(menu));
+      assert(!/摘要/.test(menu.labels), '右键菜单仍出现「摘要」：' + menu.labels.slice(0, 160));
+      assert(perr.length === 0, '专注快捷键 / 菜单测试页报错：' + perr.slice(0, 2).join(' | '));
+      return 'H 进入专注（只显示子树）✓ · 再按 H 取消 ✓ · Esc 退出专注 ✓ · 编辑文字时 H 只输入不专注 ✓ · 右键无「摘要」/ 专注项标 H / 无原生 title 气泡 / 实底可滚动 ✓';
+    } finally {
+      await p.close().catch(() => {});
+      await mutApi('/api/maps/' + created.id, { method: 'DELETE' }).catch(() => {});
+    }
+  });
+
+  await step('C65', '切换窗口（主窗口 ↔ 参考窗口交换显示）：按钮在「文件」旁；只有一个参考窗时直接交换两窗打开的图谱 / 选中节点；有多个参考窗时弹出选择并只和选中的那个交换', async () => {
+    const mk = async (title, nodes) => {
+      const c = await mutApi('/api/maps', jsonOpt('POST', { title, folder: '' }));
+      await mutApi('/api/maps/' + c.id, jsonOpt('PUT', {
+        title,
+        data: { nodeData: { id: 'swroot' + c.id.slice(-4), topic: title, children: nodes } },
+        links: {},
+      }));
+      return c;
+    };
+    const mapA = await mk('交换图谱A', [{ id: 'swa', topic: 'A 节点' }, { id: 'swa2', topic: 'A2 节点' }]);
+    const mapB = await mk('交换图谱B', [{ id: 'swb', topic: 'B 节点' }, { id: 'swb2', topic: 'B2 节点' }]);
+    const mapC = await mk('交换图谱C', [{ id: 'swc', topic: 'C 节点' }]);
+    const p = await browser.newPage();
+    const r1 = await browser.newPage();
+    const r2 = await browser.newPage();
+    const perr = [];
+    for (const pg of [p, r1, r2]) pg.on('pageerror', (e) => perr.push(e.message));
+    try {
+      // 清掉此前用例遗留的参考窗口（它们也会响应窗口交换查询，干扰本用例对「只有 1 个参考窗」的断言）
+      for (const old of await browser.pages()) {
+        if (old === p || old === r1 || old === r2) continue;
+        if (/[?&]ref=1/.test(old.url())) await old.close().catch(() => {});
+      }
+      await p.goto(`${mutBase}/?mapId=${mapA.id}`, { waitUntil: 'domcontentloaded' });
+      await p.evaluate(() => { try { localStorage.clear(); sessionStorage.clear(); } catch { /* ignore */ } });
+      await p.reload({ waitUntil: 'domcontentloaded' });
+      await p.waitForFunction(() => window.MindLinkHost && document.querySelectorAll('#map .me-tpc').length === 3, { timeout: 15000, polling: 100 });
+      await sleep(500);
+      // 0) 按钮位置：紧跟「文件」按钮；参考窗里也可见
+      const btnInfo = await p.evaluate(() => ({
+        exists: Boolean(document.getElementById('btnSwapWin')),
+        afterFile: document.getElementById('btnFile')?.nextElementSibling?.id === 'btnSwapWin',
+        text: (document.getElementById('btnSwapWin')?.textContent || '').trim(),
+      }));
+      assert(btnInfo.exists && btnInfo.afterFile && /切换窗口/.test(btnInfo.text), '「切换窗口」按钮不在「文件」旁边：' + JSON.stringify(btnInfo));
+      // 主窗口选中 A 节点
+      await p.evaluate(() => { const t = [...document.querySelectorAll('#map .me-tpc')].find((el) => el.nodeObj?.id === 'swa'); window.__mindlink.mind.selectNode(t, false); });
+      await sleep(120);
+      // 参考窗 1：打开图谱B并聚焦 B 节点
+      await r1.goto(`${mutBase}/?ref=1&mapId=${mapB.id}&nodeId=swb`, { waitUntil: 'domcontentloaded' });
+      await r1.waitForFunction(() => window.MindLinkHost && document.querySelectorAll('#map .me-tpc').length === 3, { timeout: 15000 });
+      await sleep(600);
+      const r1Btn = await r1.evaluate(() => ({ exists: Boolean(document.getElementById('btnSwapWin')), hidden: document.getElementById('btnSwapWin')?.classList.contains('hidden') }));
+      assert(r1Btn.exists && !r1Btn.hidden, '参考窗口里没有「切换窗口」按钮：' + JSON.stringify(r1Btn));
+      // 1) 只有一个参考窗：点击 → 直接交换（不弹选择框）
+      await p.evaluate(() => document.getElementById('btnSwapWin').click());
+      await p.waitForFunction((mid) => window.__mindlink.state.currentMapId === mid, { timeout: 12000, polling: 100 }, mapB.id);
+      await r1.waitForFunction((mid) => window.__mindlink.state.currentMapId === mid, { timeout: 12000, polling: 100 }, mapA.id);
+      await sleep(300);
+      const after1 = {
+        main: await p.evaluate(() => ({ v: window.__mindlink.currentViewState(), modal: !document.getElementById('swapModal').classList.contains('hidden') })),
+        ref: await r1.evaluate(() => window.__mindlink.currentViewState()),
+      };
+      assert(after1.main.v.mapId === mapB.id && after1.main.v.nodeId === 'swb' && !after1.main.modal && after1.ref.mapId === mapA.id && after1.ref.nodeId === 'swa', '单参考窗未直接交换显示：' + JSON.stringify(after1));
+      // 2) 再开第二个参考窗（图谱C / C 节点）：点击按钮 → 弹选择框列出 2 个参考窗
+      await r2.goto(`${mutBase}/?ref=1&mapId=${mapC.id}&nodeId=swc`, { waitUntil: 'domcontentloaded' });
+      await r2.waitForFunction(() => window.MindLinkHost && document.querySelectorAll('#map .me-tpc').length === 2, { timeout: 15000 });
+      await sleep(600);
+      await p.evaluate(() => document.getElementById('btnSwapWin').click());
+      await p.waitForFunction(() => !document.getElementById('swapModal').classList.contains('hidden'), { timeout: 8000, polling: 100 });
+      const chooser = await p.evaluate(() => ({
+        items: [...document.querySelectorAll('#swapList .swap-item')].map((b) => ({ role: b.dataset.role, text: (b.textContent || '').replace(/\s+/g, ' ').trim() })),
+      }));
+      assert(chooser.items.length === 2 && chooser.items.every((x) => x.role === 'ref'), '多参考窗时选择框条目不对：' + JSON.stringify(chooser));
+      assert(chooser.items.some((x) => /交换图谱C/.test(x.text) && /C 节点/.test(x.text)) && chooser.items.some((x) => /交换图谱A/.test(x.text) && /A 节点/.test(x.text)), '选择框未显示各参考窗当前图谱 / 节点：' + JSON.stringify(chooser));
+      // 3) 选择和「交换图谱C」的参考窗交换：主窗口拿到 C / swc；r2 拿到主窗口交换前的 B / swb；r1 不受影响
+      const mainBefore2 = await p.evaluate(() => window.__mindlink.currentViewState());
+      await p.evaluate(() => {
+        const btn = [...document.querySelectorAll('#swapList .swap-item')].find((b) => /交换图谱C/.test(b.textContent || ''));
+        btn.click();
+      });
+      await p.waitForFunction((mid) => window.__mindlink.state.currentMapId === mid, { timeout: 12000, polling: 100 }, mapC.id);
+      await r2.waitForFunction((mid) => window.__mindlink.state.currentMapId === mid, { timeout: 12000, polling: 100 }, mapB.id);
+      await sleep(300);
+      const after2 = {
+        main: await p.evaluate(() => ({ v: window.__mindlink.currentViewState(), modal: !document.getElementById('swapModal').classList.contains('hidden') })),
+        r2: await r2.evaluate(() => window.__mindlink.currentViewState()),
+        r1: await r1.evaluate(() => window.__mindlink.currentViewState()),
+      };
+      assert(after2.main.v.mapId === mapC.id && after2.main.v.nodeId === 'swc' && !after2.main.modal && after2.r2.mapId === mainBefore2.mapId && after2.r2.nodeId === mainBefore2.nodeId && after2.r1.mapId === mapA.id && after2.r1.nodeId === 'swa', '多窗口选择交换结果不对：' + JSON.stringify({ mainBefore2, after2 }));
+      assert(perr.length === 0, '切换窗口测试页报错：' + perr.slice(0, 2).join(' | '));
+      return '按钮位于「文件」旁 ✓ · 单参考窗直接交换（图谱 + 节点互换，不弹框）✓ · 多参考窗弹选择框列出各窗图谱 / 节点 ✓ · 仅与选中的参考窗交换，其余窗口不变 ✓';
+    } finally {
+      await p.close().catch(() => {});
+      await r1.close().catch(() => {});
+      await r2.close().catch(() => {});
+      for (const m of [mapA, mapB, mapC]) await mutApi('/api/maps/' + m.id, { method: 'DELETE' }).catch(() => {});
     }
   });
 

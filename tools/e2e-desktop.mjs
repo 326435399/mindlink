@@ -305,7 +305,7 @@ try {
     let refPage = null;
     try {
       await page.goto(`${BASE}/?mapId=${linkMap.id}`, { waitUntil: 'domcontentloaded' });
-      await page.waitForFunction(() => window.neuronDesktop && document.querySelector('.ml-web-card'), { timeout: 20000 });
+      await page.waitForFunction(() => window.neuronDesktop && document.querySelector('.ml-web-card'), { timeout: 20000, polling: 100 });
       await sleep(500);
       // 1) 主窗口：单击网页链接卡片 → 交给系统浏览器（不上报新 Electron 窗口）
       const before = (await browser.pages()).length;
@@ -318,7 +318,7 @@ try {
       await page.evaluate((id) => { window.open(`/?ref=1&mapId=${id}`, '_blank'); }, linkMap.id);
       for (let i = 0; i < 30 && !refPage; i++) { await sleep(200); refPage = (await browser.pages()).find((q) => q !== page && q.url().includes('ref=1')) || null; }
       assert(refPage, '从主窗口打开 Weave 参考窗失败（Weave 自己的新窗口应仍允许）');
-      await refPage.waitForFunction(() => document.querySelector('.ml-web-card') && document.querySelectorAll('#map .me-tpc').length >= 2, { timeout: 20000 });
+      await refPage.waitForFunction(() => document.querySelector('.ml-web-card') && document.querySelectorAll('#map .me-tpc').length >= 2, { timeout: 20000, polling: 100 });
       await sleep(500);
       const pages2 = (await browser.pages()).length;
       const log2 = stdoutBuf.length;
