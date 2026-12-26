@@ -1014,6 +1014,34 @@ body.fp-dragging { user-select: none; cursor: move; }
 .docp .vreg-thumb, .docp .vreg-thumb-none { height: 32px; width: 54px; }
 .docp .vreg-thumb-none { width: 38px; }
 
+/* ---------- 视频书签（时间点 / 范围段：工具条「书签」+ 书签行 + 编辑弹窗） ---------- */
+.ml-vmarks {
+  display: flex; flex-wrap: wrap; align-items: center; gap: 4px; margin-top: 4px;
+  max-height: 94px; overflow-y: auto; align-content: flex-start; padding-right: 2px;
+}
+.ml-vmarks.hidden { display: none !important; }
+.vmark-chip {
+  display: inline-flex; align-items: center; gap: 4px; max-width: 100%; height: 26px; padding: 0 8px 0 5px;
+  border: 1px solid #e6cf9a; border-radius: 8px; background: #fff9e8; color: #6b4d12;
+  font-size: 11px; cursor: pointer; white-space: nowrap; flex: none;
+}
+.vmark-chip:hover { background: #fff1c9; border-color: #c99a35; }
+.vmark-chip.range { border-color: #e0bd7a; background: #fff3d7; }
+.vmark-ico { display: inline-flex; align-items: center; }
+.vmark-ico > .wi { width: 14px; height: 14px; }
+.vmark-label { overflow: hidden; text-overflow: ellipsis; max-width: 130px; }
+.vmark-time { color: #96722d; font-size: 10px; }
+.docp .ml-vmarks { margin-top: 6px; justify-content: center; max-height: 120px; }
+.vmark-menu { min-width: 210px; }
+.vb-box { width: min(520px, 96vw); }
+.vb-grid { display: grid; grid-template-columns: 46px minmax(0, 1fr); gap: 8px 8px; align-items: center; }
+.vb-label { font-size: 12px; color: #5e7468; text-align: right; }
+.vb-line { display: flex; align-items: center; gap: 6px; min-width: 0; }
+.vb-line .vr-input { flex: 1; min-width: 0; }
+.vb-now { width: auto; padding: 0 8px; font-size: 11px; white-space: nowrap; flex: none; }
+.vb-del { color: #b23b31; }
+.vb-del:hover { border-color: #e3b6b6; background: #fdf3f3; }
+
 /* 视频区域标签编辑器 */
 .vr-overlay {
   position: fixed; inset: 0; z-index: 12000; background: rgba(18, 35, 26, .38);

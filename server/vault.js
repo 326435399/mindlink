@@ -7,6 +7,7 @@ import os from 'node:os';
 import { fileURLToPath } from 'node:url';
 import { unzipSync, zipSync, strToU8, strFromU8 } from 'fflate';
 import { normalizeStudy, normalizePriority, normalizeIconTags } from '../public/badge-logic.js';
+import { normalizeVideoBookmarks } from '../public/video-study.js';
 
 const MAP_EXT = '.mind.json';
 export const FOLDERS_FILE = 'folders.json';
@@ -702,6 +703,9 @@ function sanitizeMedia(raw) {
       if (/^\/assets\/[A-Za-z0-9._-]{1,160}$/.test(poster)) item.poster = poster;
       const regions = sanitizeVideoRegions(m.regions);
       if (regions.length) item.regions = regions;
+      // 视频书签：时间点 / 范围段（at → end，原视频时间轴上；和 regions/clip 一样随附件保存）
+      const marks = normalizeVideoBookmarks(m.videoBookmarks);
+      if (marks.length) item.videoBookmarks = marks;
     }
     out.push(item);
   }

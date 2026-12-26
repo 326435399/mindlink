@@ -65,6 +65,43 @@ export function videoClipBounds(clip, duration = Infinity) {
   return { start, end };
 }
 
+export const VIDEO_BOOKMARK_LIMIT = 200; // 单个视频附件最多保存的书签 / 范围段书签数
+
+/**
+ * 清洗视频书签：{ id, label, at, end? }（秒，原视频时间轴绝对时间）
+ * - at = 书签要跳转到的播放位置（时间点书签）；end 存在且 > at 时表示范围段书签（单击从 at 播到 end）
+ * - 无效条目丢弃、id 安全化去重、label 截断、最多 200 个；不修改原数组
+ */
+export function normalizeVideoBookmarks(raw) {
+  if (!Array.isArray(raw)) return [];
+  const seen = new Set();
+  const out = [];
+  for (const b of raw) {
+    if (!b || typeof b !== 'object') continue;
+    const atRaw = typeof b.at === 'string' ? parseVideoTimeInput(b.at) : Number(b.at);
+    if (!Number.isFinite(atRaw)) continue;
+    const at = Math.min(24 * 3600, Math.round(Math.max(0, atRaw) * 100) / 100);
+    let end;
+    if (b.end !== undefined && b.end !== null && b.end !== '') {
+      const endRaw = typeof b.end === 'string' ? parseVideoTimeInput(b.end) : Number(b.end);
+      if (Number.isFinite(endRaw)) {
+        const e = Math.min(24 * 3600, Math.round(Math.max(0, endRaw) * 100) / 100);
+        if (e > at + 0.05) end = e;
+      }
+    }
+    let id = String(b.id ?? '').trim();
+    if (!/^[a-z0-9_-]{1,32}$/i.test(id) || seen.has(id)) {
+      id = 'vb' + Math.random().toString(36).slice(2, 8) + out.length.toString(36);
+    }
+    seen.add(id);
+    const item = { id, label: cleanText(b.label ?? b.name, 80) || '书签', at };
+    if (end !== undefined) item.end = end;
+    out.push(item);
+    if (out.length >= VIDEO_BOOKMARK_LIMIT) break;
+  }
+  return out;
+}
+
 export const VIDEO_REGION_LIMIT = 2000; // 单个视频最多保存的区域标签数（每个片段只是一段引用，不复制视频）
 export const VIDEO_REGION_MAX_DEPTH = 8; // 片段最多嵌套 8 层（父片段里继续切子片段）
 export const DEFAULT_FPS = 30;

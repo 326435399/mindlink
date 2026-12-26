@@ -99,7 +99,7 @@ try {
   await step('DT1', '桌面预加载接口（isDesktop / 原生保存打开对话框 / 文件夹选择 / 快速打开文件夹校验）', async () => {
     const info = await page.evaluate(() => ({ desktop: !!window.neuronDesktop, isDesktop: window.neuronDesktop?.isDesktop, methods: Object.keys(window.neuronDesktop || {}).sort() }));
     assert(info.desktop && info.isDesktop, 'neuronDesktop 未注入');
-    for (const m of ['pickSavePath', 'pickOpenPath', 'openDataFolder', 'openFolderPath', 'pickDirectory', 'getPathForFile']) assert(info.methods.includes(m), '缺少 ' + m);
+    for (const m of ['pickSavePath', 'pickOpenPath', 'openDataFolder', 'openFolderPath', 'pickDirectory', 'getPathForFile', 'openDocWindow', 'onDockDocWindow', 'dockDocWindowSelf']) assert(info.methods.includes(m), '缺少 ' + m);
     // openFolderPath 校验分支（不真正打开资源管理器）：非法 / 不存在 / 是文件 分别返回可读原因
     const notFolder = path.join(tmp, 'not-a-folder.txt');
     fs.writeFileSync(notFolder, 'x');
@@ -225,6 +225,71 @@ try {
     assert(info.guideOk, '桌面版新手指引 /static/guide.html 未打包或内容异常：' + JSON.stringify({ ok: info.guideOk, len: info.guideLen }));
     assert(info.scope === 'domains' && info.domains >= 1 && info.gpageOk, '桌面版星空图谱资源异常：' + JSON.stringify(info));
     return `帮助 ▾ 菜单 + 新手指引 ${Math.round(info.guideLen / 1024)}KB + /help ${Math.round(info.helpLen / 1024)}KB + 领域总览 ${info.domains} 个领域`;
+  });
+  await step('DT7', '桌面版独立资料窗口：视频 Shift+E / ⤢ 默认弹成真顶层 docwin 窗口（主窗口不弹面板）→ 独立窗口加书签落盘 → 「⧉ 拼入主窗口」把资料面板拼回主窗口并关闭独立窗口', async () => {
+    await page.goto(`${BASE}/?mapId=${meta.id}`, { waitUntil: 'domcontentloaded' });
+    await page.waitForFunction(() => window.neuronDesktop && document.querySelectorAll('#map .me-tpc video').length >= 1, { timeout: 20000 });
+    await sleep(600);
+    // 选中带视频节点，Shift+E 打开独立资料窗口（真 Electron BrowserWindow）
+    await page.evaluate(() => {
+      const tpc = [...document.querySelectorAll('#map .me-tpc')].find((e) => (e.nodeObj?.topic || '').includes('桌面图文视频'));
+      window.__mindlink.mind.selectNode(tpc, false);
+    });
+    await page.keyboard.down('Shift');
+    await page.keyboard.press('KeyE');
+    await page.keyboard.up('Shift');
+    let dw = null;
+    for (let i = 0; i < 40 && !dw; i++) {
+      await sleep(250);
+      dw = (await browser.pages()).find((q) => q !== page && q.url().includes('docwin=1')) || null;
+    }
+    assert(dw, 'Shift+E 没有打开独立资料窗口：' + (await browser.pages()).map((q) => q.url()).join(' | '));
+    try {
+      await dw.waitForFunction(() => Boolean(document.querySelector('.dock-float .docp-video') && document.querySelector('[data-vtool="bookmark"]')), { timeout: 15000 });
+      const mainFloat = await page.evaluate(() => Boolean(document.querySelector('.dock-float video')));
+      assert(!mainFloat, '视频默认独立窗口时，主窗口不应再弹浮动资料面板');
+      // 独立窗口里：跳到 0.6s 加书签 → 落盘到图谱 videoBookmarks
+      await dw.evaluate(async () => {
+        const v = document.querySelector('.dock-float video');
+        v.muted = true;
+        if (!(v.readyState >= 2)) await new Promise((res) => { v.addEventListener('loadeddata', res, { once: true }); setTimeout(res, 2000); });
+        v.pause(); v.currentTime = 0.6; await new Promise((r) => setTimeout(r, 300));
+        document.querySelector('[data-vtool="bookmark"]').click();
+      });
+      await dw.waitForFunction(() => document.querySelectorAll('.dock-float .vmark-chip').length >= 1, { timeout: 8000 });
+      await sleep(800);
+      let rec = await api('/api/maps/' + meta.id);
+      let node = rec.data.nodeData.children.find((n) => n.id === 'n1');
+      assert((node.media?.[0]?.videoBookmarks || []).length === 1 && Math.abs(node.media[0].videoBookmarks[0].at - 0.6) < 0.1, '独立窗口加书签未落盘：' + JSON.stringify(node.media?.[0]?.videoBookmarks));
+      // 点独立窗口里的「⧉ 拼入主窗口」→ 主窗口出现资料面板（含同一书签 / 工具台），独立窗口关闭
+      const dockBox = await dw.evaluate(() => {
+        const b = document.querySelector('.dock-float .docp-dockback');
+        const r = b?.getBoundingClientRect();
+        return r ? { x: r.x + r.width / 2, y: r.y + r.height / 2, text: b.textContent } : null;
+      });
+      assert(dockBox && /拼入主窗口/.test(dockBox.text), '独立资料窗口缺少「拼入主窗口」按钮');
+      await dw.mouse.click(dockBox.x, dockBox.y);
+      await page.waitForFunction(() => Boolean(document.querySelector('.dock-float video')), { timeout: 10000 });
+      await sleep(400);
+      const mainInfo = await page.evaluate(() => {
+        const f = document.querySelector('.dock-float');
+        return {
+          title: f?.querySelector('.docp-title')?.textContent || '',
+          video: Boolean(f?.querySelector('video')),
+          marks: f?.querySelectorAll('.vmark-chip').length || 0,
+          markLabel: f?.querySelector('.vmark-label')?.textContent || '',
+          tools: f?.querySelectorAll('.ml-vstudy .ml-vtool').length || 0,
+        };
+      });
+      assert(mainInfo.video && mainInfo.marks >= 1 && /书签/.test(mainInfo.markLabel) && mainInfo.tools >= 10, '拼回主窗口后资料面板异常：' + JSON.stringify(mainInfo));
+      let stillOpen = true;
+      for (let i = 0; i < 20 && stillOpen; i++) { await sleep(200); stillOpen = !dw.isClosed(); }
+      assert(!stillOpen, '拼入主窗口后独立资料窗口未关闭');
+      assert(errors.length === 0, '桌面页面报错：' + errors.slice(0, 2).join(' | '));
+      return 'Shift+E → 独立 docwin 窗口 ✓ · 主窗口不弹面板 ✓ · 独立窗口加书签落盘 ✓ · 「⧉ 拼入主窗口」→ 主窗口资料面板（书签 ' + mainInfo.marks + ' 个 · 工具台 ' + mainInfo.tools + ' 按钮）并关闭独立窗口 ✓';
+    } finally {
+      try { if (!dw.isClosed()) await dw.close(); } catch { /* ignore */ }
+    }
   });
   await step('DT5', '桌面页面无未捕获 JS 错误', async () => {
     assert(errors.length === 0, errors.slice(0, 3).join(' | '));

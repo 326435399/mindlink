@@ -1,5 +1,6 @@
 // Weave 桌面版主进程：启动内置本地服务（仅监听 127.0.0.1）并打开应用窗口
 const { app, BrowserWindow, dialog, ipcMain, Menu, shell, screen } = require('electron');
+const { shouldDockDocWindow } = require('./docwin-arrange.cjs');
 const fs = require('node:fs');
 const path = require('node:path');
 const { pathToFileURL } = require('node:url');
@@ -118,6 +119,31 @@ function openExternalSafe(url) {
   try {
     if (/^https?:\/\//i.test(url)) shell.openExternal(url).catch(() => {});
   } catch { /* ignore */ }
+}
+
+/**
+ * 把独立资料窗口「拼回主窗口」：主窗口收到后会把这份资料重新开成主窗口里的资料面板（停靠 / 浮动），
+ * 然后关闭独立窗口。拖回主窗口（中心落在主窗口内松手）和点「拼入主窗口」按钮都走这里。
+ */
+function dockDocWindowToMain(win) {
+  try {
+    if (!win || win.isDestroyed()) return { ok: false, error: '窗口已关闭' };
+    if (!mainWindow || mainWindow.isDestroyed()) return { ok: false, error: '主窗口没有打开' };
+    let rel = '';
+    try {
+      const u = new URL(win.webContents.getURL());
+      rel = u.pathname + u.search;
+    } catch { /* ignore */ }
+    if (!rel.startsWith('/?') || !/[?&]docwin=1(?:&|$)/.test(rel)) return { ok: false, error: '不是独立资料窗口' };
+    if (mainWindow.isMinimized()) mainWindow.restore();
+    mainWindow.show();
+    mainWindow.focus();
+    mainWindow.webContents.send('neuron:dock-doc-window', { url: rel });
+    setTimeout(() => { try { if (!win.isDestroyed()) win.close(); } catch { /* ignore */ } }, 120);
+    return { ok: true };
+  } catch (err) {
+    return { ok: false, error: String(err?.message || err) };
+  }
 }
 
 function createMainWindow() {
@@ -310,6 +336,17 @@ if (!gotLock) {
       const rel = String(o.url || '');
       if (!serverPort) return { ok: false, error: '本地服务尚未就绪' };
       if (!rel.startsWith('/') || rel.startsWith('//')) return { ok: false, error: '无效的窗口地址' };
+      // 同一份资料已经有独立窗口：直接切到前台，不再重复开一个
+      for (const w of docWindows) {
+        if (!w || w.isDestroyed()) continue;
+        if (w.__weaveDocUrl !== rel) continue;
+        try {
+          if (w.isMinimized()) w.restore();
+          w.show();
+          w.focus();
+          return { ok: true, focused: true, movedToOther: false };
+        } catch { /* ignore */ }
+      }
       const senderWin = BrowserWindow.fromWebContents(event.sender);
       const srcDisplay = senderWin && !senderWin.isDestroyed() ? screen.getDisplayMatching(senderWin.getBounds()) : screen.getPrimaryDisplay();
       const displays = screen.getAllDisplays();
@@ -336,12 +373,29 @@ if (!gotLock) {
         },
       });
       docWindows.add(win);
+      win.__weaveDocUrl = rel;
+      win.__userMoved = false;
       win.on('closed', () => { docWindows.delete(win); });
+      // 用户拖动窗口结束（Windows 上松手才触发 moved）：中心落回主窗口内 → 认为要拼回主窗口，交给主窗口停靠/浮动
+      win.on('will-move', () => { win.__userMoved = true; });
+      win.on('moved', () => {
+        if (!win.__userMoved || win.isDestroyed()) return;
+        win.__userMoved = false;
+        if (!mainWindow || mainWindow.isDestroyed() || mainWindow.isMinimized()) return;
+        if (!shouldDockDocWindow(win.getBounds(), mainWindow.getBounds())) return;
+        dockDocWindowToMain(win);
+      });
       await win.loadURL(`http://127.0.0.1:${serverPort}${rel}`);
       return { ok: true, movedToOther: other.id !== srcDisplay.id, displayId: other.id, bounds: { x, y, width, height } };
     } catch (err) {
       return { ok: false, error: String(err?.message || err) };
     }
+  });
+
+  // 独立资料窗口里的「⧉ 拼入主窗口」按钮
+  ipcMain.handle('neuron:dock-doc-window-self', (event) => {
+    const win = BrowserWindow.fromWebContents(event.sender);
+    return dockDocWindowToMain(win);
   });
 
   ipcMain.handle('neuron:pick-save-path', async (_e, defaultName) => {

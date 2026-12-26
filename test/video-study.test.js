@@ -11,6 +11,8 @@ import {
   normalizeVideoClip,
   videoClipBounds,
   normalizeVideoRegions,
+  normalizeVideoBookmarks,
+  VIDEO_BOOKMARK_LIMIT,
   flattenVideoRegions,
   ancestorVideoRegions,
   regionBounds,
@@ -231,4 +233,43 @@ test('Vault：片段子节点视频保留 clip / poster；非法 clip 丢弃；p
   assert.equal('poster' in c2.media[0], false);
   assert.equal('clip' in bad.media[0], false);
   assert.equal('poster' in bad.media[0], false);
+});
+
+test('视频书签清洗：时间点 / 范围段 / id 去重 / 默认名 / 上限', () => {
+  const list = normalizeVideoBookmarks([
+    { id: 'b1', label: ' 关键起跳\t动作 ', at: '1:05', end: 70.555 },
+    { id: 'b1', label: '', at: 12 },
+    { label: '坏位置', at: 'abc' },
+    { label: '终点等于起点', at: 50, end: 50 },
+    { label: '负位置', at: -5 },
+    { label: '终点更早', at: 20, end: 10 },
+    { label: '终点字符串', at: 30, end: '0:45' },
+    null, 'x', {},
+  ]);
+  assert.equal(list.length, 6);
+  assert.deepEqual(list[0], { id: 'b1', label: '关键起跳 动作', at: 65, end: 70.56 });
+  assert.equal(list[1].label, '书签');
+  assert.notEqual(list[1].id, 'b1');
+  assert.equal(list[1].at, 12);
+  assert.equal('end' in list[1], false);
+  assert.equal(list[2].at, 50);
+  assert.equal('end' in list[2], false);
+  assert.equal(list[3].at, 0);
+  assert.equal('end' in list[3], false);
+  assert.equal(list[4].at, 20);
+  assert.equal('end' in list[4], false);
+  assert.equal(list[5].end, 45);
+  assert.equal(list[5].at, 30);
+  // 不修改原数组
+  const src = [{ label: 'a', at: 1 }];
+  const out = normalizeVideoBookmarks(src);
+  assert.equal(src[0].label, 'a');
+  assert.ok(out[0].id.startsWith('vb'));
+  // 上限
+  const many = Array.from({ length: VIDEO_BOOKMARK_LIMIT + 20 }, (_, i) => ({ label: 'b' + i, at: i }));
+  assert.equal(normalizeVideoBookmarks(many).length, VIDEO_BOOKMARK_LIMIT);
+  // 非数组 / 空值
+  assert.deepEqual(normalizeVideoBookmarks(null), []);
+  assert.deepEqual(normalizeVideoBookmarks(undefined), []);
+  assert.deepEqual(normalizeVideoBookmarks('x'), []);
 });

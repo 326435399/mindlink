@@ -20,6 +20,7 @@ import {
   parseVideoTimeInput,
   normalizeVideoRegions,
   normalizeVideoClip,
+  normalizeVideoBookmarks,
   videoClipBounds,
   flattenVideoRegions,
   ancestorVideoRegions,
@@ -202,6 +203,9 @@ const els = {
   amExternal: $('amExternal'),
   amLocate: $('amLocate'),
   amCopyPath: $('amCopyPath'),
+  amAddBookmark: $('amAddBookmark'),
+  amAddRangeBookmark: $('amAddRangeBookmark'),
+  amBookmarkSep: $('amBookmarkSep'),
   mapItemMenu: $('mapItemMenu'),
   miOpen: $('miOpen'),
   btnDock: $('btnDock'),
@@ -953,6 +957,20 @@ function openMaterialInDoc(item) {
   const spec = materialDocSpec(item);
   if (spec) return openDocPanel(spec);
   return null;
+}
+
+/** Shift+E：在独立资料窗口打开当前选中节点的第一个视频（桌面版独立顶层窗口，可拖到另一块屏幕；拖回主窗口会拼回来） */
+function openSelectedNodeVideoDetached() {
+  if (IS_DOCWIN) return null;
+  const nodeId = state.selectedNodeId;
+  const node = nodeId && mind?.nodeData ? findNodeInData(mind.nodeData, nodeId) : null;
+  const media = Array.isArray(node?.media) ? node.media : [];
+  const video = media.find((m) => m && materialDocKind(m) === 'video');
+  if (!video) {
+    toast('当前选中节点没有视频：先选中一个带视频的节点，再按 Shift+E 在独立窗口打开', 3000);
+    return null;
+  }
+  return openMaterialInDoc(video);
 }
 
 /** 触发一次资料打开（e.shiftKey =「修饰单击」；单击视频返回 'inline' 交给节点内原生播放器） */
@@ -3349,6 +3367,7 @@ function closeMediaRowMenu() {
 // 画布附件（本地视频 / 文档 / 视频链接）右键菜单
 function openAssetMenu(ctx, x, y) {
   if (!ctx?.item) return;
+  closeVMarkMenu();
   if (ctx.item.kind === 'folder') { openFolderMenu(ctx, x, y); return; }
   if (ctx.item.kind === 'link') { openLinkMenu(ctx, x, y); return; }
   if (!els.assetMenu) return;
@@ -3372,6 +3391,22 @@ function openAssetMenu(ctx, x, y) {
   els.amEdit?.classList.toggle('hidden', !canEditVideo);
   els.amEditSep?.classList.toggle('hidden', !canEditVideo);
   updateEditMenuLabels();
+  // 视频书签：右键视频画面可直接创建（当前位置时间点书签 / 当前范围书签）
+  const bmVideo = item.kind === 'video' && ctx.video ? ctx.video : null;
+  const canBookmark = Boolean(bmVideo && resolveVideoBookmarkOwner(item, ctx.owner));
+  let rangeReady = false;
+  if (canBookmark) {
+    const st = videoStudyState(bmVideo);
+    const activeRegion = getVideoRegions(item).find((r) => r.id === st.activeId);
+    rangeReady = Boolean(
+      (st.pending && Number(bmVideo.currentTime) > st.pending.start + 0.05)
+      || activeRegion
+      || getVideoClip(item)
+    );
+  }
+  els.amAddBookmark?.classList.toggle('hidden', !canBookmark);
+  els.amAddRangeBookmark?.classList.toggle('hidden', !(canBookmark && rangeReady));
+  els.amBookmarkSep?.classList.toggle('hidden', !canBookmark);
   els.assetMenu.classList.remove('hidden');
   const rect = els.assetMenu.getBoundingClientRect();
   els.assetMenu.style.left = Math.max(8, Math.min(x, window.innerWidth - rect.width - 8)) + 'px';
@@ -3696,6 +3731,13 @@ function openDocPanel(spec, opts = {}) {
     flashDocPanel(slot);
     return slot;
   }
+  // 桌面版主窗口：视频资料窗口（Shift+单击视频 / 点 ⤢ / 右键「在资料窗口播放」）默认直接弹成独立顶层窗口，
+  // 可拖到另一块屏幕；拖回主窗口或点「拼入主窗口」时再变回主窗口里的资料面板（inPlace 时不走这里）。
+  if (spec.docKind === 'video' && !opts.inPlace && !IS_DOCWIN && !IS_REF && !IS_EMBED
+      && typeof window.neuronDesktop?.openDocWindow === 'function') {
+    openDetachedDocWindow({ params: spec });
+    return null;
+  }
   const float = opts.float !== false;
   const rect = float ? (opts.floatRect || lastDocFloatRect() || undefined) : undefined;
   const panel = dock.open('doc', { ...spec, key, title }, { title: '资料窗口 · ' + title, float, floatRect: rect });
@@ -3737,6 +3779,15 @@ function docToolbar(root, panel, actions = []) {
       title: '把整个资料窗口弹到独立窗口（工具台 / 字幕 / 逐帧都在；可拖到另一块屏幕，有副屏时自动开在副屏）',
       onClick: () => openDetachedDocWindow(panel),
       cls: 'docp-detach',
+    });
+  }
+  // 独立资料窗口：一键拼回主窗口（主进程把资料交给主窗口并关掉本窗口）
+  if (IS_DOCWIN && panel?.params?.docKind && panel.params.docKind !== 'slot' && window.neuronDesktop?.dockDocWindowSelf) {
+    list.push({
+      label: '⧉ 拼入主窗口',
+      title: '把这份资料拼回主窗口（变成主窗口里的资料面板，可停靠 / 浮动，继续边看边记笔记）',
+      onClick: () => dockThisDocWindowToMain(),
+      cls: 'docp-dockback',
     });
   }
   for (const a of list) {
@@ -3863,7 +3914,7 @@ function renderDocPanel(panel, body) {
     wrap.addEventListener('contextmenu', (e) => {
       e.preventDefault();
       e.stopPropagation();
-      openAssetMenu({ item: vItem, fromModal: true }, e.clientX, e.clientY);
+      openAssetMenu({ item: vItem, fromModal: true, video, owner: regionOwner, nodeId: mediaOwner?.node?.id || '' }, e.clientX, e.clientY);
     });
     return;
   }
@@ -4156,9 +4207,10 @@ function openDetachedDocWindow(panel) {
   if (desktop?.openDocWindow) {
     desktop.openDocWindow({ url, title }).then((res) => {
       if (!res?.ok) { toast('打开独立资料窗口失败：' + (res?.error || '未知错误'), 3600); return; }
-      if (res.movedToOther) toast('资料窗口已打开在另一块屏幕（可自由拖动 / 缩放）', 2800);
-      else toast('资料窗口已在独立窗口打开（可拖到另一块屏幕）', 2600);
-    }).catch((err) => toast('打开独立窗口失败：' + (err?.message || err), 3400));
+      if (res.focused) toast('这份资料的独立窗口已经开着（已切到前台）', 2400);
+      else if (res.movedToOther) toast('资料窗口已打开在另一块屏幕（可自由拖动 / 缩放；拖回主窗口会自动拼回去）', 3000);
+      else toast('资料窗口已在独立窗口打开（可拖到另一块屏幕；拖回主窗口会自动拼回去）', 2800);
+    }).catch((err) => toast('打开独立窗口失败：' + (err?.message || err), 3200));
     return true;
   }
   let win = null;
@@ -4168,40 +4220,46 @@ function openDetachedDocWindow(panel) {
   return true;
 }
 
+/** 把资料窗口 URL 的参数还原成资料面板 spec（独立资料窗口启动 & 主窗口把独立窗口拼回来时共用） */
+async function buildDocSpecFromDocWinParams(params) {
+  const get = (k) => (typeof params?.get === 'function' ? (params.get(k) || '') : '');
+  const mapId = get('mapId');
+  const nodeId = get('nodeId');
+  const docKind = get('docKind');
+  const title = get('title') || '资料窗口';
+  const url = get('url');
+  const src = get('src');
+  const clipStr = get('clip');
+  let node = null;
+  if (mapId && state.currentMapId !== mapId && state.maps.some((m) => m.id === mapId)) {
+    try { await openMap(mapId, { pushHistory: false }); } catch (err) { console.warn('[weave] 资料窗口打开图谱失败', err?.message || err); }
+  }
+  if (mind && nodeId) node = findNodeInData(mind.nodeData, nodeId);
+  if (docKind === 'image') {
+    const img = node?.image || null;
+    return { docKind: 'image', title: title || node?.topic || '图片', src: img?.url || src || url, caption: node?.topic || title };
+  }
+  if (docKind === 'player') {
+    return { docKind: 'player', title, src, embedSrc: get('embed') };
+  }
+  let item = null;
+  if (node && url) {
+    const list = Array.isArray(node.media) ? node.media : [];
+    const sameUrl = list.filter((m) => m && m.url === url);
+    if (clipStr) {
+      item = sameUrl.find((m) => { const c = getVideoClip(m); return c && `${c.start}-${c.end}` === clipStr; }) || null;
+    }
+    item = item || sameUrl[0] || null;
+  }
+  if (!item && url) item = { kind: docKind === 'video' ? 'video' : (docKind || 'text'), url, name: title || url };
+  if (!item) return null;
+  return materialDocSpec(item) || { docKind: materialDocKind(item), title: title || materialLabel(item), item };
+}
+
 /** docwin 页面启动：只打开这一份资料（渲染与主窗口资料窗口完全同一套 renderDocPanel） */
 async function openDocWinFromParams() {
   document.body.classList.add('docwin-mode');
-  const mapId = PAGE_PARAMS.get('mapId') || '';
-  const nodeId = PAGE_PARAMS.get('nodeId') || '';
-  const docKind = PAGE_PARAMS.get('docKind') || '';
-  const title = PAGE_PARAMS.get('title') || '资料窗口';
-  const url = PAGE_PARAMS.get('url') || '';
-  const src = PAGE_PARAMS.get('src') || '';
-  const clipStr = PAGE_PARAMS.get('clip') || '';
-  let node = null;
-  if (mapId && state.maps.some((m) => m.id === mapId)) {
-    try { await openMap(mapId, { pushHistory: false }); } catch (err) { console.warn('[weave] 独立资料窗口打开图谱失败', err?.message || err); }
-    if (mind && nodeId) node = findNodeInData(mind.nodeData, nodeId);
-  }
-  let spec = null;
-  if (docKind === 'image') {
-    const img = node?.image || null;
-    spec = { docKind: 'image', title: title || node?.topic || '图片', src: img?.url || src || url, caption: node?.topic || title };
-  } else if (docKind === 'player') {
-    spec = { docKind: 'player', title, src: customParam('src'), embedSrc: customParam('embed') };
-  } else {
-    let item = null;
-    if (node && url) {
-      const list = Array.isArray(node.media) ? node.media : [];
-      const sameUrl = list.filter((m) => m && m.url === url);
-      if (clipStr) {
-        item = sameUrl.find((m) => { const c = getVideoClip(m); return c && `${c.start}-${c.end}` === clipStr; }) || null;
-      }
-      item = item || sameUrl[0] || null;
-    }
-    if (!item && url) item = { kind: docKind === 'video' ? 'video' : (docKind || 'text'), url, name: title || url };
-    if (item) spec = materialDocSpec(item) || { docKind: materialDocKind(item), title: title || materialLabel(item), item };
-  }
+  const spec = await buildDocSpecFromDocWinParams(PAGE_PARAMS);
   if (!spec) {
     document.body.innerHTML = '<div style="padding:32px;font:14px/1.8 Microsoft YaHei,sans-serif;color:#526057">找不到这份资料（所在节点或附件可能已被删除）。</div>';
     return;
@@ -4212,7 +4270,41 @@ async function openDocWinFromParams() {
     if (floatEl) floatEl.classList.add('docwin-panel');
   } catch { /* ignore */ }
   document.title = '资料窗口 · ' + (spec.title || '资料');
-  function customParam(name) { return PAGE_PARAMS.get(name) || ''; }
+}
+
+/** 独立资料窗口被拖回主窗口 / 点「拼入主窗口」：主窗口把这份资料重新开成主窗口里的资料面板（停靠槽位 / 浮动） */
+let dockingDocWin = false;
+async function dockDocWindowIntoMain(payload) {
+  if (IS_DOCWIN || dockingDocWin) return false;
+  const rel = typeof payload === 'string' ? payload : String(payload?.url || '');
+  if (!rel) return false;
+  let q = null;
+  try { q = new URL(rel, location.origin).searchParams; } catch { return false; }
+  if (q.get('docwin') !== '1') return false;
+  dockingDocWin = true;
+  try {
+    const spec = await buildDocSpecFromDocWinParams(q);
+    if (!spec) { toast('没有找到要拼回来的资料（所在节点或附件可能已被删除）', 3200); return false; }
+    const panel = openDocPanel(spec, { inPlace: true });
+    if (!panel) return false;
+    flashDocPanel(panel);
+    toast('资料窗口已拼回主窗口（可拖动标题栏 · 拖到边缘分屏）', 2800);
+    return true;
+  } catch (err) {
+    toast('拼回主窗口失败：' + (err?.message || err), 3400);
+    return false;
+  } finally {
+    dockingDocWin = false;
+  }
+}
+
+/** 独立资料窗口（docwin）里的「⧉ 拼入主窗口」按钮：通知主进程把资料交给主窗口并关掉本窗口 */
+function dockThisDocWindowToMain() {
+  const api = window.neuronDesktop?.dockDocWindowSelf;
+  if (!api) { toast('当前环境不支持拼入主窗口（请从桌面版使用）', 2800); return; }
+  Promise.resolve(api()).then((res) => {
+    if (!res?.ok) toast('拼入主窗口失败：' + (res?.error || '没有找到主窗口'), 3200);
+  }).catch((err) => toast('拼入主窗口失败：' + (err?.message || err), 3200));
 }
 
 // 在独立的浏览器窗口播放（/player）：可拖到副屏、与主窗口并排，主窗口关掉也能继续播
@@ -5249,6 +5341,324 @@ function getVideoRegions(item) {
   return normalizeVideoRegions(item?.regions || []);
 }
 
+// ---------------- 视频书签（时间点 / 范围段：随视频附件保存；不进 regions/clip 体系） ----------------
+function getVideoBookmarks(item) {
+  return normalizeVideoBookmarks(item?.videoBookmarks || []);
+}
+function newVideoBookmarkId(list) {
+  const ids = new Set((list || []).map((b) => b.id));
+  let id = '';
+  do { id = 'vb' + Math.random().toString(36).slice(2, 8); } while (ids.has(id));
+  return id;
+}
+/** 书签写回视频附件（owner.item 若指向另一份副本也一起写，随后随图谱保存） */
+function syncOwnerBookmarks(owner, item, list) {
+  const next = Array.isArray(list) && list.length ? normalizeVideoBookmarks(list) : [];
+  if (next.length) item.videoBookmarks = next; else delete item.videoBookmarks;
+  const other = owner?.item;
+  if (other && other !== item) {
+    if (next.length) other.videoBookmarks = next.map((b) => ({ ...b }));
+    else delete other.videoBookmarks;
+  }
+}
+/** 书签跳转：时间点书签暂停在这一刻；范围段书签从 at 播到 end 自动暂停 */
+function jumpToVideoBookmark(video, bookmark) {
+  if (!video || !bookmark) return;
+  const dur = Number.isFinite(video.duration) && video.duration > 0 ? video.duration : Infinity;
+  const at = clampVideoTime(bookmark.at, dur);
+  const endNum = Number(bookmark.end);
+  if (Number.isFinite(endNum) && endNum > bookmark.at + 0.05) {
+    const end = clampVideoTime(endNum, dur);
+    if (end > at + 0.02) { playVideoSegment(video, { start: at, end }, { loop: false }); return; }
+  }
+  stopVideoSegment(video);
+  try { video.pause(); } catch { /* ignore */ }
+  try { video.currentTime = at; } catch { /* ignore */ }
+}
+/** 能否对当前视频用书签：必须属于打开着的知识图谱（保存 / 跳转都要用到节点） */
+function resolveVideoBookmarkOwner(item, owner) {
+  if (owner?.node) return { node: owner.node, item: owner.item || item, el: owner.el || null };
+  try {
+    const found = findMediaOwnerForItem(item);
+    if (found?.node) return { node: found.node, item: found.item || item, el: found.el || null };
+  } catch { /* ignore */ }
+  return null;
+}
+/**
+ * 在当前位置加视频书签：
+ * - mode 'point'：当前位置 → 时间点书签
+ * - mode 'range'：用「设起点」待定区间 / 当前选中片段 / 区域标签范围（或片段子节点自身区间）→ 范围段书签
+ * - mode 'auto'：有「设起点」且当前位置晚于起点 → 起点→当前位置的范围书签；否则当前位置时间点书签
+ */
+async function addVideoBookmarkAtCurrent({ item, video, owner, mode = 'auto' }) {
+  if (!item || !video) return null;
+  const own = resolveVideoBookmarkOwner(item, owner);
+  if (!own) { toast('当前视频不在打开的知识图谱里，无法保存书签（请在主窗口打开这张知识图谱后再试）', 3400); return null; }
+  const dur = Number.isFinite(video.duration) && video.duration > 0 ? video.duration : Infinity;
+  const now = roundVideoSec(clampVideoTime(Number(video.currentTime) || 0, dur));
+  const st = videoStudyState(video);
+  const list = getVideoBookmarks(item);
+  let at = now, end;
+  const pendingRange = st.pending && now > st.pending.start + 0.05 ? { start: roundVideoSec(st.pending.start), end: now } : null;
+  if (mode === 'range' || (mode === 'auto' && pendingRange)) {
+    if (pendingRange) {
+      at = pendingRange.start; end = pendingRange.end;
+    } else {
+      const active = getVideoRegions(item).find((r) => r.id === st.activeId);
+      const clip = getVideoClip(item);
+      const bounds = active ? { start: active.start, end: active.end } : (clip ? { start: clip.start, end: clip.end } : null);
+      if (bounds && bounds.end > bounds.start + 0.05) { at = roundVideoSec(bounds.start); end = roundVideoSec(bounds.end); }
+      else {
+        toast('还没有可用的范围：先点「设起点」并播到终点，或点选一个片段 / 区域标签后再试', 3600);
+        return null;
+      }
+    }
+  }
+  const isRange = Number.isFinite(end) && end > at + 0.05;
+  const base = isRange ? '范围 ' : '书签 ';
+  const names = new Set(list.map((b) => b.label));
+  let n = list.length + 1;
+  while (names.has(base + n)) n++;
+  const bm = { id: newVideoBookmarkId(list), label: base + n, at };
+  if (isRange) bm.end = end;
+  list.push(bm);
+  syncOwnerBookmarks(own, item, list);
+  await persistVideoStudyChange(item, own);
+  toast(isRange
+    ? `已添加范围书签「${bm.label}」：${formatClipTime(at)}–${formatClipTime(end)}（单击书签播放这一段；双击或右键可修改）`
+    : `已添加书签「${bm.label}」：${formatVideoTime(at)}（单击书签跳转；双击或右键可修改成范围）`, 3400);
+  return bm;
+}
+/** 删除一个书签 */
+async function removeVideoBookmark({ item, video, owner, bookmarkId }) {
+  const own = resolveVideoBookmarkOwner(item, owner);
+  if (!own || !bookmarkId) return false;
+  const list = getVideoBookmarks(item);
+  const next = list.filter((b) => b.id !== bookmarkId);
+  if (next.length === list.length) return false;
+  syncOwnerBookmarks(own, item, next);
+  await persistVideoStudyChange(item, own);
+  toast('已删除视频书签', 2000);
+  return true;
+}
+/** 快速修改一个书签：field = start/end → 把对应时间改成当前播放位置 */
+async function updateVideoBookmarkTime({ item, video, owner, bookmarkId, field }) {
+  const own = resolveVideoBookmarkOwner(item, owner);
+  if (!own || !bookmarkId) return false;
+  const list = getVideoBookmarks(item);
+  const idx = list.findIndex((b) => b.id === bookmarkId);
+  if (idx < 0) return false;
+  const dur = Number.isFinite(video.duration) && video.duration > 0 ? video.duration : Infinity;
+  const t = roundVideoSec(clampVideoTime(Number(video.currentTime) || 0, dur));
+  const bm = { ...list[idx] };
+  if (field === 'end') {
+    if (!(t > bm.at + 0.05)) { toast(`终点必须在起点（${formatClipTime(bm.at)}）之后`, 2800); return false; }
+    bm.end = t;
+  } else {
+    if (Number.isFinite(Number(bm.end)) && bm.end > bm.at + 0.05) {
+      if (!(t < bm.end - 0.05)) { toast('起点必须早于当前终点；想改整段请用「编辑书签…」', 3000); return false; }
+    }
+    bm.at = t;
+  }
+  list[idx] = bm;
+  syncOwnerBookmarks(own, item, list);
+  await persistVideoStudyChange(item, own);
+  toast(field === 'end' ? `书签「${bm.label}」终点已改为 ${formatClipTime(t)}` : `书签「${bm.label}」位置已改为 ${formatClipTime(t)}`, 2400);
+  return true;
+}
+
+/** 视频书签编辑弹窗（新建 / 修改）：名称、位置（时间点）、终点（可留空 = 时间点书签；填了 = 范围段书签）、删除 */
+function openVideoBookmarkEditor({ item, video, owner, bookmark = null, init = null }) {
+  if (!item) return;
+  const own = resolveVideoBookmarkOwner(item, owner);
+  if (!own) { toast('当前视频不在打开的知识图谱里，无法编辑书签（请在主窗口打开这张知识图谱后再试）', 3200); return; }
+  const isNew = !bookmark;
+  const overlay = make('div', 'vr-overlay vb-overlay');
+  const box = make('div', 'vr-box vb-box');
+  overlay.appendChild(box);
+  const head = make('div', 'vr-head');
+  head.appendChild(make('span', 'vr-title', isNew ? '添加视频书签' : '编辑视频书签'));
+  head.appendChild(make('span', 'vr-sub', String(item.name || '视频').slice(0, 42)));
+  box.appendChild(head);
+  box.appendChild(make('div', 'vr-tip', '书签记录视频上的一个位置（时间点），也可以填上终点记成一段范围：单击书签直接跳回这里，范围书签会从起点播到终点自动暂停。时间可填秒数（42.5）或 分:秒（0:42）。'));
+  const grid = make('div', 'vb-grid');
+  const addField = (labelText, input, extra) => {
+    grid.appendChild(make('div', 'vb-label', labelText));
+    const line = make('div', 'vb-line');
+    line.appendChild(input);
+    if (extra) line.appendChild(extra);
+    grid.appendChild(line);
+    return line;
+  };
+  const nameInput = make('input', 'vr-input vb-name');
+  nameInput.type = 'text';
+  nameInput.placeholder = '书签名称（例如：关键起跳 / 走路循环讲解）';
+  nameInput.maxLength = 80;
+  nameInput.value = bookmark?.label || '';
+  addField('名称', nameInput);
+  const nowVal = () => {
+    const t = Number(video?.currentTime);
+    return Number.isFinite(t) ? Math.max(0, t) : 0;
+  };
+  const atInput = make('input', 'vr-input vb-at');
+  atInput.type = 'text';
+  atInput.placeholder = '位置，例如 0:42';
+  atInput.value = formatClipTime(bookmark ? bookmark.at : (init?.at !== undefined ? init.at : nowVal()));
+  const atNow = make('button', 'vr-ic vb-now', '＝当前');
+  atNow.type = 'button';
+  atNow.title = '用当前播放位置作为书签位置';
+  atNow.addEventListener('click', () => { atInput.value = formatClipTime(nowVal()); });
+  addField('位置', atInput, atNow);
+  const endInput = make('input', 'vr-input vb-end');
+  endInput.type = 'text';
+  endInput.placeholder = '终点（留空 = 时间点书签）';
+  endInput.value = bookmark && Number.isFinite(Number(bookmark.end)) ? formatClipTime(bookmark.end) : (init?.end !== undefined ? formatClipTime(init.end) : '');
+  const endNow = make('button', 'vr-ic vb-now', '＝当前');
+  endNow.type = 'button';
+  endNow.title = '用当前播放位置作为范围终点';
+  endNow.addEventListener('click', () => { endInput.value = formatClipTime(nowVal()); });
+  addField('终点', endInput, endNow);
+  box.appendChild(grid);
+  const errEl = make('div', 'vr-err hidden');
+  box.appendChild(errEl);
+  const showErr = (msg) => { errEl.textContent = msg; errEl.classList.remove('hidden'); };
+  const foot = make('div', 'vr-foot');
+  const delBtn = make('button', 'btn small vb-del', '删除书签');
+  delBtn.type = 'button';
+  if (isNew) delBtn.classList.add('hidden');
+  const cancelBtn = make('button', 'btn small', '取消');
+  cancelBtn.type = 'button';
+  const saveBtn = make('button', 'btn small primary vb-save', '保存');
+  saveBtn.type = 'button';
+  foot.append(delBtn, cancelBtn, saveBtn);
+  box.appendChild(foot);
+  const close = () => {
+    overlay.remove();
+    document.removeEventListener('keydown', onKey, true);
+  };
+  const onKey = (e) => {
+    if (e.key === 'Escape') { e.preventDefault(); e.stopPropagation(); close(); }
+    else if (e.key === 'Enter' && !e.isComposing) { e.preventDefault(); e.stopPropagation(); saveBtn.click(); }
+  };
+  document.addEventListener('keydown', onKey, true);
+  overlay.addEventListener('mousedown', (e) => { if (e.target === overlay) close(); });
+  cancelBtn.addEventListener('click', close);
+  saveBtn.addEventListener('click', async () => {
+    const atVal = parseVideoTimeInput(atInput.value);
+    const dur = Number.isFinite(video?.duration) && video.duration > 0 ? video.duration : Infinity;
+    if (!Number.isFinite(atVal) || atVal < 0) { showErr('位置格式不对：填秒数（42）或 分:秒（0:42）'); atInput.focus(); return; }
+    const at = roundVideoSec(clampVideoTime(atVal, dur));
+    let end;
+    if (endInput.value.trim()) {
+      const endVal = parseVideoTimeInput(endInput.value);
+      if (!Number.isFinite(endVal) || endVal < 0) { showErr('终点格式不对：填秒数（65）或 分:秒（1:05），或留空'); endInput.focus(); return; }
+      const endR = roundVideoSec(clampVideoTime(endVal, dur));
+      if (!(endR > at + 0.05)) { showErr('终点必须晚于位置（起点）；只想记一个时间点就把终点留空'); endInput.focus(); return; }
+      end = endR;
+    }
+    const list = getVideoBookmarks(item);
+    let label = nameInput.value.trim().replace(/\s+/g, ' ').slice(0, 80);
+    let saved;
+    if (bookmark) {
+      if (!label) label = bookmark.label || '书签';
+      saved = { id: bookmark.id, label, at };
+      if (end !== undefined) saved.end = end;
+      const idx = list.findIndex((b) => b.id === bookmark.id);
+      if (idx >= 0) list[idx] = saved; else list.push(saved);
+    } else {
+      if (!label) {
+        const base = end !== undefined ? '范围 ' : '书签 ';
+        const names = new Set(list.map((b) => b.label));
+        let n = list.length + 1;
+        while (names.has(base + n)) n++;
+        label = base + n;
+      }
+      saved = { id: newVideoBookmarkId(list), label, at };
+      if (end !== undefined) saved.end = end;
+      list.push(saved);
+    }
+    errEl.classList.add('hidden');
+    saveBtn.disabled = true;
+    try {
+      syncOwnerBookmarks(own, item, list);
+      await persistVideoStudyChange(item, own);
+      close();
+      toast(end !== undefined
+        ? `已保存范围书签「${saved.label}」：${formatClipTime(at)}–${formatClipTime(end)}`
+        : `已保存书签「${saved.label}」：${formatVideoTime(at)}`, 2600);
+    } catch (err) {
+      saveBtn.disabled = false;
+      showErr('保存失败：' + (err?.message || err));
+    }
+  });
+  delBtn.addEventListener('click', async () => {
+    if (!bookmark) return;
+    const ok = await removeVideoBookmark({ item, video, owner: own, bookmarkId: bookmark.id });
+    if (ok) close();
+  });
+  document.body.appendChild(overlay);
+  setTimeout(() => { try { (nameInput.value ? atInput : nameInput).focus(); } catch { /* ignore */ } }, 30);
+}
+
+/** 书签右键菜单：跳转 / 编辑 / 起点或终点设为当前 / 删除 */
+let vmarkMenuEl = null;
+function closeVMarkMenu() {
+  if (!vmarkMenuEl) return false;
+  try { vmarkMenuEl.__cleanup?.(); } catch { /* ignore */ }
+  vmarkMenuEl.remove();
+  vmarkMenuEl = null;
+  return true;
+}
+function openVMarkMenu(bookmark, { item, video, owner }, x, y) {
+  if (!bookmark) return;
+  closeVMarkMenu();
+  closeAssetMenu();
+  const menu = make('div', 'img-menu vmark-menu');
+  const ctx = { item, video, owner };
+  const current = () => getVideoBookmarks(item).find((b) => b.id === bookmark.id) || bookmark;
+  const addItem = (ico, text, fn, cls = '') => {
+    const b = make('button', 'im-item' + (cls ? ' ' + cls : ''));
+    b.type = 'button';
+    if (ico) b.appendChild(wi(ico, 'no-mr'));
+    b.appendChild(document.createTextNode((ico ? ' ' : '') + text));
+    b.addEventListener('click', (e) => {
+      e.preventDefault();
+      e.stopPropagation();
+      closeVMarkMenu();
+      Promise.resolve(fn()).catch((err) => toast('操作失败：' + (err?.message || err), 3000));
+    });
+    menu.appendChild(b);
+    return b;
+  };
+  const bm = current();
+  const isRange = Number.isFinite(Number(bm.end)) && Number(bm.end) > bm.at + 0.05;
+  addItem('play', isRange ? '播放这一段书签' : '跳转到这个位置', () => jumpToVideoBookmark(video, bm));
+  addItem('pencil', '编辑书签…', () => openVideoBookmarkEditor({ ...ctx, bookmark: bm }));
+  addItem('pin', isRange ? '把起点设为当前播放位置' : '把位置设为当前播放位置', () => updateVideoBookmarkTime({ ...ctx, bookmarkId: bm.id, field: 'start' }));
+  if (isRange) addItem('pin', '把终点设为当前播放位置', () => updateVideoBookmarkTime({ ...ctx, bookmarkId: bm.id, field: 'end' }));
+  menu.appendChild(make('div', 'im-sep'));
+  addItem('close', '删除书签', () => removeVideoBookmark({ ...ctx, bookmarkId: bm.id }), 'im-danger');
+  menu.appendChild(make('div', 'im-tip', isRange ? `范围书签 ${formatClipTime(bm.at)}–${formatClipTime(bm.end)} · 单击播放这一段` : `时间点书签 ${formatVideoTime(bm.at)} · 单击跳转到此处 · 双击也可编辑`));
+  document.body.appendChild(menu);
+  vmarkMenuEl = menu;
+  const rect = menu.getBoundingClientRect();
+  menu.style.left = Math.max(8, Math.min(x, window.innerWidth - rect.width - 8)) + 'px';
+  menu.style.top = Math.max(8, Math.min(y, window.innerHeight - rect.height - 8)) + 'px';
+  const onDown = (e) => { if (!menu.contains(e.target)) closeVMarkMenu(); };
+  const onKey = (e) => { if (e.key === 'Escape') { e.preventDefault(); e.stopPropagation(); closeVMarkMenu(); } };
+  const onCtx = (e) => { if (!menu.contains(e.target)) closeVMarkMenu(); };
+  setTimeout(() => {
+    document.addEventListener('pointerdown', onDown, true);
+    document.addEventListener('contextmenu', onCtx, true);
+    document.addEventListener('keydown', onKey, true);
+  }, 0);
+  menu.__cleanup = () => {
+    document.removeEventListener('pointerdown', onDown, true);
+    document.removeEventListener('contextmenu', onCtx, true);
+    document.removeEventListener('keydown', onKey, true);
+  };
+}
+
 function syncOwnerRegions(owner, item, regions) {
   const list = Array.isArray(regions) ? regions : [];
   if (list.length) item.regions = list;
@@ -5457,8 +5867,9 @@ function buildVideoStudyPanel({ item, video, owner, allowAdd = true }) {
   if (clipGuard) clipGuard.loop = Boolean(st.loop);
   const root = make('div', 'ml-vstudy');
   const tools = make('div', 'ml-vtools');
+  const marks = make('div', 'ml-vmarks hidden');
   const bar = make('div', 'ml-vregions');
-  root.append(tools, bar);
+  root.append(tools, marks, bar);
 
   const needOwner = () => {
     if (owner && owner.node) return true;
@@ -5496,6 +5907,7 @@ function buildVideoStudyPanel({ item, video, owner, allowAdd = true }) {
 
   const VTOOL_ICON = {
     'frame-prev': 'back', 'frame-next': 'forward', 'set-start': 'pin', 'set-end': 'bookmark',
+    'bookmark': 'bookmark',
     'loop': 'refresh', 'jump-start': 'back', 'jump-end': 'forward', 'screenshot': 'image',
     'subtitle': 'doc', 'clear': 'close',
   };
@@ -5596,6 +6008,17 @@ function buildVideoStudyPanel({ item, video, owner, allowAdd = true }) {
     refreshAll();
     await persistVideoStudyChange(item, owner);
     toast(`已更新「${active.label}」终点为 ${formatVideoTime(t)}`, 2600);
+  });
+  addTool('bookmark', '书签', '视频书签：单击在当前播放位置加书签（如果刚点过「设起点」且当前位置晚于起点，会存成「起点 → 当前位置」的范围书签）；Shift+单击 打开编辑器，可自己填名称 / 位置 / 终点（留空 = 时间点书签）。单击下方书签直接跳转（范围书签播放这一段）；双击书签或右键书签可修改 / 设为当前 / 删除。也可以在视频画面上右键直接创建。', (e) => {
+    if (!needOwner()) return;
+    if (e?.shiftKey) {
+      const dur = Number.isFinite(video.duration) && video.duration > 0 ? video.duration : Infinity;
+      const now = roundVideoSec(clampVideoTime(Number(video.currentTime) || 0, dur));
+      const init = st.pending && now > st.pending.start + 0.05 ? { at: roundVideoSec(st.pending.start), end: now } : { at: now };
+      openVideoBookmarkEditor({ item, video, owner, init });
+      return;
+    }
+    return addVideoBookmarkAtCurrent({ item, video, owner, mode: 'auto' });
   });
   addTool('loop', '🔁 循环', '片段循环播放开 / 关：播放片段（或当前片段子节点的视频）到终点后自动回到起点继续播；关闭则到终点自动暂停', () => {
     st.loop = !st.loop;
@@ -5767,8 +6190,47 @@ function buildVideoStudyPanel({ item, video, owner, allowAdd = true }) {
     syncTools();
   };
 
+  function fillMarks() {
+    marks.innerHTML = '';
+    const list = getVideoBookmarks(item);
+    marks.classList.toggle('hidden', !list.length);
+    if (!list.length) return;
+    for (const bm of list) {
+      const isRange = Number.isFinite(Number(bm.end)) && Number(bm.end) > bm.at + 0.05;
+      const chip = make('button', 'vmark-chip' + (isRange ? ' range' : ''));
+      chip.type = 'button';
+      chip.dataset.bmId = bm.id;
+      const ico = make('span', 'vmark-ico');
+      ico.appendChild(wi('bookmark', 'no-mr'));
+      chip.appendChild(ico);
+      chip.appendChild(make('span', 'vmark-label', bm.label));
+      chip.appendChild(make('span', 'vmark-time', isRange ? `${formatClipTime(bm.at)}–${formatClipTime(bm.end)}` : formatClipTime(bm.at)));
+      chip.dataset.tip = isRange
+        ? `范围书签「${bm.label}」：${formatClipTime(bm.at)}–${formatClipTime(bm.end)}（时长 ${formatVideoTime(bm.end - bm.at)}）。单击从起点播到终点自动暂停；双击 / 右键可修改名称、起止时间或删除`
+        : `时间点书签「${bm.label}」：${formatVideoTime(bm.at)}。单击跳到这个播放位置并暂停；双击 / 右键可修改名称、位置，或改成范围段书签`;
+      const fresh = () => getVideoBookmarks(item).find((x) => x.id === bm.id) || bm;
+      chip.addEventListener('click', (e) => {
+        e.preventDefault();
+        e.stopPropagation();
+        jumpToVideoBookmark(video, fresh());
+      });
+      chip.addEventListener('dblclick', (e) => {
+        e.preventDefault();
+        e.stopPropagation();
+        openVideoBookmarkEditor({ item, video, owner, bookmark: fresh() });
+      });
+      chip.addEventListener('contextmenu', (e) => {
+        e.preventDefault();
+        e.stopPropagation();
+        openVMarkMenu(fresh(), { item, video, owner }, e.clientX, e.clientY);
+      });
+      marks.appendChild(chip);
+    }
+  }
+
   function refreshAll() {
     fill();
+    fillMarks();
   }
   st.refresh = refreshAll;
 
@@ -10350,7 +10812,7 @@ function openDockPanel(kind, params = {}, opts = {}) {
     const p = dock.open('ref', { mapId: params.mapId || null, nodeId: params.nodeId || null }, { title: '参考视图' + (params.title ? ' · ' + params.title : '') });
     return p;
   }
-  if (kind === 'doc') return openDocPanel(params, opts);
+  if (kind === 'doc') return openDocPanel(params, { ...opts, inPlace: true });
   return null;
 }
 
@@ -12053,6 +12515,20 @@ function bindEvents() {
     if (ctx?.item?.kind !== 'video') return;
     toggleEditMode(ctx?.nodeId || null, 'video');
   });
+  els.amAddBookmark?.addEventListener('click', () => {
+    const ctx = state.assetMenuCtx;
+    closeAssetMenu();
+    if (ctx?.item?.kind !== 'video' || !ctx.video) return;
+    addVideoBookmarkAtCurrent({ item: ctx.item, video: ctx.video, owner: ctx.owner, mode: 'point' })
+      .catch((err) => toast('添加书签失败：' + (err?.message || err), 3000));
+  });
+  els.amAddRangeBookmark?.addEventListener('click', () => {
+    const ctx = state.assetMenuCtx;
+    closeAssetMenu();
+    if (ctx?.item?.kind !== 'video' || !ctx.video) return;
+    addVideoBookmarkAtCurrent({ item: ctx.item, video: ctx.video, owner: ctx.owner, mode: 'range' })
+      .catch((err) => toast('添加书签失败：' + (err?.message || err), 3000));
+  });
 
   // ---------- 文件夹资源：添加按钮 + 右键菜单（资源管理器打开 / 复制路径 / 编辑位置 / 移除） ----------
   els.btnAddFolder?.addEventListener('click', () => {
@@ -12387,6 +12863,8 @@ function bindEvents() {
   document.addEventListener('contextmenu', (e) => {
     if (e.__mlInternal) return; // 下面自己转发的节点菜单事件，放行给 MindElixir
     const targetEl = e.target;
+    // 视频书签 chip / 书签菜单：右键由它们自己的菜单处理（它们在 .ml-media 的工具台里，不能被当成节点右键转发）
+    if (targetEl.closest?.('.vmark-chip, .vmark-menu')) return;
     // 正在编辑节点文字时，在 #input-box 里选中文字右键 → 同样弹富文本菜单（加粗 / 颜色 / 行内链接）
     const editBox = targetEl.closest?.('#input-box');
     if (editBox) {
@@ -12432,7 +12910,8 @@ function bindEvents() {
         e.stopImmediatePropagation();
         if (state.selectedNodeId !== tpc.nodeObj.id) selectTpc(tpc);
         closeRichMenu();
-        openAssetMenu({ item, nodeId: tpc.nodeObj.id }, e.clientX, e.clientY);
+        const mediaVideo = hit.matches?.('.ml-video-wrap') ? hit.querySelector('video') : null;
+        openAssetMenu({ item, nodeId: tpc.nodeObj.id, video: mediaVideo, owner: mediaVideo ? { node: tpc.nodeObj, item, el: tpc } : null }, e.clientX, e.clientY);
         return;
       }
     }
@@ -12546,6 +13025,16 @@ function bindEvents() {
       e.preventDefault();
       els.searchInput.focus();
       els.searchInput.select();
+    }
+    // Shift+E：把当前选中节点的视频在独立资料窗口打开（可拖到另一块屏幕；拖回主窗口自动拼合）
+    if (e.shiftKey && !e.ctrlKey && !e.metaKey && !e.altKey && (e.key === 'E' || e.key === 'e')) {
+      const ae = document.activeElement;
+      const typing = ae && (ae.tagName === 'INPUT' || ae.tagName === 'TEXTAREA' || ae.isContentEditable || ae.id === 'input-box');
+      if (!typing && !document.querySelector('#input-box') && !isMindMenuOpen() && state.selectedNodeId) {
+        e.preventDefault();
+        openSelectedNodeVideoDetached();
+        return;
+      }
     }
     // F：快速聚焦到选中节点（再按 F 回到整体）；输入框 / 正在编辑节点文字时不触发
     if (!e.ctrlKey && !e.metaKey && !e.altKey && (e.key === 'f' || e.key === 'F')) {
@@ -12851,6 +13340,12 @@ async function boot() {
     window.addEventListener('pagehide', flushPlaybackOnLeave);
     window.addEventListener('beforeunload', flushPlaybackOnLeave);
     document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'hidden') flushPlaybackOnLeave(); });
+    // 独立资料窗口被拖回主窗口 / 点「拼入主窗口」：主进程通知主窗口，把资料重新开成主窗口里的资料面板
+    try {
+      if (!IS_DOCWIN && window.neuronDesktop?.onDockDocWindow) {
+        window.neuronDesktop.onDockDocWindow((payload) => { dockDocWindowIntoMain(payload).catch(() => {}); });
+      }
+    } catch { /* ignore */ }
     if (IS_DOCWIN) { await openDocWinFromParams(); return; }
     const paramMapId = PAGE_PARAMS.get('mapId');
     const paramNodeId = PAGE_PARAMS.get('nodeId');

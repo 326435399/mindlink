@@ -11,6 +11,15 @@ contextBridge.exposeInMainWorld('neuronDesktop', {
   pickDirectory: (opts) => ipcRenderer.invoke('neuron:pick-directory', opts || {}),
   // 独立资料窗口：主进程创建真正的顶层窗口（有副屏时自动放到另一块屏幕，可继续自由拖动 / 缩放）
   openDocWindow: (opts) => ipcRenderer.invoke('neuron:open-doc-window', opts || {}),
+  // 主窗口：独立资料窗口被拖回 / 点「拼入主窗口」时，由主进程通知把资料重新开成主窗口里的资料面板
+  onDockDocWindow: (cb) => {
+    if (typeof cb !== 'function') return () => {};
+    const listener = (_ev, payload) => { try { cb(payload || {}); } catch { /* ignore */ } };
+    ipcRenderer.on('neuron:dock-doc-window', listener);
+    return () => { try { ipcRenderer.removeListener('neuron:dock-doc-window', listener); } catch { /* ignore */ } };
+  },
+  // 独立资料窗口：一键把这份资料拼回主窗口（主窗口打开资料面板后关闭本窗口）
+  dockDocWindowSelf: () => ipcRenderer.invoke('neuron:dock-doc-window-self'),
   // 把从资源管理器拖进窗口的 File（含文件夹）取回硬盘上的真实绝对路径（Electron 专属；浏览器拿不到）
   getPathForFile: (file) => {
     try { return webUtils.getPathForFile(file) || ''; } catch { return ''; }

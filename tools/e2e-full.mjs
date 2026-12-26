@@ -3692,7 +3692,7 @@ async function main() {
           toast: document.getElementById('toast')?.textContent || '',
         };
       });
-      assert(info.tools.join(',') === 'frame-prev,frame-next,set-start,set-end,loop,jump-start,jump-end,screenshot,subtitle,clear', '工具按钮不齐：' + JSON.stringify(info.tools));
+      assert(info.tools.join(',') === 'frame-prev,frame-next,set-start,set-end,bookmark,loop,jump-start,jump-end,screenshot,subtitle,clear', '工具按钮不齐：' + JSON.stringify(info.tools));
       assert(info.ctl.controls === false && info.ctl.hasBar === true, '片段视频应使用自定义控制条而不是原生控制条：' + JSON.stringify(info.ctl));
       assert(Math.abs(Number(info.ctl.seekMax) - 1.38) < 0.04 && info.ctl.dur === '0:01.4', '片段进度条范围 / 时长未按片段裁剪：' + JSON.stringify(info.ctl));
       assert(info.ctl.cur0 === '0:00' && info.ctl.bigHidden === false, '片段初始时间 / 大播放键异常：' + JSON.stringify(info.ctl));
@@ -6226,6 +6226,306 @@ async function main() {
       await pb.close().catch(() => {});
       await mutApi('/api/maps/' + created.id, { method: 'DELETE' }).catch(() => {});
       for (const q of await browser.pages()) if (q !== page && q.url().includes('127.0.0.1:5241')) await q.close().catch(() => {});
+    }
+  });
+
+  await step('C58', '视频书签：工具条「书签」加时间点 / 设起点后加范围书签 / 右键视频创建 / 单击跳转 / 双击修改 / 右键菜单设当前与删除 / 落盘', async () => {
+    const created = await mutApi('/api/maps', jsonOpt('POST', { title: '视频书签测试', folder: '' }));
+    const nid = 'vbm' + Math.random().toString(36).slice(2, 6);
+    await mutApi('/api/maps/' + created.id, jsonOpt('PUT', {
+      title: '视频书签测试',
+      data: { nodeData: { id: 'vbroot' + nid, topic: '视频书签测试', children: [{ id: nid, topic: '书签视频节点', media: [{ kind: 'video', url: assets.video.url, name: 'tiny.mp4', width: 420, height: 236 }] }] } },
+      links: {},
+    }));
+    const p = await newPage(`${mutBase}/?mapId=${created.id}`);
+    const marksOf = async () => (await mutApi('/api/maps/' + created.id)).data.nodeData.children[0].media[0].videoBookmarks || [];
+    try {
+      await p.waitForFunction(() => window.MindLinkHost && document.querySelectorAll('#map .me-tpc video').length >= 1, { timeout: 15000 });
+      await sleep(700);
+      await p.evaluate(() => { try { localStorage.removeItem('mindlink.docFloatRect'); } catch { /* ignore */ } window.__dock?.reset?.(); });
+      await p.waitForFunction((id) => {
+        const tpc = [...document.querySelectorAll('#map .me-tpc')].find((el) => el.nodeObj?.id === id);
+        return Boolean(tpc && tpc.querySelector('video') && tpc.querySelector('[data-vtool="bookmark"]') && tpc.querySelector('.ml-vmarks'));
+      }, { timeout: 8000 }, nid);
+      // 1) 暂停在 0.6s → 点工具条「书签」→ 时间点书签
+      await p.evaluate(async (id) => {
+        const wait = (ms) => new Promise((r) => setTimeout(r, ms));
+        const tpc = [...document.querySelectorAll('#map .me-tpc')].find((el) => el.nodeObj?.id === id);
+        window.__mindlink.mind.selectNode(tpc, false);
+        const v = tpc.querySelector('video');
+        v.muted = true;
+        if (!(v.readyState >= 2)) await new Promise((res) => { v.addEventListener('loadeddata', res, { once: true }); setTimeout(res, 2000); });
+        v.pause(); v.currentTime = 0.6; await wait(350);
+      }, nid);
+      await p.evaluate((id) => {
+        const tpc = [...document.querySelectorAll('#map .me-tpc')].find((el) => el.nodeObj?.id === id);
+        tpc.querySelector('[data-vtool="bookmark"]').click();
+      }, nid);
+      await p.waitForFunction((id) => {
+        const tpc = [...document.querySelectorAll('#map .me-tpc')].find((el) => el.nodeObj?.id === id);
+        return tpc && tpc.querySelectorAll('.vmark-chip').length === 1;
+      }, { timeout: 8000 }, nid);
+      await sleep(800);
+      let marks = await marksOf();
+      assert(marks.length === 1 && Math.abs(marks[0].at - 0.6) < 0.08 && marks[0].label === '书签 1' && marks[0].end === undefined, '工具条加时间点书签失败：' + JSON.stringify(marks));
+      const firstChip = await p.evaluate((id) => {
+        const tpc = [...document.querySelectorAll('#map .me-tpc')].find((el) => el.nodeObj?.id === id);
+        const c = tpc.querySelector('.vmark-chip');
+        return { label: c.querySelector('.vmark-label')?.textContent, time: c.querySelector('.vmark-time')?.textContent, range: c.classList.contains('range') };
+      }, nid);
+      assert(firstChip.label === '书签 1' && firstChip.time === '0:00.6' && !firstChip.range, '书签 chip 显示不对：' + JSON.stringify(firstChip));
+      // 2) 右键视频画面 → 菜单出现「在当前位置添加视频书签」；当前位置 1.1s → 创建第 2 个书签
+      await p.evaluate(async (id) => {
+        const tpc = [...document.querySelectorAll('#map .me-tpc')].find((el) => el.nodeObj?.id === id);
+        const v = tpc.querySelector('video');
+        v.pause(); v.currentTime = 1.1;
+        await new Promise((r) => setTimeout(r, 300));
+        const wrap = tpc.querySelector('.ml-video-wrap');
+        const r = wrap.getBoundingClientRect();
+        wrap.dispatchEvent(new MouseEvent('contextmenu', { bubbles: true, cancelable: true, clientX: r.left + r.width / 2, clientY: r.top + 10, button: 2 }));
+      }, nid);
+      await p.waitForFunction(() => !document.getElementById('assetMenu').classList.contains('hidden'), { timeout: 4000 });
+      const menuState = await p.evaluate(() => ({
+        add: !document.getElementById('amAddBookmark').classList.contains('hidden'),
+        range: !document.getElementById('amAddRangeBookmark').classList.contains('hidden'),
+      }));
+      assert(menuState.add && !menuState.range, '视频右键菜单书签项显示异常：' + JSON.stringify(menuState));
+      await p.click('#amAddBookmark');
+      await p.waitForFunction((id) => {
+        const tpc = [...document.querySelectorAll('#map .me-tpc')].find((el) => el.nodeObj?.id === id);
+        return tpc && tpc.querySelectorAll('.vmark-chip').length === 2;
+      }, { timeout: 8000 }, nid);
+      await sleep(800);
+      marks = await marksOf();
+      assert(marks.length === 2 && Math.abs(marks[1].at - 1.1) < 0.08 && marks[1].label === '书签 2' && marks[1].end === undefined, '右键创建时间点书签失败：' + JSON.stringify(marks));
+      // 3) 设起点（0.2s）→ 播到 1.4s → 右键视频出现「把当前范围存为书签」→ 创建范围书签
+      await p.evaluate(async (id) => {
+        const tpc = [...document.querySelectorAll('#map .me-tpc')].find((el) => el.nodeObj?.id === id);
+        const v = tpc.querySelector('video');
+        v.pause(); v.currentTime = 0.2; await new Promise((r) => setTimeout(r, 300));
+        tpc.querySelector('[data-vtool="set-start"]').click();
+        await new Promise((r) => setTimeout(r, 200));
+        v.currentTime = 1.4; await new Promise((r) => setTimeout(r, 300));
+        const wrap = tpc.querySelector('.ml-video-wrap');
+        const r = wrap.getBoundingClientRect();
+        wrap.dispatchEvent(new MouseEvent('contextmenu', { bubbles: true, cancelable: true, clientX: r.left + r.width / 2, clientY: r.top + 10, button: 2 }));
+      }, nid);
+      await p.waitForFunction(() => !document.getElementById('assetMenu').classList.contains('hidden'), { timeout: 4000 });
+      const menuState2 = await p.evaluate(() => ({
+        add: !document.getElementById('amAddBookmark').classList.contains('hidden'),
+        range: !document.getElementById('amAddRangeBookmark').classList.contains('hidden'),
+      }));
+      assert(menuState2.add && menuState2.range, '设起点后右键菜单应出现范围书签项：' + JSON.stringify(menuState2));
+      await p.click('#amAddRangeBookmark');
+      await p.waitForFunction((id) => {
+        const tpc = [...document.querySelectorAll('#map .me-tpc')].find((el) => el.nodeObj?.id === id);
+        return tpc && tpc.querySelectorAll('.vmark-chip').length === 3;
+      }, { timeout: 8000 }, nid);
+      await sleep(800);
+      marks = await marksOf();
+      const rangeMark = marks.find((m) => m.end !== undefined);
+      assert(rangeMark && Math.abs(rangeMark.at - 0.2) < 0.08 && Math.abs(rangeMark.end - 1.4) < 0.08 && rangeMark.label === '范围 3', '范围书签创建失败：' + JSON.stringify(marks));
+      // 清除设起点 pending，避免干扰后续
+      await p.evaluate((id) => {
+        const tpc = [...document.querySelectorAll('#map .me-tpc')].find((el) => el.nodeObj?.id === id);
+        tpc.querySelector('[data-vtool="clear"]')?.click();
+      }, nid);
+      // 4) 单击时间点书签 #1 → 暂停跳到 0.6s；单击范围书签 → 从 0.2 播到 1.4 自动暂停
+      const jumpPoint = await p.evaluate(async (id) => {
+        const wait = (ms) => new Promise((r) => setTimeout(r, ms));
+        const tpc = [...document.querySelectorAll('#map .me-tpc')].find((el) => el.nodeObj?.id === id);
+        const v = tpc.querySelector('video');
+        v.currentTime = 1.7; await wait(300);
+        tpc.querySelectorAll('.vmark-chip')[0].click();
+        await wait(400);
+        return { t: v.currentTime, paused: v.paused };
+      }, nid);
+      assert(Math.abs(jumpPoint.t - 0.6) < 0.08 && jumpPoint.paused, '单击时间点书签未跳到 0.6s 并暂停：' + JSON.stringify(jumpPoint));
+      const jumpRange = await p.evaluate(async (id) => {
+        const wait = (ms) => new Promise((r) => setTimeout(r, ms));
+        const tpc = [...document.querySelectorAll('#map .me-tpc')].find((el) => el.nodeObj?.id === id);
+        const v = tpc.querySelector('video');
+        tpc.querySelector('.vmark-chip.range').click();
+        for (let i = 0; i < 40; i++) { await wait(150); if (v.paused && v.currentTime >= 1.3) break; }
+        return { t: v.currentTime, paused: v.paused };
+      }, nid);
+      assert(jumpRange.paused && jumpRange.t >= 1.35 && jumpRange.t <= 1.68, '单击范围书签未播放并停在终点 1.4s 附近：' + JSON.stringify(jumpRange));
+      // 5) 双击第 1 个书签 → 编辑弹窗：改名「关键起跳」、位置 0.4s、终点 1.2s → 保存 → 变成范围段
+      await p.evaluate((id) => {
+        const tpc = [...document.querySelectorAll('#map .me-tpc')].find((el) => el.nodeObj?.id === id);
+        const chip = tpc.querySelectorAll('.vmark-chip')[0];
+        chip.dispatchEvent(new MouseEvent('dblclick', { bubbles: true, cancelable: true }));
+      }, nid);
+      await p.waitForFunction(() => !!document.querySelector('.vb-overlay .vb-save'), { timeout: 4000 });
+      const editInit = await p.evaluate(() => ({
+        name: document.querySelector('.vb-overlay .vb-name')?.value,
+        at: document.querySelector('.vb-overlay .vb-at')?.value,
+        end: document.querySelector('.vb-overlay .vb-end')?.value,
+        delHidden: document.querySelector('.vb-overlay .vb-del')?.classList.contains('hidden'),
+      }));
+      assert(editInit.name === '书签 1' && editInit.at === '0:00.6' && editInit.end === '' && editInit.delHidden === false, '书签编辑弹窗初始值不对：' + JSON.stringify(editInit));
+      await p.evaluate(() => {
+        const set = (sel, v) => { const el = document.querySelector(sel); el.value = v; el.dispatchEvent(new Event('input', { bubbles: true })); };
+        set('.vb-overlay .vb-name', '关键起跳');
+        set('.vb-overlay .vb-at', '0:00.4');
+        set('.vb-overlay .vb-end', '0:01.2');
+      });
+      await p.click('.vb-overlay .vb-save');
+      await p.waitForFunction(() => !document.querySelector('.vb-overlay'), { timeout: 8000 });
+      await sleep(900);
+      marks = await marksOf();
+      const edited = marks.find((m) => m.id === marks[0].id);
+      assert(edited && edited.label === '关键起跳' && Math.abs(edited.at - 0.4) < 0.03 && Math.abs(edited.end - 1.2) < 0.03, '编辑书签未保存：' + JSON.stringify(marks));
+      const chipText = await p.evaluate((id) => {
+        const tpc = [...document.querySelectorAll('#map .me-tpc')].find((el) => el.nodeObj?.id === id);
+        const c = tpc.querySelectorAll('.vmark-chip')[0];
+        return { label: c.querySelector('.vmark-label')?.textContent, time: c.querySelector('.vmark-time')?.textContent, range: c.classList.contains('range') };
+      }, nid);
+      assert(chipText.label === '关键起跳' && chipText.range && /0:00\.4–0:01\.2/.test(chipText.time), '书签 chip 未更新：' + JSON.stringify(chipText));
+      // 6) 右键第 2 个书签（时间点）→「把位置设为当前播放位置」（当前 0.8s）；再右键第 1 个书签 →「删除书签」
+      await p.evaluate(async (id) => {
+        const tpc = [...document.querySelectorAll('#map .me-tpc')].find((el) => el.nodeObj?.id === id);
+        const v = tpc.querySelector('video');
+        v.pause(); v.currentTime = 0.8; await new Promise((r) => setTimeout(r, 300));
+        const chip = tpc.querySelectorAll('.vmark-chip')[1];
+        const r = chip.getBoundingClientRect();
+        chip.dispatchEvent(new MouseEvent('contextmenu', { bubbles: true, cancelable: true, clientX: r.left + 10, clientY: r.top + 10, button: 2 }));
+      }, nid);
+      await p.waitForFunction(() => !!document.querySelector('.vmark-menu'), { timeout: 4000 });
+      const picked = await p.evaluate(() => {
+        const items = [...document.querySelectorAll('.vmark-menu .im-item')];
+        const texts = items.map((b) => b.textContent.trim());
+        const target = items.find((b) => /把位置设为当前播放位置/.test(b.textContent || ''));
+        if (target) target.click();
+        return texts;
+      });
+      assert(picked.some((t) => /编辑书签/.test(t)) && picked.some((t) => /删除书签/.test(t)) && picked.some((t) => /当前播放位置/.test(t)), '书签右键菜单项不齐：' + JSON.stringify(picked));
+      await sleep(900);
+      marks = await marksOf();
+      const moved = marks.find((m) => m.label === '书签 2');
+      assert(moved && Math.abs(moved.at - 0.8) < 0.08 && moved.end === undefined, '右键菜单把书签位置设为当前失败：' + JSON.stringify(marks));
+      await p.evaluate((id) => {
+        const tpc = [...document.querySelectorAll('#map .me-tpc')].find((el) => el.nodeObj?.id === id);
+        const chip = tpc.querySelectorAll('.vmark-chip')[0];
+        const r = chip.getBoundingClientRect();
+        chip.dispatchEvent(new MouseEvent('contextmenu', { bubbles: true, cancelable: true, clientX: r.left + 10, clientY: r.top + 10, button: 2 }));
+      }, nid);
+      await p.waitForFunction(() => !!document.querySelector('.vmark-menu'), { timeout: 4000 });
+      await p.evaluate(() => {
+        const b = [...document.querySelectorAll('.vmark-menu .im-item')].find((x) => /删除书签/.test(x.textContent || ''));
+        b?.click();
+      });
+      await sleep(1000);
+      marks = await marksOf();
+      assert(marks.length === 2 && !marks.some((m) => m.label === '关键起跳') && marks.some((m) => m.label === '书签 2' && Math.abs(m.at - 0.8) < 0.08) && marks.some((m) => m.label === '范围 3' && m.end !== undefined), '删除书签失败：' + JSON.stringify(marks));
+      // 7) 重载图谱后书签仍在（落盘持久化 + 从 media.videoBookmarks 渲染）
+      await p.reload({ waitUntil: 'domcontentloaded' });
+      await p.waitForFunction(() => window.MindLinkHost && document.querySelectorAll('#map .me-tpc video').length >= 1, { timeout: 15000 });
+      await p.waitForFunction((id) => {
+        const tpc = [...document.querySelectorAll('#map .me-tpc')].find((el) => el.nodeObj?.id === id);
+        return Boolean(tpc && tpc.querySelectorAll('.vmark-chip').length === 2);
+      }, { timeout: 8000 }, nid);
+      const afterReload = await p.evaluate((id) => {
+        const tpc = [...document.querySelectorAll('#map .me-tpc')].find((el) => el.nodeObj?.id === id);
+        return [...tpc.querySelectorAll('.vmark-chip')].map((c) => ({ label: c.querySelector('.vmark-label')?.textContent, time: c.querySelector('.vmark-time')?.textContent }));
+      }, nid);
+      assert(afterReload[0].label === '书签 2' && afterReload[0].time === '0:00.8' && afterReload[1].label === '范围 3' && afterReload[1].time === '0:00.2–0:01.4', '重载后书签未恢复：' + JSON.stringify(afterReload));
+      return '工具条加时间点书签 ✓ · 右键视频加时间点 / 范围书签 ✓ · 单击跳转与范围播放到终点暂停 ✓ · 双击编辑（改名 + 位置 + 终点→范围）✓ · 右键设当前值 / 删除 ✓ · 重载后仍在（时间点 + 范围书签）✓';
+    } finally {
+      await p.close().catch(() => {});
+      await mutApi('/api/maps/' + created.id, { method: 'DELETE' }).catch(() => {});
+    }
+  });
+
+  await step('C59', '桌面版视频默认独立窗口 + 拖回主窗口拼合：Shift+单击 / ⤢ / Shift+E 走独立窗口 IPC；主窗口收到 dock 通知后在主窗口打开资料面板', async () => {
+    const created = await mutApi('/api/maps', jsonOpt('POST', { title: '独立窗口拼合测试', folder: '' }));
+    const nid = 'dtw' + Math.random().toString(36).slice(2, 6);
+    await mutApi('/api/maps/' + created.id, jsonOpt('PUT', {
+      title: '独立窗口拼合测试',
+      data: { nodeData: { id: 'dtwroot' + nid, topic: '独立窗口拼合测试', children: [{ id: nid, topic: '视频独立窗口节点', media: [{ kind: 'video', url: assets.video.url, name: 'tiny.mp4', width: 420, height: 236 }] }] } },
+      links: {},
+    }));
+    const p = await browser.newPage();
+    const perr = [];
+    p.on('pageerror', (e) => perr.push(e.message));
+    p.on('console', (m) => { if (m.type() === 'error') perr.push(m.text().slice(0, 200)); });
+    await p.evaluateOnNewDocument(() => {
+      window.__docCalls = [];
+      window.__dockCb = null;
+      window.neuronDesktop = {
+        isDesktop: true,
+        openDocWindow: (opts) => { window.__docCalls.push(opts); return Promise.resolve({ ok: true, movedToOther: false }); },
+        onDockDocWindow: (cb) => { window.__dockCb = cb; return () => {}; },
+        dockDocWindowSelf: () => Promise.resolve({ ok: true }),
+      };
+    });
+    try {
+      await p.goto(`${mutBase}/?mapId=${created.id}`, { waitUntil: 'domcontentloaded' });
+      await p.waitForFunction(() => window.MindLinkHost && document.querySelectorAll('#map .me-tpc video').length >= 1, { timeout: 15000 });
+      await sleep(700);
+      await p.evaluate(() => { try { localStorage.removeItem('mindlink.docFloatRect'); } catch { /* ignore */ } window.__dock?.reset?.(); });
+      await p.waitForFunction((id) => Boolean([...document.querySelectorAll('#map .me-tpc')].find((el) => el.nodeObj?.id === id)?.querySelector('video')), { timeout: 8000 }, nid);
+      // 1) Shift+单击视频：不在主窗口弹浮动资料面板，而是请求主进程打开独立窗口
+      const shiftClick = await p.evaluate(async (id) => {
+        const wait = (ms) => new Promise((r) => setTimeout(r, ms));
+        const tpc = [...document.querySelectorAll('#map .me-tpc')].find((el) => el.nodeObj?.id === id);
+        window.__mindlink.mind.selectNode(tpc, false);
+        const wrap = tpc.querySelector('.ml-video-wrap');
+        const r = wrap.getBoundingClientRect();
+        wrap.dispatchEvent(new MouseEvent('click', { bubbles: true, cancelable: true, shiftKey: true, clientX: r.left + r.width / 2, clientY: r.top + r.height / 2 }));
+        await wait(500);
+        return {
+          calls: window.__docCalls.slice(),
+          floatInMain: Boolean(document.querySelector('.dock-float .docp-video')),
+          hasDockCb: typeof window.__dockCb === 'function',
+        };
+      }, nid);
+      assert(shiftClick.calls.length === 1 && !shiftClick.floatInMain && shiftClick.hasDockCb, 'Shift+单击视频应直接请求独立窗口且不在主窗口弹资料面板：' + JSON.stringify(shiftClick));
+      const docUrl = String(shiftClick.calls[0].url || '');
+      assert(docUrl.includes('docwin=1') && docUrl.includes('mapId=' + created.id) && docUrl.includes('nodeId=' + nid) && docUrl.includes('docKind=video') && docUrl.includes(encodeURIComponent(assets.video.url)), '独立窗口 URL 缺参数：' + docUrl);
+      assert(/资料窗口/.test(String(shiftClick.calls[0].title || '')), '独立窗口标题不对：' + JSON.stringify(shiftClick.calls[0].title));
+      // 2) 点视频右上角 ⤢：同样走独立窗口
+      const expand = await p.evaluate(async (id) => {
+        const wait = (ms) => new Promise((r) => setTimeout(r, ms));
+        const tpc = [...document.querySelectorAll('#map .me-tpc')].find((el) => el.nodeObj?.id === id);
+        tpc.querySelector('.ml-expand')?.click();
+        await wait(500);
+        return { count: window.__docCalls.length, last: window.__docCalls[window.__docCalls.length - 1] || null, floatInMain: Boolean(document.querySelector('.dock-float .docp-video')) };
+      }, nid);
+      assert(expand.count === 2 && expand.last && String(expand.last.url).includes('docwin=1') && !expand.floatInMain, '点 ⤢ 应打开独立窗口：' + JSON.stringify(expand));
+      // 3) Shift+E：选中节点的视频也在独立窗口打开
+      const shiftE = await p.evaluate(async (id) => {
+        const wait = (ms) => new Promise((r) => setTimeout(r, ms));
+        const tpc = [...document.querySelectorAll('#map .me-tpc')].find((el) => el.nodeObj?.id === id);
+        if (document.activeElement && document.activeElement.blur) document.activeElement.blur();
+        window.__mindlink.mind.selectNode(tpc, false);
+        document.dispatchEvent(new KeyboardEvent('keydown', { key: 'E', code: 'KeyE', shiftKey: true, bubbles: true, cancelable: true }));
+        await wait(500);
+        return { count: window.__docCalls.length, floatInMain: Boolean(document.querySelector('.dock-float .docp-video')) };
+      }, nid);
+      assert(shiftE.count === 3 && !shiftE.floatInMain, 'Shift+E 应打开独立窗口：' + JSON.stringify(shiftE));
+      // 4) 模拟独立窗口被拖回主窗口：主进程发 dock 通知 → 主窗口打开资料面板（播放器 + 工具台 + 书签）
+      const dockInfo = await p.evaluate(async (payload) => {
+        const wait = (ms) => new Promise((r) => setTimeout(r, ms));
+        window.__dockCb(payload);
+        for (let i = 0; i < 50; i++) { await wait(150); if (document.querySelector('.dock-float .docp-video')) break; }
+        const f = document.querySelector('.dock-float');
+        return {
+          hasPanel: Boolean(f?.querySelector('.docp-video')),
+          title: f?.querySelector('.docp-title')?.textContent || '',
+          tools: f?.querySelectorAll('.ml-vstudy .ml-vtool').length || 0,
+          hasBookmarkBtn: Boolean(f?.querySelector('[data-vtool="bookmark"]')),
+          hasVideoProgress: Boolean(f?.querySelector('video')?.__mlPlayback),
+          afterCalls: window.__docCalls.length,
+        };
+      }, { url: docUrl });
+      assert(dockInfo.hasPanel && /视频|tiny|资料/.test(dockInfo.title) && dockInfo.tools >= 10 && dockInfo.hasBookmarkBtn && dockInfo.hasVideoProgress, '拖回主窗口后主窗口资料面板异常：' + JSON.stringify(dockInfo));
+      assert(dockInfo.afterCalls === 3, '拼回主窗口不应再请求新独立窗口：' + JSON.stringify(dockInfo));
+      assert(perr.length === 0, '独立窗口 mock 页面报错：' + perr.slice(0, 2).join(' | '));
+      return 'Shift+单击 / ⤢ / Shift+E → openDocWindow 独立窗口（主窗口不弹面板）✓ · 主进程 dock 通知 → 主窗口资料面板（播放器 + 工具台 ' + dockInfo.tools + ' 按钮 + 书签 + 进度记忆）✓';
+    } finally {
+      await p.close().catch(() => {});
+      await mutApi('/api/maps/' + created.id, { method: 'DELETE' }).catch(() => {});
     }
   });
 
