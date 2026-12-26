@@ -94,7 +94,7 @@ try {
   const errors = [];
   page.on('pageerror', (e) => errors.push('pageerror: ' + e.message));
   page.on('console', (m) => { if (m.type() === 'error') errors.push('console: ' + m.text()); });
-  await page.waitForFunction(() => window.neuronDesktop && document.querySelector('#btnFile') && document.querySelector('#btnSave'), { timeout: 20000 });
+  await page.waitForFunction(() => window.neuronDesktop && document.querySelector('#btnFile') && document.querySelector('#btnSave'), { timeout: 20000, polling: 100 });
   await sleep(400);
 
   console.log('桌面版冒烟测试：');
@@ -118,19 +118,19 @@ try {
   await step('DT2', '点击「文件 ▾ → 新建知识图谱」弹出应用内对话框并创建知识图谱（Electron 无 prompt）', async () => {
     const before = (await api('/api/maps')).maps.length;
     await page.click('#btnFile');
-    await page.waitForFunction(() => !!document.querySelector('.file-menu'), { timeout: 5000 });
+    await page.waitForFunction(() => !!document.querySelector('.file-menu'), { timeout: 5000, polling: 100 });
     await page.click('#fm-new');
-    await page.waitForFunction(() => !document.getElementById('libModal').classList.contains('hidden'), { timeout: 5000 });
+    await page.waitForFunction(() => !document.getElementById('libModal').classList.contains('hidden'), { timeout: 5000, polling: 100 });
     await page.evaluate(() => { document.querySelector('#libModalBody input').value = '桌面新建测试'; });
     await page.click('#libModalOk');
-    await page.waitForFunction(() => document.getElementById('mapTitle')?.textContent === '桌面新建测试', { timeout: 10000 });
+    await page.waitForFunction(() => document.getElementById('mapTitle')?.textContent === '桌面新建测试', { timeout: 10000, polling: 100 });
     const list = await api('/api/maps');
     assert(list.maps.length === before + 1 && list.maps.some((m) => m.title === '桌面新建测试'), '新建未落库');
     return '弹窗 → 创建 → 打开成功';
   });
   await step('DT3', '桌面内打开真实数据媒体地图：Shift+单击图片灯箱 / 视频内嵌播放 / 编辑模式缩放与删除', async () => {
     await page.goto(`${BASE}/?mapId=${meta.id}`, { waitUntil: 'domcontentloaded' });
-    await page.waitForFunction(() => window.neuronDesktop && document.querySelectorAll('#map .me-tpc').length >= 3, { timeout: 20000 });
+    await page.waitForFunction(() => window.neuronDesktop && document.querySelectorAll('#map .me-tpc').length >= 3, { timeout: 20000, polling: 100 });
     await sleep(600);
     const mix = await page.evaluateHandle(() => [...document.querySelectorAll('#map .me-tpc')].find((e) => (e.nodeObj?.topic || '').includes('桌面图文视频')));
     let el = mix.asElement();
@@ -148,7 +148,7 @@ try {
     await page.keyboard.press('Escape'); await sleep(250);
     // 右键 → 编辑模式
     await page.mouse.click(ib.x + ib.width / 2, ib.y + ib.height / 2, { button: 'right' });
-    await page.waitForFunction(() => !document.getElementById('imgMenu').classList.contains('hidden'), { timeout: 4000 });
+    await page.waitForFunction(() => !document.getElementById('imgMenu').classList.contains('hidden'), { timeout: 4000, polling: 100 });
     const menu = await page.evaluate(() => ({ edit: !document.getElementById('imEdit').classList.contains('hidden'), del: !document.getElementById('imRemove').classList.contains('hidden') }));
     assert(menu.edit && menu.del, '图片菜单缺编辑/删除：' + JSON.stringify(menu));
     // 用真实鼠标点菜单项（Electron + 长菜单项上 page.click 的自动稳定等待会卡到 protocolTimeout）
@@ -168,7 +168,7 @@ try {
     // 删除图片
     ib = await (await el.$('img')).boundingBox();
     await page.mouse.click(ib.x + ib.width / 2, ib.y + ib.height / 2, { button: 'right' });
-    await page.waitForFunction(() => !document.getElementById('imgMenu').classList.contains('hidden'), { timeout: 4000 });
+    await page.waitForFunction(() => !document.getElementById('imgMenu').classList.contains('hidden'), { timeout: 4000, polling: 100 });
     await page.click('#imRemove'); await sleep(1000);
     rec = await api('/api/maps/' + meta.id); node = rec.data.nodeData.children.find((n) => n.id === 'n1');
     assert(!node.image, '桌面版删除图片失败');
@@ -177,7 +177,7 @@ try {
     el = (await page.evaluateHandle(() => [...document.querySelectorAll('#map .me-tpc')].find((e) => (e.nodeObj?.topic || '').includes('桌面图文视频')))).asElement();
     const wb = await (await el.$('.ml-video-wrap')).boundingBox();
     await page.mouse.click(wb.x + wb.width / 2, wb.y + 12, { button: 'right' });
-    await page.waitForFunction(() => !document.getElementById('assetMenu').classList.contains('hidden'), { timeout: 4000 });
+    await page.waitForFunction(() => !document.getElementById('assetMenu').classList.contains('hidden'), { timeout: 4000, polling: 100 });
     assert(await page.evaluate(() => !document.getElementById('amEdit').classList.contains('hidden')), '桌面版视频菜单缺编辑模式');
     await page.click('#amEdit'); await sleep(350);
     assert(await page.evaluate(() => !!document.querySelector('.ml-video-wrap .media-resizer')), '视频缩放手柄未出现');
@@ -230,7 +230,7 @@ try {
   });
   await step('DT7', '桌面版独立资料窗口：视频 Shift+E / ⤢ 默认弹成真顶层 docwin 窗口（主窗口不弹面板）→ 独立窗口加书签落盘 → 「⧉ 拼入主窗口」把资料面板拼回主窗口并关闭独立窗口', async () => {
     await page.goto(`${BASE}/?mapId=${meta.id}`, { waitUntil: 'domcontentloaded' });
-    await page.waitForFunction(() => window.neuronDesktop && document.querySelectorAll('#map .me-tpc video').length >= 1, { timeout: 20000 });
+    await page.waitForFunction(() => window.neuronDesktop && document.querySelectorAll('#map .me-tpc video').length >= 1, { timeout: 20000, polling: 100 });
     await sleep(600);
     // 选中带视频节点，Shift+E 打开独立资料窗口（真 Electron BrowserWindow）
     await page.evaluate(() => {
@@ -247,7 +247,7 @@ try {
     }
     assert(dw, 'Shift+E 没有打开独立资料窗口：' + (await browser.pages()).map((q) => q.url()).join(' | '));
     try {
-      await dw.waitForFunction(() => Boolean(document.querySelector('.dock-float .docp-video') && document.querySelector('[data-vtool="bookmark"]')), { timeout: 15000 });
+      await dw.waitForFunction(() => Boolean(document.querySelector('.dock-float .docp-video') && document.querySelector('[data-vtool="bookmark"]')), { timeout: 15000, polling: 100 });
       const mainFloat = await page.evaluate(() => Boolean(document.querySelector('.dock-float video')));
       assert(!mainFloat, '视频默认独立窗口时，主窗口不应再弹浮动资料面板');
       // 独立窗口里：跳到 0.6s 加书签 → 落盘到图谱 videoBookmarks
@@ -258,7 +258,7 @@ try {
         v.pause(); v.currentTime = 0.6; await new Promise((r) => setTimeout(r, 300));
         document.querySelector('[data-vtool="bookmark"]').click();
       });
-      await dw.waitForFunction(() => document.querySelectorAll('.dock-float .vmark-chip').length >= 1, { timeout: 8000 });
+      await dw.waitForFunction(() => document.querySelectorAll('.dock-float .vmark-chip').length >= 1, { timeout: 8000, polling: 100 });
       await sleep(800);
       let rec = await api('/api/maps/' + meta.id);
       let node = rec.data.nodeData.children.find((n) => n.id === 'n1');
@@ -271,7 +271,7 @@ try {
       });
       assert(dockBox && /拼入主窗口/.test(dockBox.text), '独立资料窗口缺少「拼入主窗口」按钮');
       await dw.mouse.click(dockBox.x, dockBox.y);
-      await page.waitForFunction(() => Boolean(document.querySelector('.dock-float video')), { timeout: 10000 });
+      await page.waitForFunction(() => Boolean(document.querySelector('.dock-float video')), { timeout: 10000, polling: 100 });
       await sleep(400);
       const mainInfo = await page.evaluate(() => {
         const f = document.querySelector('.dock-float');
