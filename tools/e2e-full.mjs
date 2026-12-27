@@ -7815,6 +7815,103 @@ async function main() {
     }
   });
 
+  await step('C69', '节点链接角标计入正文行内链接（去重计数）· 右键角标只弹「跳转链接（N）/ 打开链接（独立窗口）（N）」两行小菜单（不弹节点右键菜单）· 悬停展开全部链接并可跳转', async () => {
+    const created = await mutApi('/api/maps', jsonOpt('POST', { title: '链接角标计数与右键菜单测试', folder: '' }));
+    try {
+      const mapId = created.id;
+      const topic = '阅读目标一和目标二，再看示例外链与外部页面。';
+      await mutApi('/api/maps/' + mapId, jsonOpt('PUT', {
+        title: '链接角标计数与右键菜单测试',
+        data: { nodeData: { id: 'lbroot', topic: '链接角标测试', expanded: true, children: [
+          { id: 'lbt1', topic: '目标一', expanded: false, children: [{ id: 'lbt1c', topic: '目标一子节点' }] },
+          { id: 'lbt2', topic: '目标二' },
+          {
+            id: 'lbsrc', topic,
+            rich: [
+              { t: '阅读' },
+              { t: '目标一', l: `mindlink://${mapId}:lbt1` },
+              { t: '和' },
+              { t: '目标二', l: `mindlink://${mapId}:lbt2` },
+              { t: '，再看' },
+              { t: '示例外链', l: 'https://example.com/a' },
+              { t: '与' },
+              { t: '外部页面', l: 'https://example.com/b' },
+              { t: '。' },
+            ],
+          },
+        ] }, direction: 1 },
+        links: { lbsrc: [{ to: `${mapId}:lbt1` }, { url: 'https://example.com/a', label: '示例外链' }] },
+      }));
+      const p = await browser.newPage();
+      const perr = [];
+      p.on('pageerror', (e) => perr.push(String(e.message || e)));
+      try {
+        await p.goto(`${mutBase}/?mapId=${mapId}`, { waitUntil: 'domcontentloaded' });
+        await p.evaluate(() => { try { localStorage.clear(); sessionStorage.clear(); } catch { /* ignore */ } });
+        await p.reload({ waitUntil: 'domcontentloaded' });
+        await p.waitForFunction(() => window.MindLinkHost && [...document.querySelectorAll('#map .me-tpc')].some((x) => x.nodeObj?.id === 'lbsrc') && [...document.querySelectorAll('#map .me-tpc')].some((x) => x.nodeObj?.id === 'lbt2'), { timeout: 15000, polling: 100 });
+        await sleep(500);
+        const badgeInfo = await p.evaluate(() => {
+          const el = [...document.querySelectorAll('#map .me-tpc')].find((x) => x.nodeObj?.id === 'lbsrc');
+          const b = el?.querySelector(':scope > .ml-link-badge');
+          if (!b) return null;
+          const r = b.getBoundingClientRect();
+          return { count: b.querySelector('.lb-count')?.textContent || '', title: b.title || '', cx: r.left + r.width / 2, cy: r.top + r.height / 2 };
+        });
+        assert(badgeInfo, '正文仅有行内链接 + 少量节点链接的节点应显示链接角标');
+        assert(badgeInfo.count === '4', '角标计数应把正文行内链接并入并按目标去重（目标一 / 目标二 / 示例外链 / 外部页面 = 4），实际：' + JSON.stringify(badgeInfo.count));
+        assert(/有 4 条跳转链接/.test(badgeInfo.title), '角标悬停提示数量不对：' + badgeInfo.title);
+        // 右键角标：只弹两行小菜单，不弹节点右键菜单
+        await p.mouse.click(badgeInfo.cx, badgeInfo.cy, { button: 'right' });
+        await p.waitForFunction(() => {
+          const m = document.getElementById('linkBadgeMenu');
+          return !!m && !m.classList.contains('hidden');
+        }, { timeout: 4000, polling: 100 });
+        await sleep(260);
+        const menu = await p.evaluate(() => {
+          const m = document.getElementById('linkBadgeMenu');
+          const cm = [...document.querySelectorAll('.context-menu')].find((x) => {
+            const cs = getComputedStyle(x); const r = x.getBoundingClientRect();
+            return cs.display !== 'none' && cs.visibility !== 'hidden' && r.width > 0 && r.height > 0;
+          });
+          return {
+            items: [...m.querySelectorAll('.lb-menu-item')].map((it) => ({ kind: it.dataset.kind, text: it.querySelector('.lb-menu-label')?.textContent || '', ico: !!it.querySelector('.wi') })),
+            nodeMenuOpen: !!cm,
+          };
+        });
+        assert(menu.items.length === 2, '角标右键菜单应只有 2 项：' + JSON.stringify(menu.items));
+        assert(menu.items[0].kind === 'jump' && menu.items[0].text === '跳转链接（4）' && menu.items[0].ico, '第 1 项应为「跳转链接（4）」+ 图标：' + JSON.stringify(menu.items[0]));
+        assert(menu.items[1].kind === 'open' && menu.items[1].text === '打开链接（独立窗口）（4）' && menu.items[1].ico, '第 2 项应为「打开链接（独立窗口）（4）」+ 图标：' + JSON.stringify(menu.items[1]));
+        assert(!menu.nodeMenuOpen, '右键角标不应同时弹出节点右键菜单');
+        // 悬停第一行 → 弹出子菜单列出全部 4 条链接（含行内链接）
+        const firstItem = await p.$('#linkBadgeMenu .lb-menu-item');
+        const ib = await firstItem.boundingBox();
+        await p.mouse.move(ib.x + ib.width / 2, ib.y + ib.height / 2);
+        await p.waitForFunction(() => {
+          const f = document.querySelector('.ml-ctx-flyout');
+          return !!f && !f.classList.contains('hidden') && f.querySelectorAll('.ml-fly-item').length === 4;
+        }, { timeout: 4000, polling: 100 });
+        const fly = await p.evaluate(() => [...document.querySelectorAll('.ml-ctx-flyout .ml-fly-item')].map((x) => x.querySelector('.ml-fly-name')?.textContent || ''));
+        assert(fly.includes('目标二') && fly.includes('外部页面') && fly.includes('示例外链') && fly.includes('目标一'), '子菜单应包含节点链接与行内链接（去重）：' + JSON.stringify(fly));
+        // 点击子菜单里的行内链接「目标二」→ 当前窗口跳到目标节点
+        await p.evaluate(() => {
+          [...document.querySelectorAll('.ml-ctx-flyout .ml-fly-item')].find((x) => x.querySelector('.ml-fly-name')?.textContent === '目标二')?.click();
+        });
+        await p.waitForFunction(() => {
+          const sel = [...document.querySelectorAll('#map .me-tpc.selected')].map((x) => x.nodeObj?.id || '');
+          return sel.includes('lbt2');
+        }, { timeout: 6000, polling: 100 });
+        await p.waitForFunction(() => !document.getElementById('linkBadgeMenu') || document.getElementById('linkBadgeMenu').classList.contains('hidden'), { timeout: 3000, polling: 100 });
+        assert(perr.length === 0, '链接角标测试页报错：' + perr.slice(0, 2).join(' | '));
+        return '角标计数 4（含正文行内链接去重）✓ · 右键角标仅 2 行菜单且不弹节点菜单 ✓ · 悬停展开 4 条链接并可跳到「目标二」✓';
+      } finally {
+        await p.close().catch(() => {});
+      }
+    } finally {
+      await mutApi('/api/maps/' + created.id, { method: 'DELETE' }).catch(() => {});
+    }
+  });
+
   beginGroup('D. 真实库只读：Maya汇总 媒体卡片与文档预览（浏览器）');
   await step('D1', '真实 Maya汇总：文档单元格 / 视频卡片 / 图片节点渲染', async () => {
     const mediaMapMeta = pick('', 'Maya汇总');

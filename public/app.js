@@ -1807,8 +1807,25 @@ function scheduleHideCtxFlyout(delay = 180) {
   ctxFlyoutHideTimer = setTimeout(hideCtxFlyoutNow, delay);
 }
 
-// 解析当前节点可供菜单 / 角标使用的全部跳转链接（节点链接 + 外部网页）
-function getNodeMenuLinks(nodeId) {
+// 在当前知识图谱树里按 id 找节点（用于解析行内链接目标存在性 / 标题）
+function treeNodeById(node, id) {
+  if (!node || !id) return null;
+  const stack = [node];
+  while (stack.length) {
+    const cur = stack.pop();
+    if (!cur) continue;
+    if (cur.id === id) return cur;
+    if (Array.isArray(cur.children)) for (const c of cur.children) stack.push(c);
+  }
+  return null;
+}
+
+function nodeLinkKey(l) {
+  return l.type === 'url' ? `url:${l.url}` : `node:${l.mapId}:${l.nodeId}`;
+}
+
+// 解析当前节点可供菜单 / 角标使用的全部跳转链接（节点链接 + 外部网页 + 正文文字行内链接）
+function getNodeMenuLinks(nodeId, nodeObjHint = null) {
   const resolved = state.resolvedLinks?.[nodeId];
   let list = Array.isArray(resolved) ? resolved.slice() : [];
   if (!list.length) {
@@ -1835,7 +1852,114 @@ function getNodeMenuLinks(nodeId) {
       incoming: true,
     });
   }
+  // 并入正文文字上的行内跳转链接（rich runs 的 l）：与已有节点链接按目标去重，角标计数 / 菜单都能看到
+  const nodeObj = nodeObjHint || findNodeElement(nodeId)?.nodeObj;
+  if (nodeObj) {
+    const seen = new Set(list.filter((l) => l && ((l.type === 'url' && l.url) || (l.type === 'node' && l.mapId && l.nodeId))).map(nodeLinkKey));
+    const root = mind?.nodeData || null;
+    for (const r of getNodeRuns(nodeObj)) {
+      const href = r?.l ? String(r.l) : '';
+      if (!href) continue;
+      const text = String(r.t || '').replace(/\s+/g, ' ').trim();
+      const shortText = text.length > 48 ? text.slice(0, 47) + '…' : text;
+      if (href.startsWith('mindlink://')) {
+        const raw = href.slice('mindlink://'.length);
+        const sep = raw.indexOf(':');
+        if (sep <= 0) continue;
+        const mapId = raw.slice(0, sep);
+        const tid = raw.slice(sep + 1);
+        if (!mapId || !tid) continue;
+        const key = `node:${mapId}:${tid}`;
+        if (seen.has(key)) continue;
+        seen.add(key);
+        const sameMap = mapId === state.currentMapId;
+        const targetNode = sameMap && root ? treeNodeById(root, tid) : null;
+        const meta = state.maps?.find?.((m) => m.id === mapId);
+        list.push({
+          type: 'node',
+          to: `${mapId}:${tid}`,
+          mapId,
+          nodeId: tid,
+          mapTitle: meta?.title || (sameMap ? '' : '文字中链接'),
+          label: (targetNode?.topic || shortText || '（目标节点）'),
+          exists: sameMap ? Boolean(targetNode) : true,
+          inline: true,
+        });
+      } else if (/^https?:\/\//i.test(href)) {
+        const key = `url:${href}`;
+        if (seen.has(key)) continue;
+        seen.add(key);
+        list.push({ type: 'url', url: href, label: shortText || href, exists: true, inline: true });
+      }
+    }
+  }
   return list.filter((l) => l && ((l.type === 'url' && l.url) || (l.type === 'node' && l.mapId && l.nodeId)));
+}
+
+// 右上角链接角标专用小菜单：右键只显示「跳转链接（N） / 打开链接（独立窗口）（N）」两行，悬停 / 点击展开对应子菜单
+let linkBadgeMenu = null;
+let linkBadgeMenuNodeId = '';
+function ensureLinkBadgeMenu() {
+  if (linkBadgeMenu?.isConnected) return linkBadgeMenu;
+  const menu = document.createElement('div');
+  menu.id = 'linkBadgeMenu';
+  menu.className = 'ml-link-badge-menu hidden';
+  menu.setAttribute('role', 'menu');
+  for (const [kind, ico, label] of [['jump', 'link', '跳转链接'], ['open', 'window', '打开链接（独立窗口）']]) {
+    const item = document.createElement('button');
+    item.type = 'button';
+    item.className = 'lb-menu-item';
+    item.dataset.kind = kind;
+    item.dataset.baseLabel = label;
+    const ic = document.createElement('span');
+    ic.className = 'lb-menu-ico';
+    ic.appendChild(wi(ico, 'no-mr'));
+    const tx = document.createElement('span');
+    tx.className = 'lb-menu-label';
+    const key = document.createElement('span');
+    key.className = 'lb-menu-key';
+    key.textContent = '›';
+    item.append(ic, tx, key);
+    item.addEventListener('mouseenter', () => {
+      if (linkBadgeMenuNodeId) showCtxFlyout(item, kind, linkBadgeMenuNodeId);
+    });
+    item.addEventListener('mouseleave', () => scheduleHideCtxFlyout());
+    item.addEventListener('click', (e) => {
+      e.preventDefault();
+      e.stopPropagation();
+      if (linkBadgeMenuNodeId) showCtxFlyout(item, kind, linkBadgeMenuNodeId);
+    });
+    menu.appendChild(item);
+  }
+  document.body.appendChild(menu);
+  linkBadgeMenu = menu;
+  return menu;
+}
+function closeLinkBadgeMenu() {
+  if (!linkBadgeMenu) return;
+  linkBadgeMenu.classList.add('hidden');
+  linkBadgeMenuNodeId = '';
+  hideCtxFlyoutNow();
+}
+function openLinkBadgeMenu(anchor, nodeId, x, y) {
+  const links = getNodeMenuLinks(nodeId);
+  if (!links.length) return;
+  const menu = ensureLinkBadgeMenu();
+  linkBadgeMenuNodeId = nodeId;
+  for (const item of menu.querySelectorAll('.lb-menu-item')) {
+    const base = item.dataset.baseLabel || '';
+    const labelEl = item.querySelector('.lb-menu-label');
+    if (labelEl) labelEl.textContent = `${base}（${links.length}）`;
+  }
+  menu.classList.remove('hidden');
+  const w = menu.offsetWidth;
+  const h = menu.offsetHeight;
+  let left = Number.isFinite(x) ? x : anchor.getBoundingClientRect().left;
+  let top = Number.isFinite(y) ? y : anchor.getBoundingClientRect().bottom;
+  left = Math.max(8, Math.min(left, window.innerWidth - w - 8));
+  top = Math.max(8, Math.min(top, window.innerHeight - h - 8));
+  menu.style.left = Math.round(left) + 'px';
+  menu.style.top = Math.round(top) + 'px';
 }
 
 function ensureCtxFlyout() {
@@ -1877,6 +2001,7 @@ function showCtxFlyout(anchor, kind, nodeId) {
       e.stopPropagation();
       hideCtxFlyoutNow();
       closeMindMenu();
+      closeLinkBadgeMenu();
       if (l.type === 'url') {
         window.open(l.url, '_blank', 'noopener');
       } else if (l.exists === false) {
@@ -1943,7 +2068,7 @@ function decorateNodeContextMenu(nodeId) {
   } catch { /* ignore */ }
   const markedNode = findNodeElement(nodeId)?.nodeObj;
   const markText = markedNode && typeof markedNode.mark === 'string' ? markedNode.mark.trim() : '';
-  const links = getNodeMenuLinks(nodeId);
+  const links = getNodeMenuLinks(nodeId, markedNode);
   // 编辑文字：纯资源节点（只有图片 / 视频 / 文档等，没有文字）之前双击不到 .text，也没有菜单入口，补不了文字
   {
     const li = document.createElement('li');
@@ -4799,7 +4924,7 @@ function openImgMenu(ctx, x, y) {
   hideCtxFlyoutNow();
   for (const el of els.imgMenu.querySelectorAll('[data-ml-img-link]')) el.remove();
   // 图片也属于节点：右键图片时若节点有跳转链接，同样给出「跳转链接 / 打开链接（独立窗口）」
-  const links = ctx?.nodeId ? getNodeMenuLinks(ctx.nodeId) : [];
+  const links = ctx?.nodeId ? getNodeMenuLinks(ctx.nodeId, findNodeElement(ctx.nodeId)?.nodeObj) : [];
   if (links.length) {
     const sep = make('div', 'im-sep');
     sep.dataset.mlImgLink = '1';
@@ -7322,7 +7447,7 @@ function syncLinkBadges() {
   for (const el of els.map.querySelectorAll('.me-tpc')) {
     const node = el.nodeObj;
     if (!node) continue;
-    const links = getNodeMenuLinks(node.id);
+    const links = getNodeMenuLinks(node.id, node);
     let badge = el.querySelector(':scope > .ml-link-badge');
     if (!links.length) {
       if (badge) badge.remove();
@@ -7339,7 +7464,7 @@ function syncLinkBadges() {
         const tpc = badge.parentElement;
         const nid = tpc?.nodeObj?.id;
         if (!nid) return;
-        const first = getNodeMenuLinks(nid).find((l) => l.type === 'url' || l.exists !== false);
+        const first = getNodeMenuLinks(nid, tpc.nodeObj).find((l) => l.type === 'url' || l.exists !== false);
         if (!first) { toast('目标节点已不存在'); return; }
         if (state.selectedNodeId !== nid) {
           state.selectedNodeId = nid;
@@ -7362,7 +7487,7 @@ function syncLinkBadges() {
     }
     const labels = links.map((l) => l.label || (l.type === 'url' ? l.url : '')).filter(Boolean);
     badge.title = `有 ${links.length} 条跳转链接${labels.length ? '：' + labels.slice(0, 4).join(' / ') : ''}`
-      + '（点击在当前窗口跳转 / 网页在浏览器打开 · Shift+点击新窗口打开 / 网页在新标签页打开 · 右键节点可选任意一条）';
+      + '（点击在当前窗口跳转 / 网页在浏览器打开 · Shift+点击新窗口打开 / 网页在新标签页打开 · 右键角标或节点可选任意一条）';
   }
 }
 
@@ -7688,6 +7813,8 @@ function commitRich(nodeId, runs, { restoreSelection = false } = {}) {
       selectOffsets(textEl, state.richMenuCtx.start, state.richMenuCtx.end);
     }
   }
+  // 行内链接增删后，节点右上角链接角标计数（含正文行内链接）要立即同步
+  try { syncLinkBadges(); } catch { /* ignore */ }
   scheduleSave();
   return true;
 }
@@ -14031,10 +14158,11 @@ function bindEvents() {
     if (!e.target.closest('#linkMenu')) closeLinkMenu();
     if (!e.target.closest('#quickMenu')) closeQuickMenu();
     if (!e.target.closest('#mapItemMenu')) closeMapItemMenu();
+    if (!e.target.closest('#linkBadgeMenu') && !e.target.closest('.ml-ctx-flyout')) closeLinkBadgeMenu();
     if (!e.target.closest('.ml-ctx-flyout') && !e.target.closest('.ml-ctx-sub')) hideCtxFlyoutNow();
   });
-  window.addEventListener('wheel', () => hideCtxFlyoutNow(), { passive: true, capture: true });
-  window.addEventListener('blur', () => hideCtxFlyoutNow());
+  window.addEventListener('wheel', () => { hideCtxFlyoutNow(); closeLinkBadgeMenu(); }, { passive: true, capture: true });
+  window.addEventListener('blur', () => { hideCtxFlyoutNow(); closeLinkBadgeMenu(); });
 
   // 主画布移动统一改为「按住鼠标中键拖动」；右键不再拖动平移，只打开节点右键菜单
   let mapMiddlePan = null;
@@ -14125,6 +14253,26 @@ function bindEvents() {
     const targetEl = e.target;
     // 视频书签 chip / 书签菜单：右键由它们自己的菜单处理（它们在 .ml-media 的工具台里，不能被当成节点右键转发）
     if (targetEl.closest?.('.vmark-chip, .vmark-menu')) return;
+    // 右上角跳转链接角标：右键只弹「跳转链接 / 打开链接（独立窗口）」两行小菜单，不弹节点右键菜单
+    const linkBadgeHit = targetEl.closest?.('.ml-link-badge');
+    if (linkBadgeHit?.parentElement?.nodeObj) {
+      const tpcB = linkBadgeHit.parentElement;
+      e.preventDefault();
+      e.stopPropagation();
+      e.stopImmediatePropagation();
+      closeRichMenu();
+      closeImgMenu();
+      closeMediaRowMenu();
+      closeAssetMenu();
+      closeFolderMenu();
+      closeLinkMenu();
+      closeQuickMenu();
+      closeMapItemMenu();
+      closeMindMenu();
+      if (state.selectedNodeId !== tpcB.nodeObj.id || !tpcB.classList.contains('selected')) selectTpc(tpcB);
+      openLinkBadgeMenu(linkBadgeHit, tpcB.nodeObj.id, e.clientX, e.clientY);
+      return;
+    }
     // 正在编辑节点文字时，在 #input-box 里选中文字右键 → 同样弹富文本菜单（加粗 / 颜色 / 行内链接）
     const editBox = targetEl.closest?.('#input-box');
     if (editBox) {
@@ -14383,6 +14531,7 @@ function bindEvents() {
       else if (els.mediaRowMenu && !els.mediaRowMenu.classList.contains('hidden')) closeMediaRowMenu();
       else if (els.assetMenu && !els.assetMenu.classList.contains('hidden')) closeAssetMenu();
       else if (els.mapItemMenu && !els.mapItemMenu.classList.contains('hidden')) closeMapItemMenu();
+      else if (linkBadgeMenu && !linkBadgeMenu.classList.contains('hidden')) closeLinkBadgeMenu();
       else if (isMindMenuOpen()) closeMindMenu();
       else if (mind?.isFocusMode) { e.preventDefault(); toggleMindFocusMode(); return; }
       else if (state.editMode) {
