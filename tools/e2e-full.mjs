@@ -8609,6 +8609,324 @@ async function main() {
     }
   });
 
+  await step('C76', '搜索结果按文件分组：每文件一组（标题 + 命中数 + 折叠展开 + 只搜此文件）；顶部提示命中文件数；折叠后键盘导航跳到可见项', async () => {
+    const g1 = await mutApi('/api/maps', jsonOpt('POST', { title: '分组测试文件甲', folder: '' }));
+    const g2 = await mutApi('/api/maps', jsonOpt('POST', { title: '分组测试文件乙', folder: '' }));
+    const mapG1 = g1.id;
+    const mapG2 = g2.id;
+    const longNote = Array.from({ length: 30 }, (_, i) => `第${i + 1}行备注内容`).map((x, i) => (i === 24 ? `第25行 深层备注词 分组关键词 在这里` : x)).join('\n');
+    let p = null;
+    try {
+      await mutApi('/api/maps/' + mapG1, jsonOpt('PUT', {
+        title: '分组测试文件甲',
+        data: { nodeData: { id: 'g1-root', topic: '分组甲根', expanded: true, children: [
+          { id: 'g1a', topic: '分组关键词甲一', note: '普通备注' },
+          { id: 'g1b', topic: '分组关键词甲二' },
+          { id: 'g1c', topic: '深层备注节点', note: longNote },
+        ] }, direction: 1 },
+        links: {},
+      }));
+      await mutApi('/api/maps/' + mapG2, jsonOpt('PUT', {
+        title: '分组测试文件乙',
+        data: { nodeData: { id: 'g2-root', topic: '分组乙根', expanded: true, children: [
+          { id: 'g2a', topic: '分组关键词乙一' },
+        ] }, direction: 1 },
+        links: {},
+      }));
+      p = await browser.newPage();
+      const perr = [];
+      p.on('pageerror', (e) => perr.push(String(e.message || e)));
+      await p.setViewport({ width: 1440, height: 900 });
+      await p.goto(`${mutBase}/?mapId=${mapG1}`, { waitUntil: 'domcontentloaded' });
+      await p.evaluate(() => { try { localStorage.removeItem('weave.searchScopes.v1'); localStorage.removeItem('weave.searchMapScope.v1'); localStorage.removeItem('weave.searchPresets.v1'); } catch { /* ignore */ } });
+      await p.reload({ waitUntil: 'domcontentloaded' });
+      await waitUntilReady(p, 4);
+      await p.click('#searchInput');
+      await p.evaluate(() => {
+        const i = document.getElementById('searchInput');
+        i.focus();
+        i.value = '分组关键词';
+        i.dispatchEvent(new Event('input', { bubbles: true }));
+      });
+      await p.waitForFunction(() => document.querySelectorAll('#searchResults .sf-group').length === 2, { timeout: 8000, polling: 100 });
+      const grouped = await p.evaluate(() => ({
+        head: document.querySelector('#searchResults .search-head .search-count')?.textContent || '',
+        groups: [...document.querySelectorAll('#searchResults .sf-group')].map((g) => ({
+          title: g.querySelector('.sf-name')?.textContent || '',
+          count: g.querySelector('.sf-count')?.textContent || '',
+          only: g.querySelector('.sf-only')?.textContent || '',
+          items: [...g.querySelectorAll('.search-item')].map((x) => x.querySelector('.si-topic-text')?.textContent || ''),
+        })),
+      }));
+      assert(/命中 2 个文件/.test(grouped.head), '顶部应提示命中 2 个文件：' + grouped.head);
+      assert(grouped.groups.length === 2, '应分成 2 个文件组：' + JSON.stringify(grouped.groups));
+      assert(/分组测试文件甲/.test(grouped.groups[0].title) && grouped.groups[0].count === '命中 3' && grouped.groups[0].items.length === 3, '甲组应有 3 条命中：' + JSON.stringify(grouped.groups[0]));
+      assert(/分组测试文件乙/.test(grouped.groups[1].title) && grouped.groups[1].count === '命中 1' && grouped.groups[1].items[0] === '分组关键词乙一', '乙组应有 1 条命中：' + JSON.stringify(grouped.groups[1]));
+      assert(grouped.groups[0].only === '只搜此文件', '组头应有「只搜此文件」按钮：' + grouped.groups[0].only);
+      // 折叠第一组 → 条目隐藏、键盘选中态自动跳到第二组的可见项
+      await p.evaluate(() => document.querySelectorAll('#searchResults .sf-group')[0]?.querySelector('.sf-toggle')?.click());
+      await sleep(200);
+      const folded = await p.evaluate(() => {
+        const g = document.querySelectorAll('#searchResults .sf-group')[0];
+        const firstItem = g.querySelector('.search-item');
+        const active = document.querySelector('#searchResults .search-item.active .si-topic-text')?.textContent || '';
+        return { collapsed: g.classList.contains('collapsed'), firstHidden: firstItem.offsetParent === null, active, aria: g.querySelector('.sf-toggle')?.getAttribute('aria-expanded') };
+      });
+      assert(folded.collapsed && folded.firstHidden && folded.aria === 'false', '折叠后第一组条目应隐藏：' + JSON.stringify(folded));
+      assert(folded.active === '分组关键词乙一', '折叠后键盘选中态应跳到可见的乙组结果：' + JSON.stringify(folded));
+      await p.keyboard.press('ArrowDown');
+      const afterArrow = await p.evaluate(() => document.querySelector('#searchResults .search-item.active .si-topic-text')?.textContent || '');
+      assert(afterArrow === '分组关键词乙一', '方向键不应选到被折叠隐藏的条目：' + afterArrow);
+      // 再展开
+      await p.evaluate(() => document.querySelectorAll('#searchResults .sf-group')[0]?.querySelector('.sf-toggle')?.click());
+      await sleep(200);
+      // 「只搜此文件」乙组 → 文件范围设为只搜乙，重搜只剩乙组
+      await p.evaluate(() => document.querySelectorAll('#searchResults .sf-group')[1]?.querySelector('.sf-only')?.click());
+      await p.waitForFunction(() => document.querySelectorAll('#searchResults .sf-group').length === 1, { timeout: 8000, polling: 100 });
+      const narrowed = await p.evaluate(() => ({
+        scopeCount: document.getElementById('searchScopeCount')?.textContent || '',
+        stored: localStorage.getItem('weave.searchMapScope.v1') || '',
+        groups: [...document.querySelectorAll('#searchResults .sf-group')].map((g) => g.querySelector('.sf-name')?.textContent || ''),
+        items: [...document.querySelectorAll('#searchResults .search-item')].map((x) => x.querySelector('.si-topic-text')?.textContent || ''),
+        onlyDisabled: !!document.querySelector('#searchResults .sf-only')?.disabled,
+        onlyText: document.querySelector('#searchResults .sf-only')?.textContent || '',
+      }));
+      assert(narrowed.scopeCount === '1文件' && narrowed.stored.includes(mapG2) && !narrowed.stored.includes(mapG1), '「只搜此文件」应把文件范围设为乙图：' + JSON.stringify(narrowed));
+      assert(narrowed.groups.length === 1 && /分组测试文件乙/.test(narrowed.groups[0]) && narrowed.items.join('|') === '分组关键词乙一', '只搜乙后结果应只剩乙图节点：' + JSON.stringify(narrowed));
+      assert(narrowed.onlyDisabled && narrowed.onlyText === '仅搜此文件', '已经是仅搜该文件时按钮应禁用并显示「仅搜此文件」：' + JSON.stringify(narrowed));
+      await p.evaluate(() => { try { localStorage.removeItem('weave.searchScopes.v1'); localStorage.removeItem('weave.searchMapScope.v1'); } catch { /* ignore */ } });
+      assert(perr.length === 0, '分组测试页报错：' + perr.slice(0, 2).join(' | '));
+      return '顶部命中 2 个文件 ✓ · 甲组命中 3 / 乙组命中 1 ✓ · 折叠后隐藏且键盘跳到可见项 ✓ · 只搜此文件仅剩乙图（1文件 / 按钮禁用）✓';
+    } finally {
+      await p?.evaluate(() => { try { localStorage.removeItem('weave.searchScopes.v1'); localStorage.removeItem('weave.searchMapScope.v1'); localStorage.removeItem('weave.searchPresets.v1'); } catch { /* ignore */ } }).catch(() => {});
+      await p?.close().catch(() => {});
+      await mutApi('/api/maps/' + mapG1, { method: 'DELETE' }).catch(() => {});
+      await mutApi('/api/maps/' + mapG2, { method: 'DELETE' }).catch(() => {});
+    }
+  });
+
+  await step('C77', '搜索命中定位：跳转后在节点正文高亮命中词（CSS Custom Highlight）并定位第一处；只命中备注时自动滚到右侧备注框的命中行；普通跳转清掉高亮', async () => {
+    const m = await mutApi('/api/maps', jsonOpt('POST', { title: '命中高亮测试图', folder: '' }));
+    const mapId = m.id;
+    const longNote = Array.from({ length: 30 }, (_, i) => (i === 24 ? '第25行 深层备注词 在这里' : `第${i + 1}行备注内容`)).join('\n');
+    let p = null;
+    try {
+      await mutApi('/api/maps/' + mapId, jsonOpt('PUT', {
+        title: '命中高亮测试图',
+        data: { nodeData: { id: 'hl-root', topic: '高亮根', expanded: true, children: [
+          { id: 'hl1', topic: '高亮目标词甲 中间文字 高亮目标词乙', note: '备注里的高亮目标词 也在' },
+          { id: 'hl2', topic: '只命中备注的节点', note: longNote },
+          { id: 'hl3', topic: '普通节点没有词' },
+        ] }, direction: 1 },
+        links: {},
+      }));
+      p = await browser.newPage();
+      const perr = [];
+      p.on('pageerror', (e) => perr.push(String(e.message || e)));
+      await p.setViewport({ width: 1440, height: 900 });
+      await p.goto(`${mutBase}/?mapId=${mapId}`, { waitUntil: 'domcontentloaded' });
+      await p.evaluate(() => { try { localStorage.removeItem('weave.searchScopes.v1'); localStorage.removeItem('weave.searchMapScope.v1'); } catch { /* ignore */ } });
+      await p.reload({ waitUntil: 'domcontentloaded' });
+      await waitUntilReady(p, 4);
+      const supportsHighlight = await p.evaluate(() => !!(window.CSS && CSS.highlights && typeof Highlight === 'function'));
+      await p.click('#searchInput');
+      await p.evaluate(() => {
+        const i = document.getElementById('searchInput');
+        i.focus();
+        i.value = '高亮目标词';
+        i.dispatchEvent(new Event('input', { bubbles: true }));
+      });
+      await p.waitForFunction(() => [...document.querySelectorAll('#searchResults .search-item')].some((x) => /高亮目标词甲/.test(x.textContent)), { timeout: 8000, polling: 100 });
+      await p.evaluate(() => {
+        const it = [...document.querySelectorAll('#searchResults .search-item')].find((x) => /高亮目标词甲/.test(x.textContent));
+        it?.click();
+      });
+      await p.waitForFunction(() => window.__mindlink?.state?.selectedNodeId === 'hl1', { timeout: 8000, polling: 100 });
+      await sleep(450);
+      const hlInfo = await p.evaluate(() => {
+        const chosen = document.querySelector('#map .me-tpc.selected');
+        const r = chosen?.getBoundingClientRect();
+        const box = document.getElementById('map')?.getBoundingClientRect();
+        return {
+          sel: window.__mindlink.state.selectedNodeId,
+          has: !!(window.CSS && CSS.highlights && CSS.highlights.has('weave-search-hit')),
+          ranges: (() => { try { return CSS.highlights.get('weave-search-hit')?.size || 0; } catch { return 0; } })(),
+          inView: r && box ? r.left < box.right && r.right > box.left && r.top < box.bottom && r.bottom > box.top : false,
+          popHidden: document.getElementById('searchResults').classList.contains('hidden'),
+        };
+      });
+      assert(hlInfo.sel === 'hl1' && hlInfo.popHidden, '点搜索结果应跳转并收起搜索：' + JSON.stringify(hlInfo));
+      if (supportsHighlight) {
+        assert(hlInfo.has && hlInfo.ranges >= 2, '跳转后应高亮节点正文里的命中词（两处）：' + JSON.stringify(hlInfo));
+      }
+      assert(hlInfo.inView, '跳转并定位命中后节点应在视口内：' + JSON.stringify(hlInfo));
+      // 普通跳转（不带命中词）清掉高亮
+      await p.evaluate(() => window.__mindlink.jumpTo(window.__mindlink.state.currentMapId, 'hl3'));
+      await sleep(400);
+      const cleared = await p.evaluate(() => ({
+        sel: window.__mindlink.state.selectedNodeId,
+        has: !!(window.CSS && CSS.highlights && CSS.highlights.has('weave-search-hit')),
+      }));
+      assert(cleared.sel === 'hl3' && !cleared.has, '普通跳转应清掉上一次的命中高亮：' + JSON.stringify(cleared));
+      // 只命中备注：搜「深层备注词」→ 跳到 hl2，右侧备注框滚到命中行附近
+      await p.click('#searchInput');
+      await p.evaluate(() => {
+        const i = document.getElementById('searchInput');
+        i.focus();
+        i.value = '深层备注词';
+        i.dispatchEvent(new Event('input', { bubbles: true }));
+      });
+      await p.waitForFunction(() => [...document.querySelectorAll('#searchResults .search-item')].some((x) => /只命中备注的节点/.test(x.textContent)), { timeout: 8000, polling: 100 });
+      await p.evaluate(() => {
+        const it = [...document.querySelectorAll('#searchResults .search-item')].find((x) => /只命中备注的节点/.test(x.textContent));
+        it?.click();
+      });
+      await p.waitForFunction(() => window.__mindlink?.state?.selectedNodeId === 'hl2', { timeout: 8000, polling: 100 });
+      await sleep(400);
+      const noteInfo = await p.evaluate(() => {
+        const ta = document.getElementById('nodeNote');
+        const lines = String(ta?.value || '').split('\n').length;
+        return { lines, scrollTop: ta?.scrollTop || 0, note: String(ta?.value || '').includes('深层备注词') };
+      });
+      assert(noteInfo.note && noteInfo.lines === 30 && noteInfo.scrollTop > 100, '备注命中应把右侧备注框滚到命中行附近：' + JSON.stringify(noteInfo));
+      assert(perr.length === 0, '命中定位测试页报错：' + perr.slice(0, 2).join(' | '));
+      return `正文高亮 ${hlInfo.ranges} 处${supportsHighlight ? '' : '（环境不支持 Highlight API，已跳过高亮断言）'} · 节点在视口内 ✓ · 普通跳转清除高亮 ✓ · 备注命中自动滚到第 25 行（scrollTop=${Math.round(noteInfo.scrollTop)}）✓`;
+    } finally {
+      await p?.evaluate(() => { try { localStorage.removeItem('weave.searchScopes.v1'); localStorage.removeItem('weave.searchMapScope.v1'); } catch { /* ignore */ } }).catch(() => {});
+      await p?.close().catch(() => {});
+      await mutApi('/api/maps/' + mapId, { method: 'DELETE' }).catch(() => {});
+    }
+  });
+
+  await step('C78', '搜索范围预设：把当前「字段 + 文件范围」存为预设、面板内一键应用 / 删除、刷新保留；应用后复选框与文件勾选同步、搜索按预设过滤', async () => {
+    const pa = await mutApi('/api/maps', jsonOpt('POST', { title: '预设测试图甲', folder: '' }));
+    const pb = await mutApi('/api/maps', jsonOpt('POST', { title: '预设测试图乙', folder: '' }));
+    const mapA = pa.id;
+    const mapB = pb.id;
+    let p = null;
+    try {
+      await mutApi('/api/maps/' + mapA, jsonOpt('PUT', {
+        title: '预设测试图甲',
+        data: { nodeData: { id: 'pa-root', topic: '预设甲根', expanded: true, children: [
+          { id: 'pa1', topic: '预设共同词甲节点', note: '预设共同词备注甲' },
+        ] }, direction: 1 },
+        links: {},
+      }));
+      await mutApi('/api/maps/' + mapB, jsonOpt('PUT', {
+        title: '预设测试图乙',
+        data: { nodeData: { id: 'pb-root', topic: '预设乙根', expanded: true, children: [
+          { id: 'pb1', topic: '预设共同词乙节点', note: '预设共同词备注乙' },
+        ] }, direction: 1 },
+        links: {},
+      }));
+      p = await browser.newPage();
+      const perr = [];
+      p.on('pageerror', (e) => perr.push(String(e.message || e)));
+      await p.setViewport({ width: 1440, height: 900 });
+      await p.goto(`${mutBase}/?mapId=${mapA}`, { waitUntil: 'domcontentloaded' });
+      await p.evaluate(() => { try { localStorage.removeItem('weave.searchScopes.v1'); localStorage.removeItem('weave.searchMapScope.v1'); localStorage.removeItem('weave.searchPresets.v1'); } catch { /* ignore */ } });
+      await p.reload({ waitUntil: 'domcontentloaded' });
+      await waitUntilReady(p, 1);
+      await p.click('#searchInput');
+      await sleep(150);
+      await p.click('#searchScopeBtn');
+      await p.waitForFunction(() => !document.getElementById('searchScopePop').classList.contains('hidden'), { timeout: 4000, polling: 100 });
+      const initial = await p.evaluate(() => {
+        const sec = document.querySelector('#searchScopePop .ss-presets');
+        return { has: !!sec, save: !!sec?.querySelector('.ss-preset-save'), empty: sec?.querySelector('.ss-preset-empty')?.textContent || '', chips: sec?.querySelectorAll('.ss-preset-chip').length || 0 };
+      });
+      assert(initial.has && initial.save && initial.chips === 0 && /还没有预设/.test(initial.empty), '搜索范围面板应显示「我的预设」区（初始为空）：' + JSON.stringify(initial));
+      // 构造范围：仅标题与原文 + 文件只勾乙图
+      await p.evaluate(() => [...document.querySelectorAll('#searchScopePop .ss-mini')].find((b) => /仅标题与原文/.test(b.textContent))?.click());
+      await sleep(200);
+      await p.evaluate(() => {
+        const f = document.querySelector('#searchScopePop .ss-file-filter');
+        f.focus();
+        f.value = '预设测试图乙';
+        f.dispatchEvent(new Event('input', { bubbles: true }));
+      });
+      await sleep(200);
+      await p.evaluate(() => {
+        const row = [...document.querySelectorAll('#searchScopePop .ss-file-item')].find((x) => x.querySelector('.ss-file-name')?.textContent === '预设测试图乙');
+        row?.querySelector('input')?.click();
+      });
+      await sleep(250);
+      const beforeSave = await p.evaluate(() => ({ count: document.getElementById('searchScopeCount')?.textContent || '', filter: document.querySelector('#searchScopePop .ss-file-filter')?.value || '', checked: [...document.querySelectorAll('#searchScopePop .ss-file-item input')].filter((b) => b.checked).length }));
+      assert(beforeSave.count === '1/7·1文件' && beforeSave.checked === 1 && beforeSave.filter === '预设测试图乙', '保存前应已是「仅标题 + 只勾乙图」：' + JSON.stringify(beforeSave));
+      // 存为预设 → 弹窗输入名称
+      await p.evaluate(() => document.querySelector('#searchScopePop .ss-preset-save')?.click());
+      await p.waitForFunction(() => !document.getElementById('libModal').classList.contains('hidden'), { timeout: 3000, polling: 100 });
+      await p.evaluate(() => {
+        const inp = document.querySelector('#libModalBody input');
+        if (inp) { inp.value = '只搜乙图标题'; inp.dispatchEvent(new Event('input', { bubbles: true })); }
+      });
+      await p.click('#libModalOk');
+      await sleep(400);
+      const saved = await p.evaluate(() => {
+        const raw = JSON.parse(localStorage.getItem('weave.searchPresets.v1') || '[]');
+        const chips = [...document.querySelectorAll('#searchScopePop .ss-preset-chip')].map((c) => ({ name: c.querySelector('.ss-preset-apply')?.textContent || '', active: c.classList.contains('active') }));
+        return { raw, chips, popOpen: !document.getElementById('searchScopePop').classList.contains('hidden') };
+      });
+      assert(saved.raw.length === 1 && saved.raw[0].name === '只搜乙图标题' && saved.raw[0].scopes.join(',') === 'topic' && saved.raw[0].maps.join(',') === mapB, '预设应保存字段与文件组合：' + JSON.stringify(saved.raw));
+      assert(saved.chips.length === 1 && saved.chips[0].name === '只搜乙图标题' && saved.chips[0].active && saved.popOpen, '保存后范围面板应重新打开并显示激活的预设 chip：' + JSON.stringify(saved));
+      // 恢复全部范围后，点预设 chip 一键切回
+      await p.evaluate(() => [...document.querySelectorAll('#searchScopePop .ss-actions .ss-mini')].find((b) => /全选/.test(b.textContent))?.click());
+      await sleep(200);
+      await p.evaluate(() => [...document.querySelectorAll('#searchScopePop .ss-file-tools .ss-mini')].find((b) => b.textContent === '全部文件')?.click());
+      await sleep(250);
+      const restored = await p.evaluate(() => ({ count: document.getElementById('searchScopeCount')?.textContent || '', chipActive: !!document.querySelector('#searchScopePop .ss-preset-chip.active') }));
+      assert(restored.count === '全部' && !restored.chipActive, '恢复全部范围后预设应为未激活：' + JSON.stringify(restored));
+      await p.evaluate(() => document.querySelector('#searchScopePop .ss-preset-apply')?.click());
+      await sleep(450);
+      const applied = await p.evaluate(() => ({
+        count: document.getElementById('searchScopeCount')?.textContent || '',
+        scopes: [...document.querySelectorAll('#searchScopePop input[data-scope]')].filter((b) => b.checked).map((b) => b.dataset.scope),
+        files: [...document.querySelectorAll('#searchScopePop .ss-file-item')].filter((x) => x.querySelector('input')?.checked).map((x) => x.querySelector('.ss-file-name')?.textContent || ''),
+        chipActive: !!document.querySelector('#searchScopePop .ss-preset-chip.active'),
+        scopesStore: localStorage.getItem('weave.searchScopes.v1') || '',
+        mapsStore: localStorage.getItem('weave.searchMapScope.v1') || '',
+      }));
+      assert(applied.count === '1/7·1文件' && applied.scopes.join(',') === 'topic' && applied.files.join('|') === '预设测试图乙' && applied.chipActive, '应用预设应同步复选框与文件勾选：' + JSON.stringify(applied));
+      assert(/"topic"/.test(applied.scopesStore) && applied.mapsStore.includes(mapB), '应用预设应写回 localStorage：' + JSON.stringify(applied));
+      // 搜索按预设过滤：标题命中乙，备注词（只有备注命中）不命中，甲不命中
+      const setQuery = async (q) => {
+        await p.evaluate((val) => {
+          const i = document.getElementById('searchInput');
+          i.focus();
+          i.value = val;
+          i.dispatchEvent(new Event('input', { bubbles: true }));
+        }, q);
+        await sleep(550);
+        return p.evaluate(() => [...document.querySelectorAll('#searchResults .search-item')].filter((x) => !x.classList.contains('search-empty')).map((x) => x.textContent.replace(/\s+/g, ' ').trim()));
+      };
+      const hitTitle = await setQuery('预设共同词');
+      assert(hitTitle.length === 1 && /预设共同词乙节点/.test(hitTitle[0]), '应用预设后搜索应只命中乙图标题：' + JSON.stringify(hitTitle));
+      const hitNote = await setQuery('预设共同词备注乙');
+      assert(hitNote.length === 0, '预设只含标题范围时不应命中备注：' + JSON.stringify(hitNote));
+      // 刷新后预设保留，且因 localStorage 范围仍是该预设 → chip 仍激活
+      await p.reload({ waitUntil: 'domcontentloaded' });
+      await waitUntilReady(p, 1);
+      await sleep(300);
+      await p.click('#searchScopeBtn');
+      await p.waitForFunction(() => !document.getElementById('searchScopePop').classList.contains('hidden'), { timeout: 4000, polling: 100 });
+      const afterReload = await p.evaluate(() => ({ chips: [...document.querySelectorAll('#searchScopePop .ss-preset-chip')].map((c) => ({ name: c.querySelector('.ss-preset-apply')?.textContent || '', active: c.classList.contains('active') })) }));
+      assert(afterReload.chips.length === 1 && afterReload.chips[0].name === '只搜乙图标题' && afterReload.chips[0].active, '刷新后预设应保留且匹配当前范围：' + JSON.stringify(afterReload));
+      // 删除预设
+      await p.evaluate(() => document.querySelector('#searchScopePop .ss-preset-del')?.click());
+      await sleep(250);
+      const afterDel = await p.evaluate(() => ({ raw: JSON.parse(localStorage.getItem('weave.searchPresets.v1') || '[]'), chips: document.querySelectorAll('#searchScopePop .ss-preset-chip').length, empty: !!document.querySelector('#searchScopePop .ss-preset-empty') }));
+      assert(afterDel.raw.length === 0 && afterDel.chips === 0 && afterDel.empty, '删除预设后应清空并显示空提示：' + JSON.stringify(afterDel));
+      await p.evaluate(() => { try { localStorage.removeItem('weave.searchScopes.v1'); localStorage.removeItem('weave.searchMapScope.v1'); localStorage.removeItem('weave.searchPresets.v1'); } catch { /* ignore */ } });
+      assert(perr.length === 0, '预设测试页报错：' + perr.slice(0, 2).join(' | '));
+      return '我的预设区 ✓ · 保存字段+文件组合（1/7·1文件）✓ · 一键应用同步复选与搜索 ✓ · 刷新保留且激活态正确 ✓ · 删除清空 ✓';
+    } finally {
+      await p?.evaluate(() => { try { localStorage.removeItem('weave.searchScopes.v1'); localStorage.removeItem('weave.searchMapScope.v1'); localStorage.removeItem('weave.searchPresets.v1'); } catch { /* ignore */ } }).catch(() => {});
+      await p?.close().catch(() => {});
+      await mutApi('/api/maps/' + mapA, { method: 'DELETE' }).catch(() => {});
+      await mutApi('/api/maps/' + mapB, { method: 'DELETE' }).catch(() => {});
+    }
+  });
+
   beginGroup('D. 真实库只读：Maya汇总 媒体卡片与文档预览（浏览器）');
   await step('D1', '真实 Maya汇总：文档单元格 / 视频卡片 / 图片节点渲染', async () => {
     const mediaMapMeta = pick('', 'Maya汇总');

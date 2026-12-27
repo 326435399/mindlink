@@ -3214,7 +3214,7 @@ async function fetchMapRecord(mapId, { force = false } = {}) {
 }
 
 // ---------------- 打开 / 跳转 / 历史 ----------------
-async function openMap(mapId, { nodeId = null, pushHistory = true, focus = false, syncLibFolder = true, fromMapId = null } = {}) {
+async function openMap(mapId, { nodeId = null, pushHistory = true, focus = false, syncLibFolder = true, fromMapId = null, hitTerms = null } = {}) {
   try {
     const flushed = await flushSave();
     if (!flushed.ok) {
@@ -3235,6 +3235,7 @@ async function openMap(mapId, { nodeId = null, pushHistory = true, focus = false
     }
     const rec = await fetchMapRecord(mapId);
     if (state.currentMapId !== rec.id) clearTextUndoHistory();
+    clearSearchHitHighlight();
     state.currentMapId = rec.id;
     state.jumpFrom = fromMapId && fromMapId !== rec.id ? fromMapId : null;
     state.title = rec.title;
@@ -3270,6 +3271,7 @@ async function openMap(mapId, { nodeId = null, pushHistory = true, focus = false
         el.classList.add('pulse');
         setTimeout(() => el.classList.remove('pulse'), 1800);
         renderInspector();
+        if (Array.isArray(hitTerms) && hitTerms.length) applySearchHitHighlight(el, hitTerms, { scroll: true });
       } else {
         showInspectorEmpty();
       }
@@ -3341,13 +3343,15 @@ function ensureNodeInView(el) {
   }
 }
 
-async function jumpTo(mapId, nodeId) {
+async function jumpTo(mapId, nodeId, opts = {}) {
   if (!mapId || !nodeId) return false;
+  const hitTerms = Array.isArray(opts?.hitTerms) ? opts.hitTerms : null;
   syncHistoryCurrent();
   if (mapId !== state.currentMapId) {
-    const ok = await openMap(mapId, { nodeId, pushHistory: true, focus: true, fromMapId: state.currentMapId });
+    const ok = await openMap(mapId, { nodeId, pushHistory: true, focus: true, fromMapId: state.currentMapId, hitTerms });
     return ok !== false;
   }
+  clearSearchHitHighlight();
   // 同一张图：目标可能在折叠的分支里 → 先沿路径增量展开（快，不重建整图）；失败再退回整图重挂
   let el = revealNodeInPlace(nodeId);
   if (!el) {
@@ -3370,9 +3374,106 @@ async function jumpTo(mapId, nodeId) {
   el.classList.add('pulse');
   setTimeout(() => el.classList.remove('pulse'), 1800);
   renderInspector();
+  if (hitTerms?.length) applySearchHitHighlight(el, hitTerms, { scroll: true });
   pushHistoryEntry({ mapId, nodeId });
   syncImageResizer();
   return true;
+}
+
+// ---------------- 搜索命中定位：跳转后在节点正文里高亮命中的词，并把第一处滚到视口中央 ----------------
+// 用 CSS Custom Highlight API（不改节点 DOM，不与富文本 / 行内链接 / 观察器打架）；不支持时退化为只在右侧备注定位。
+let searchHitHighlightTimer = 0;
+function clearSearchHitHighlight() {
+  clearTimeout(searchHitHighlightTimer);
+  try { window.CSS?.highlights?.delete('weave-search-hit'); } catch { /* ignore */ }
+}
+function highlightTermsOf(q) {
+  const raw = String(q || '').trim();
+  if (!raw) return [];
+  const out = [];
+  const re = /"([^"]+)"|(\S+)/g;
+  let m;
+  while ((m = re.exec(raw))) {
+    let t = m[1] || m[2] || '';
+    if (!m[1]) {
+      if (/^(OR|AND)$/i.test(t)) continue;
+      if (t.startsWith('-')) continue;
+      if (/^[a-z]+:/i.test(t)) t = t.replace(/^[a-z]+:/i, '');
+    }
+    t = t.trim();
+    if (t) out.push(t);
+  }
+  return [...new Set(out)].slice(0, 8);
+}
+function noteHitScroll(node, terms) {
+  if (!node || !els.nodeNote) return;
+  const note = String(node.note || '');
+  if (!note) return;
+  const lower = note.toLowerCase();
+  let idx = -1;
+  for (const t of terms) {
+    const i = lower.indexOf(String(t).toLowerCase());
+    if (i >= 0 && (idx < 0 || i < idx)) idx = i;
+  }
+  if (idx < 0) return;
+  // 估算命中所在行，把右侧备注框滚到那行附近（不夺焦点）
+  const line = note.slice(0, idx).split('\n').length - 1;
+  const lh = parseFloat(getComputedStyle(els.nodeNote).lineHeight) || 20;
+  const target = Math.max(0, line * lh - els.nodeNote.clientHeight / 2 + lh);
+  try { els.nodeNote.scrollTop = target; } catch { /* ignore */ }
+}
+function applySearchHitHighlight(el, terms, { scroll = true } = {}) {
+  clearSearchHitHighlight();
+  if (!el) return;
+  const list = [...new Set((Array.isArray(terms) ? terms : []).map((t) => String(t || '').trim().toLowerCase()).filter(Boolean))];
+  if (!list.length) return;
+  const node = el.nodeObj;
+  noteHitScroll(node, list);
+  const textEl = el.querySelector(':scope > .text') || el;
+  const ranges = [];
+  const walker = document.createTreeWalker(textEl, NodeFilter.SHOW_TEXT);
+  let firstRange = null;
+  let n;
+  while ((n = walker.nextNode())) {
+    const str = n.nodeValue || '';
+    const lower = str.toLowerCase();
+    for (const term of list) {
+      let from = 0;
+      while (term) {
+        const i = lower.indexOf(term, from);
+        if (i < 0) break;
+        const range = document.createRange();
+        range.setStart(n, i);
+        range.setEnd(n, i + term.length);
+        ranges.push(range);
+        if (!firstRange) firstRange = range;
+        from = i + term.length;
+      }
+    }
+  }
+  if (!ranges.length) return;
+  try {
+    if (window.CSS && CSS.highlights && typeof Highlight === 'function') {
+      const hl = new Highlight();
+      for (const r of ranges) hl.add(r);
+      CSS.highlights.set('weave-search-hit', hl);
+    }
+  } catch { /* ignore */ }
+  if (scroll && firstRange) {
+    requestAnimationFrame(() => {
+      try {
+        const rect = firstRange.getBoundingClientRect();
+        const box = els.map.getBoundingClientRect();
+        if (!rect.width || !box.width) return;
+        const tr = readCanvasView();
+        const dx = box.left + box.width / 2 - (rect.left + rect.width / 2);
+        const dy = box.top + box.height * 0.42 - (rect.top + rect.height / 2);
+        applyCanvasView((tr.x || 0) + dx, (tr.y || 0) + dy, mind?.scaleVal || tr.scale || 1);
+      } catch { /* ignore */ }
+    });
+  }
+  clearTimeout(searchHitHighlightTimer);
+  searchHitHighlightTimer = setTimeout(clearSearchHitHighlight, 9000);
 }
 
 // 聚焦：把某个节点放大到「看得清」的尺度并居中（参考窗口默认用它；主窗口按 F 触发）
@@ -9112,6 +9213,65 @@ function renderSearchScopePop() {
   hint.className = 'ss-hint ss-main-hint';
   head.appendChild(hint);
   pop.appendChild(head);
+
+  // 我的预设：把「字段 + 文件」范围组合存下来一键切换
+  {
+    const presets = loadSearchPresets();
+    const psec = make('div', 'ss-presets');
+    const phead = make('div', 'ss-head ss-presets-head');
+    const pIco = document.createElement('span');
+    pIco.appendChild(wi('bookmark', 'no-mr'));
+    phead.appendChild(pIco);
+    phead.appendChild(document.createTextNode('我的预设（字段 + 文件范围一键切换）'));
+    const saveBtn = document.createElement('button');
+    saveBtn.type = 'button';
+    saveBtn.className = 'ss-mini ss-preset-save';
+    saveBtn.textContent = '存为预设…';
+    saveBtn.title = '把当前勾选的字段范围 + 文件范围保存成一个预设，以后一键切回来';
+    saveBtn.addEventListener('click', (e) => {
+      e.preventDefault();
+      e.stopPropagation();
+      promptSaveSearchPreset().catch(() => {});
+    });
+    phead.appendChild(saveBtn);
+    psec.appendChild(phead);
+    if (presets.length) {
+      const chips = make('div', 'ss-preset-list');
+      for (const pr of presets) {
+        const chip = make('span', 'ss-preset-chip' + (presetMatchesCurrent(pr) ? ' active' : ''));
+        chip.dataset.presetId = pr.id;
+        chip.title = `${pr.name}：${describeSearchPreset(pr)}（点名称应用；× 删除）`;
+        const applyBtn = document.createElement('button');
+        applyBtn.type = 'button';
+        applyBtn.className = 'ss-preset-apply';
+        applyBtn.textContent = pr.name;
+        applyBtn.dataset.presetApply = pr.id;
+        applyBtn.addEventListener('click', (e) => {
+          e.preventDefault();
+          e.stopPropagation();
+          applySearchPreset(pr.id);
+        });
+        const delBtn = document.createElement('button');
+        delBtn.type = 'button';
+        delBtn.className = 'ss-preset-del';
+        delBtn.textContent = '×';
+        delBtn.dataset.presetDel = pr.id;
+        delBtn.title = `删除预设「${pr.name}」`;
+        delBtn.addEventListener('click', (e) => {
+          e.preventDefault();
+          e.stopPropagation();
+          deleteSearchPreset(pr.id);
+        });
+        chip.append(applyBtn, delBtn);
+        chips.appendChild(chip);
+      }
+      psec.appendChild(chips);
+    } else {
+      psec.appendChild(make('div', 'ss-preset-empty', '还没有预设：先勾好字段 / 文件范围，再点右上「存为预设…」'));
+    }
+    pop.appendChild(psec);
+  }
+
   const list = document.createElement('div');
   list.className = 'ss-list';
   for (const sc of SEARCH_SCOPES) {
@@ -9261,6 +9421,99 @@ function toggleSearchScopePop() {
   else closeSearchScopePop();
 }
 
+// ---------- 搜索范围预设（保存「字段 + 文件」组合，一键切换；本机 localStorage 持久化） ----------
+const SEARCH_PRESET_KEY = 'weave.searchPresets.v1';
+const SEARCH_PRESET_MAX = 20;
+function loadSearchPresets() {
+  try {
+    const arr = JSON.parse(localStorage.getItem(SEARCH_PRESET_KEY) || '[]');
+    if (!Array.isArray(arr)) return [];
+    return arr.filter((p) => p && typeof p.name === 'string' && p.name.trim()).map((p) => ({
+      id: String(p.id || ('p' + Math.random().toString(36).slice(2, 8))),
+      name: String(p.name).trim().slice(0, 30),
+      scopes: Array.isArray(p.scopes) ? p.scopes.filter((k) => SEARCH_SCOPES.some((s) => s.key === k)) : [],
+      maps: Array.isArray(p.maps) ? p.maps.filter((x) => typeof x === 'string' && x) : [],
+      at: Number(p.at) || 0,
+    })).slice(0, SEARCH_PRESET_MAX);
+  } catch { return []; }
+}
+function saveSearchPresets(list) {
+  try { localStorage.setItem(SEARCH_PRESET_KEY, JSON.stringify(list.slice(0, SEARCH_PRESET_MAX))); } catch { /* ignore */ }
+}
+function describeSearchPreset(p) {
+  const sc = Array.isArray(p.scopes) ? p.scopes : [];
+  const mp = Array.isArray(p.maps) ? p.maps : [];
+  const fieldText = sc.length >= SEARCH_SCOPES.length ? '全部字段' : `字段 ${sc.length}/${SEARCH_SCOPES.length}`;
+  let fileText = '全部文件';
+  if (mp.length) {
+    const titles = mp.map((id) => state.maps?.find?.((m) => m.id === id)?.title || '').filter(Boolean);
+    fileText = mp.length <= 2 && titles.length === mp.length ? titles.join('、') : `${mp.length} 个文件`;
+  }
+  return `${fieldText} · ${fileText}`;
+}
+function presetMatchesCurrent(p) {
+  const sc = new Set(Array.isArray(p.scopes) && p.scopes.length ? p.scopes : SEARCH_SCOPES.map((s) => s.key));
+  const curSc = loadSearchScopes();
+  if (sc.size !== curSc.size || [...sc].some((k) => !curSc.has(k))) return false;
+  const mp = new Set(p.maps || []);
+  const curMp = loadSearchMapIds();
+  if (mp.size !== curMp.size || [...mp].some((id) => !curMp.has(id))) return false;
+  return true;
+}
+function applySearchPreset(id) {
+  const p = loadSearchPresets().find((x) => x.id === id);
+  if (!p) { toast('预设不存在（可能已删除）', 2200); return; }
+  const known = new Set((state.maps || []).map((m) => m.id));
+  const validScopes = p.scopes.filter((k) => SEARCH_SCOPES.some((s) => s.key === k));
+  searchScopes = new Set(validScopes.length ? validScopes : SEARCH_SCOPES.map((s) => s.key));
+  saveSearchScopes();
+  const validMaps = p.maps.filter((mid) => known.has(mid));
+  searchMapIds = new Set(validMaps);
+  saveSearchMapIds();
+  updateSearchScopeButton();
+  if (els.searchScopePop) renderSearchScopePop();
+  rerunSearchForScope();
+  const dropped = p.maps.length - validMaps.length;
+  toast(`已应用预设「${p.name}」` + (dropped ? `（${dropped} 个文件已不存在，已忽略）` : ''), 2400);
+}
+function deleteSearchPreset(id) {
+  const p = loadSearchPresets().find((x) => x.id === id);
+  if (!p) return;
+  saveSearchPresets(loadSearchPresets().filter((x) => x.id !== id));
+  toast(`已删除预设「${p.name}」`, 2000);
+  if (els.searchScopePop) renderSearchScopePop();
+}
+async function promptSaveSearchPreset() {
+  const scopes = [...loadSearchScopes()];
+  const maps = [...loadSearchMapIds()];
+  const defName = `预设 ${loadSearchPresets().length + 1}`;
+  const name = await libAskText({
+    title: '保存搜索范围预设',
+    label: '预设名称',
+    value: defName,
+    placeholder: '例如：只搜学习梳理图',
+    hint: `当前范围：字段 ${scopes.length >= SEARCH_SCOPES.length ? '全部 7 项' : scopes.length + '/' + SEARCH_SCOPES.length} 项 · 文件 ${maps.length ? maps.length + ' 个' : '全部文件'}。保存后可在搜索范围面板里一键切换。`,
+    okText: '保存预设',
+    required: true,
+  });
+  // 弹窗（在 .search-wrap 外）的点击会触发「点外面收搜索」：结束后恢复搜索范围面板
+  const reopen = () => {
+    if (!els.searchScopePop) return;
+    renderSearchScopePop();
+    els.searchScopePop.classList.remove('hidden');
+    els.searchScopeBtn?.classList.add('open');
+    syncSearchPop();
+  };
+  if (!name || !String(name).trim()) { reopen(); return; }
+  const clean = String(name).trim().slice(0, 30);
+  const list = loadSearchPresets().filter((p) => p.name !== clean);
+  list.unshift({ id: 'p' + Date.now().toString(36) + Math.random().toString(36).slice(2, 5), name: clean, scopes, maps, at: Date.now() });
+  saveSearchPresets(list);
+  reopen();
+  updateSearchScopeButton();
+  toast(`已保存搜索预设「${clean}」（范围面板顶部可一键切换）`, 2800);
+}
+
 function searchTermsOf(q) {
   return [...new Set(String(q || '').toLowerCase().split(/\s+/).filter(Boolean))];
 }
@@ -9312,10 +9565,24 @@ function resetSearchEntries(kind = '') {
   searchListKind = kind;
 }
 
+function searchEntryVisible(entry) {
+  const el = entry?.el;
+  if (!el || !el.isConnected) return false;
+  if (el.closest('.sf-group.collapsed')) return false; // 所在文件组被折叠 → 键盘跳过
+  // 结果刚渲染、弹层还未去掉 hidden 时没有布局盒（首次 setSearchActive(0) 时）：只按折叠组判断
+  if (els.searchResults?.classList.contains('hidden')) return true;
+  try { return el.getClientRects().length > 0; } catch { return true; }
+}
 function setSearchActive(idx) {
   if (!searchEntries.length) { searchActiveIndex = -1; return; }
   const n = searchEntries.length;
-  const next = ((idx % n) + n) % n;
+  const target = ((idx % n) + n) % n;
+  let next = -1;
+  for (let k = 0; k < n; k += 1) {
+    const i = (target + k) % n;
+    if (searchEntryVisible(searchEntries[i])) { next = i; break; }
+  }
+  if (next < 0) { searchActiveIndex = -1; searchEntries.forEach((entry) => entry.el.classList.remove('active')); return; }
   searchEntries.forEach((entry, i) => entry.el.classList.toggle('active', i === next));
   searchActiveIndex = next;
   try { searchEntries[next].el.scrollIntoView({ block: 'nearest' }); } catch { /* ignore */ }
@@ -9391,6 +9658,7 @@ async function runGlobalSearch() {
     // 文件夹 / 网页链接资源命中单独成组（不受 100 条标题命中上限影响）→ 节点主列表里不再重复显示
     const regular = results.filter((r) => r.field !== 'folder' && r.field !== 'link');
     const total = folders.length + links.length + regular.length;
+    const hitTerms = highlightTermsOf(q);
     if (!total) {
       const item = make('div', 'search-item search-empty');
       const mapsActive = loadSearchMapIds().size > 0;
@@ -9399,8 +9667,19 @@ async function runGlobalSearch() {
         : '没有找到匹配的节点（可以试更短的关键词，或用空格分开多个词；也支持 tag:标签 · in:图名 · -排除 · "短语" · OR）'));
       els.searchResults.appendChild(item);
     } else {
+      // 普通结果按文件分组：每文件一组（可折叠 / 命中数 / 只搜此文件）
+      const fileBuckets = new Map();
+      for (const r of regular) {
+        const key = r.mapId || r.mapTitle || '';
+        let g = fileBuckets.get(key);
+        if (!g) { g = { mapId: r.mapId || '', mapTitle: r.mapTitle || '（未知文件）', items: [] }; fileBuckets.set(key, g); }
+        g.items.push(r);
+      }
+      const fileGroups = [...fileBuckets.values()].sort((a, b) => b.items.length - a.items.length || String(a.mapTitle).localeCompare(String(b.mapTitle), 'zh-CN'));
       const head = make('div', 'search-head');
-      head.appendChild(make('span', 'search-count', `找到 ${total}${(results.length >= 100 || folders.length >= 20 || links.length >= 20) ? '+' : ''} 个节点`));
+      const countLabel = `找到 ${total}${(results.length >= 100 || folders.length >= 20 || links.length >= 20) ? '+' : ''} 个节点`
+        + (fileGroups.length ? ` · 命中 ${fileGroups.length} 个文件` : '');
+      head.appendChild(make('span', 'search-count', countLabel));
       head.appendChild(make('span', 'search-keys', '↑↓选择 · Enter 打开 · Shift+Enter 新窗 · Alt+Enter 指定窗口'));
       els.searchResults.appendChild(head);
       const afterHitPick = () => {
@@ -9414,7 +9693,7 @@ async function runGlobalSearch() {
         afterHitPick();
         if (sendRef) showTargetInRefWindow(r.mapId, r.nodeId, r.topic || '');
         else if (shiftKey) openRefWindow({ mapId: r.mapId, nodeId: r.nodeId });
-        else jumpTo(r.mapId, r.nodeId);
+        else jumpTo(r.mapId, r.nodeId, { hitTerms });
       };
       const bindSearchHit = (item, r) => {
         item.draggable = false;
@@ -9521,7 +9800,7 @@ async function runGlobalSearch() {
         });
         els.searchResults.appendChild(group);
       }
-      regular.forEach((r) => {
+      const buildRegularItem = (container, r) => {
         const item = make('div', 'search-item');
         item.setAttribute('role', 'option');
         const title = make('div', 'si-topic');
@@ -9540,9 +9819,62 @@ async function runGlobalSearch() {
           appendHighlighted(snippet, r.snippet, terms);
           item.appendChild(snippet);
         }
-        els.searchResults.appendChild(item);
+        container.appendChild(item);
         bindSearchHit(item, r);
-      });
+      };
+      for (const g of fileGroups) {
+        const group = make('div', 'sf-group');
+        group.dataset.mapId = g.mapId || '';
+        group.dataset.mapTitle = g.mapTitle;
+        const headRow = make('div', 'sf-head');
+        const toggle = document.createElement('button');
+        toggle.type = 'button';
+        toggle.className = 'sf-toggle';
+        toggle.title = '点击折叠 / 展开这个文件的命中结果';
+        toggle.setAttribute('aria-expanded', 'true');
+        const caret = make('span', 'sf-caret', '▾');
+        const nameEl = make('span', 'sf-name');
+        nameEl.appendChild(wi('folder', 'no-mr'));
+        nameEl.appendChild(document.createTextNode(' ' + g.mapTitle));
+        const folderOfMap = g.mapId ? (state.maps?.find?.((m) => m.id === g.mapId)?.folder || '') : '';
+        if (folderOfMap) nameEl.appendChild(make('span', 'sf-folder', ' · ' + folderOfMap));
+        const cnt = make('span', 'sf-count', `命中 ${g.items.length}`);
+        toggle.append(caret, nameEl, cnt);
+        headRow.appendChild(toggle);
+        const onlyBtn = document.createElement('button');
+        onlyBtn.type = 'button';
+        onlyBtn.className = 'sf-only';
+        const scopedIds = loadSearchMapIds();
+        const alreadyOnly = Boolean(g.mapId) && scopedIds.size === 1 && scopedIds.has(g.mapId);
+        onlyBtn.textContent = alreadyOnly ? '仅搜此文件' : '只搜此文件';
+        onlyBtn.disabled = alreadyOnly || !g.mapId;
+        onlyBtn.title = alreadyOnly ? '当前搜索范围已经只包含这个文件' : `把搜索文件范围设为只搜「${g.mapTitle}」并重新搜索`;
+        onlyBtn.addEventListener('click', (e) => {
+          e.preventDefault();
+          e.stopPropagation();
+          if (!g.mapId) return;
+          searchMapIds = new Set([g.mapId]);
+          saveSearchMapIds();
+          updateSearchScopeButton();
+          if (els.searchScopePop && !els.searchScopePop.classList.contains('hidden')) renderSearchScopePop();
+          rerunSearchForScope();
+          toast(`搜索范围已设为只搜「${g.mapTitle}」`, 2200);
+        });
+        headRow.appendChild(onlyBtn);
+        group.appendChild(headRow);
+        const itemsBox = make('div', 'sf-items');
+        for (const r of g.items) buildRegularItem(itemsBox, r);
+        group.appendChild(itemsBox);
+        toggle.addEventListener('click', () => {
+          const folded = group.classList.toggle('collapsed');
+          toggle.setAttribute('aria-expanded', String(!folded));
+          caret.textContent = folded ? '▸' : '▾';
+          // 折叠后若当前键盘选中项被隐藏，自动把选中态移到下一个可见项
+          const activeEntry = searchEntries[searchActiveIndex];
+          if (folded && activeEntry && itemsBox.contains(activeEntry.el)) setSearchActive(Math.max(0, searchActiveIndex));
+        });
+        els.searchResults.appendChild(group);
+      }
       setSearchActive(0); // 默认高亮第一条，直接按 Enter 即可打开
     }
     els.searchResults.classList.remove('hidden');
