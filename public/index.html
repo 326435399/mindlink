@@ -46,6 +46,7 @@
           <button id="quickNext" class="quick-arrow quick-next hidden" type="button" title="向右滚动快捷访问"><span class="wi wi-forward no-mr"></span></button>
         </div>
         <div class="actions actions-menu">
+          <button id="btnFav" class="btn fav-btn" type="button" title="全局收藏：跨文件收藏常看的节点（所有知识图谱的都有）；单击打开列表：单击跳转 · Shift+单击新开参考窗口 · Alt+单击在指定窗口显示 · 右键改名 / 复制链接 / 移除"><span class="wi wi-sparkle"></span>收藏<span id="favCount" class="fav-count"></span></button>
           <button id="btnFile" class="btn" title="文件：新建 / 打开 / 导入 XMind / 保存 / 另存为 .lcyx">文件 ▾</button>
           <button id="btnSwapWin" class="btn" type="button" title="和参考窗口交换显示：把本窗口与参考窗口正在看的图谱 / 节点互换（只有一个参考窗口时直接交换；有多个时弹出选择）"><span class="wi wi-swap"></span>切换窗口</button>
           <button id="btnTemplate" class="btn" title="模板：常用模板快速新建 / 把当前 Weave 保存为自定义模板">模板 ▾</button>
@@ -98,6 +99,15 @@
               <div id="emptyState" class="empty-state">
                 <div class="empty-title">还没有打开 Weave</div>
                 <div class="empty-sub">左侧选一份 Weave，或点右上角「新建 / 导入 XMind」</div>
+              </div>
+              <div id="multiBar" class="multi-bar hidden" role="toolbar" aria-label="多选批量操作">
+                <span class="mb-count">已选 0 个节点</span>
+                <span class="mb-sep"></span>
+                <button class="mb-btn" type="button" data-mb="tag"><span class="wi wi-tag"></span>加标签</button>
+                <button class="mb-btn" type="button" data-mb="link"><span class="wi wi-link"></span>链接到另一窗口选中节点</button>
+                <button class="mb-btn" type="button" data-mb="move"><span class="wi wi-swap"></span>移到…</button>
+                <button class="mb-btn mb-danger" type="button" data-mb="delete"><span class="wi wi-trash"></span>删除</button>
+                <button class="mb-btn mb-close" type="button" data-mb="clear" title="取消多选（Esc）">×</button>
               </div>
             </main>
           </div>

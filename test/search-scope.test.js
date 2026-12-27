@@ -118,10 +118,12 @@ test('搜索文件范围：maps 只返回所选文件，可与 fields 叠加；f
     links: {},
   });
   const hitIds = (q, opts) => vault.searchDetailed(q, opts).results.map((r) => r.mapId + ':' + r.nodeId).sort();
+  // 两张图的随机 id 大小不定，期望值也要按同样规则排序（否则测试会随机失败）
+  const bothBanana = [`${id}:a`, `${meta2.id}:b1`].sort();
   // 不传 maps / 空 maps = 全部文件
-  assert.deepEqual(hitIds('香蕉'), [`${id}:a`, `${meta2.id}:b1`]);
-  assert.deepEqual(hitIds('香蕉', { maps: '' }), [`${id}:a`, `${meta2.id}:b1`]);
-  assert.deepEqual(hitIds('香蕉', { maps: [id, meta2.id] }), [`${id}:a`, `${meta2.id}:b1`]);
+  assert.deepEqual(hitIds('香蕉'), bothBanana);
+  assert.deepEqual(hitIds('香蕉', { maps: '' }), bothBanana);
+  assert.deepEqual(hitIds('香蕉', { maps: [id, meta2.id] }), bothBanana);
   // 只搜指定文件
   assert.deepEqual(hitIds('香蕉', { maps: id }), [`${id}:a`]);
   assert.deepEqual(hitIds('香蕉', { maps: meta2.id }), [`${meta2.id}:b1`]);
@@ -151,7 +153,7 @@ test('搜索文件范围：maps 只返回所选文件，可与 fields 叠加；f
   // 缓存隔离：默认 / 不同文件 / 不同字段组合互不串
   assert.deepEqual(hitIds('香蕉', { maps: id }), [`${id}:a`]);
   assert.deepEqual(hitIds('香蕉', { maps: meta2.id }), [`${meta2.id}:b1`]);
-  assert.deepEqual(hitIds('香蕉'), [`${id}:a`, `${meta2.id}:b1`]);
+  assert.deepEqual(hitIds('香蕉'), bothBanana);
   assert.ok(vault._searchCache.has('香蕉'), '全部范围 + 全部文件应沿用 raw 缓存键');
 });
 

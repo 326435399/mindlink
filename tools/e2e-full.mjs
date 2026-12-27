@@ -9796,6 +9796,441 @@ async function main() {
     }
   });
 
+  await step('C85', '书签统一 Alt+单击 / 右键「在指定窗口显示」：Alt+单击书签 chip 刷新已打开的参考窗口（主窗口不跳转）；没有参考窗口时新开一个；书签右键菜单有「在指定窗口显示」「收藏到全局收藏」', async () => {
+    const m = await mutApi('/api/maps', jsonOpt('POST', { title: '书签指定窗口测试图', folder: '' }));
+    const mapId = m.id;
+    let p = null, ref = null, refNew = null;
+    try {
+      await mutApi('/api/maps/' + mapId, jsonOpt('PUT', {
+        title: '书签指定窗口测试图',
+        data: { nodeData: { id: 'br', topic: '书签根', expanded: true, children: [
+          { id: 'b1', topic: '书签目标一' },
+          { id: 'b2', topic: '书签目标二' },
+          { id: 'b3', topic: '书签目标三' },
+        ] }, direction: 1 },
+        links: {},
+      }));
+      p = await browser.newPage();
+      const perr = [];
+      p.on('pageerror', (e) => perr.push(String(e.message || e)));
+      await p.setViewport({ width: 1440, height: 900 });
+      await p.goto(`${mutBase}/?mapId=${mapId}`, { waitUntil: 'domcontentloaded' });
+      await p.evaluate(() => { try { localStorage.removeItem('weave.readPositions.v1'); } catch { /* ignore */ } });
+      await p.reload({ waitUntil: 'domcontentloaded' });
+      await waitUntilReady(p, 4);
+      // 加两个书签（书签一 → b1，书签二 → b2），最后主窗口选中 b2
+      await p.evaluate((mid) => window.__mindlink.jumpTo(mid, 'b1'), mapId);
+      await p.waitForFunction(() => window.__mindlink?.state?.selectedNodeId === 'b1', { timeout: 5000, polling: 100 });
+      await p.evaluate(() => window.__mindlink.addBookmarkAtCurrentView('书签一'));
+      await p.waitForFunction(() => [...document.querySelectorAll('#bookmarkBar .bm-chip')].some((c) => c.querySelector('.bm-name')?.textContent === '书签一'), { timeout: 4000, polling: 100 });
+      await p.evaluate((mid) => window.__mindlink.jumpTo(mid, 'b2'), mapId);
+      await p.waitForFunction(() => window.__mindlink?.state?.selectedNodeId === 'b2', { timeout: 5000, polling: 100 });
+      await p.evaluate(() => window.__mindlink.addBookmarkAtCurrentView('书签二'));
+      await p.waitForFunction(() => document.querySelectorAll('#bookmarkBar .bm-chip').length === 2, { timeout: 4000, polling: 100 });
+      const chipCenter = (name) => p.evaluate((nm) => {
+        const chip = [...document.querySelectorAll('#bookmarkBar .bm-chip')].find((c) => c.querySelector('.bm-name')?.textContent === nm);
+        if (!chip) return null;
+        const r = chip.getBoundingClientRect();
+        return { x: r.left + r.width / 2, y: r.top + r.height / 2 };
+      }, name);
+      const pageCount0 = (await browser.pages()).length;
+      // 1) 没有参考窗口：Alt+单击书签 → 新开一个参考窗口并显示 b1
+      const c1 = await chipCenter('书签一');
+      assert(c1, '找不到书签一 chip');
+      await p.keyboard.down('Alt');
+      await p.mouse.click(c1.x, c1.y);
+      await p.keyboard.up('Alt');
+      let newP = null;
+      for (let i = 0; i < 40 && !newP; i += 1) {
+        const pages = await browser.pages();
+        newP = pages.find((pg) => pg !== p && pg.url().includes('ref=1') && pg.url().includes(mapId)) || null;
+        if (!newP) await sleep(120);
+      }
+      assert(newP, 'Alt+单击书签（无参考窗口）应新开一个参考窗口');
+      refNew = newP;
+      await refNew.waitForFunction((mid) => window.__mindlink?.state?.currentMapId === mid && window.__mindlink?.state?.selectedNodeId === 'b1', { timeout: 15000, polling: 100 }, mapId);
+      const mainAfter = await p.evaluate(() => ({ map: window.__mindlink.state.currentMapId, sel: window.__mindlink.state.selectedNodeId }));
+      assert(mainAfter.map === mapId && mainAfter.sel === 'b2', 'Alt+单击书签后主窗口不应跳转（保持 b2）：' + JSON.stringify(mainAfter));
+      await refNew.close();
+      refNew = null;
+      await sleep(500);
+      // 2) 已打开一个参考窗口（显示 b3）：Alt+单击书签一 → 刷新该参考窗到 b1，主窗口仍 b2
+      ref = await browser.newPage();
+      await ref.setViewport({ width: 1200, height: 860 });
+      await ref.goto(`${mutBase}/?ref=1&mapId=${mapId}&nodeId=b3`, { waitUntil: 'domcontentloaded' });
+      await waitUntilReady(ref, 4);
+      await p.waitForFunction(() => window.__mindlink.getSwapPeers().filter((x) => x.role === 'ref').length >= 1, { timeout: 8000, polling: 100 });
+      const pageCount1 = (await browser.pages()).length;
+      await p.keyboard.down('Alt');
+      await p.mouse.click(c1.x, c1.y);
+      await p.keyboard.up('Alt');
+      await ref.waitForFunction(() => window.__mindlink?.state?.selectedNodeId === 'b1', { timeout: 8000, polling: 100 });
+      await sleep(350);
+      const afterAlt = await p.evaluate(() => ({ map: window.__mindlink.state.currentMapId, sel: window.__mindlink.state.selectedNodeId, toast: document.getElementById('toast')?.textContent || '', pages: 0 }));
+      assert(afterAlt.map === mapId && afterAlt.sel === 'b2', 'Alt+单击书签后主窗口不应跳转：' + JSON.stringify(afterAlt));
+      assert(/显示/.test(afterAlt.toast) && /书签目标一/.test(afterAlt.toast), 'Alt+单击书签后应提示已在参考窗口显示：' + afterAlt.toast);
+      assert((await browser.pages()).length === pageCount1, '已有参考窗口时 Alt+单击书签不应新开窗口');
+      // 3) 书签右键菜单：有「在指定窗口显示」与「收藏到全局收藏」；点「在指定窗口显示」→ 参考窗刷新到 b2
+      const c2 = await chipCenter('书签二');
+      assert(c2, '找不到书签二 chip');
+      await p.mouse.click(c2.x, c2.y, { button: 'right' });
+      await p.waitForFunction(() => {
+        const menu = document.querySelector('.bm-menu');
+        return menu && menu.querySelector('[data-act="sendref"]') && menu.querySelector('[data-act="fav"]');
+      }, { timeout: 4000, polling: 100 });
+      const menuItems = await p.evaluate(() => [...document.querySelectorAll('.bm-menu .im-item')].map((x) => ({ act: x.dataset.act, text: x.textContent.trim() })));
+      assert(menuItems.some((x) => x.act === 'sendref' && /在指定窗口显示/.test(x.text)) && menuItems.some((x) => x.act === 'fav' && /收藏到全局收藏/.test(x.text)), '书签右键菜单应有「在指定窗口显示」「收藏到全局收藏」：' + JSON.stringify(menuItems));
+      await p.evaluate(() => document.querySelector('.bm-menu [data-act="sendref"]')?.click());
+      await ref.waitForFunction(() => window.__mindlink?.state?.selectedNodeId === 'b2', { timeout: 8000, polling: 100 });
+      const mainFinal = await p.evaluate(() => ({ sel: window.__mindlink.state.selectedNodeId }));
+      assert(mainFinal.sel === 'b2', '右键书签发送参考窗后主窗口选中不应变化：' + JSON.stringify(mainFinal));
+      assert(perr.length === 0, '书签 Alt 测试页报错：' + perr.slice(0, 2).join(' | '));
+      return '无参考窗 Alt+单击书签新开参考窗并选中 b1（主窗仍 b2）✓ · 有参考窗 Alt+单击刷新该窗到 b1 且不新开窗 ✓ · 右键菜单「在指定窗口显示」刷新到 b2 /「收藏到全局收藏」✓';
+    } finally {
+      await refNew?.close().catch(() => {});
+      await ref?.close().catch(() => {});
+      await p?.evaluate(() => { try { localStorage.removeItem('weave.readPositions.v1'); } catch { /* ignore */ } }).catch(() => {});
+      await p?.close().catch(() => {});
+      await mutApi('/api/favorites', jsonOpt('POST', { action: 'clear' })).catch(() => {});
+      await mutApi('/api/maps/' + mapId, { method: 'DELETE' }).catch(() => {});
+    }
+  });
+
+  await step('C86', '全局收藏（跨文件常看节点）：节点右键收藏 / 取消收藏、顶栏「收藏」面板跨文件跳转（单击 / Shift 新窗 / Alt 指定窗口）、重命名 / 复制链接菜单、移除；存服务端 vault（刷新保留）', async () => {
+    const fa = await mutApi('/api/maps', jsonOpt('POST', { title: '收藏文件甲', folder: '' }));
+    const fb = await mutApi('/api/maps', jsonOpt('POST', { title: '收藏文件乙', folder: '' }));
+    const mapA = fa.id;
+    const mapB = fb.id;
+    let p = null, ref = null;
+    try {
+      await mutApi('/api/maps/' + mapA, jsonOpt('PUT', {
+        title: '收藏文件甲',
+        data: { nodeData: { id: 'far', topic: '收藏甲根', expanded: true, children: [{ id: 'f1', topic: '收藏节点甲', note: '收藏备注' }] }, direction: 1 },
+        links: {},
+      }));
+      await mutApi('/api/maps/' + mapB, jsonOpt('PUT', {
+        title: '收藏文件乙',
+        data: { nodeData: { id: 'fbr', topic: '收藏乙根', expanded: true, children: [{ id: 'f2', topic: '收藏节点乙' }] }, direction: 1 },
+        links: {},
+      }));
+      await mutApi('/api/favorites', jsonOpt('POST', { action: 'clear' }));
+      p = await browser.newPage();
+      const perr = [];
+      p.on('pageerror', (e) => perr.push(String(e.message || e)));
+      await p.setViewport({ width: 1440, height: 900 });
+      await p.goto(`${mutBase}/?mapId=${mapA}`, { waitUntil: 'domcontentloaded' });
+      await p.evaluate(() => { try { localStorage.removeItem('weave.readPositions.v1'); } catch { /* ignore */ } });
+      await p.reload({ waitUntil: 'domcontentloaded' });
+      await waitUntilReady(p, 2);
+      const boxOfId = (id) => p.evaluate((nid) => {
+        const el = [...document.querySelectorAll('#map .me-tpc')].find((x) => x.nodeObj?.id === nid);
+        if (!el) return null;
+        const r = el.getBoundingClientRect();
+        return { x: r.left + Math.min(26, r.width / 2), y: r.top + Math.min(16, r.height / 2) };
+      }, id);
+      const clickNodeFav = async (id, expectLabel) => {
+        const b = await boxOfId(id);
+        assert(b, '找不到节点 ' + id);
+        await p.mouse.click(b.x, b.y, { button: 'right' });
+        await sleep(650);
+        await p.waitForFunction(() => {
+          const item = document.getElementById('ml-ctx-fav');
+          const menu = item?.closest('.context-menu');
+          return !!item && !!menu && !menu.hidden;
+        }, { timeout: 5000, polling: 100 });
+        const label = await p.evaluate(() => document.getElementById('ml-ctx-fav')?.textContent || '');
+        if (expectLabel) assert(label.includes(expectLabel), '节点右键收藏项文案不对：' + label);
+        await p.evaluate(() => document.getElementById('ml-ctx-fav')?.click());
+        await sleep(450);
+      };
+      const favState = () => p.evaluate(() => ({ list: window.__mindlink.state.favorites || [], count: document.getElementById('favCount')?.textContent || '' }));
+      // 1) 节点右键收藏 f1
+      await clickNodeFav('f1', '收藏到全局收藏');
+      await p.waitForFunction(() => (window.__mindlink.state.favorites || []).length === 1, { timeout: 5000, polling: 100 });
+      let st = await favState();
+      assert(st.count === '1' && st.list[0].mapId === mapA && st.list[0].nodeId === 'f1' && st.list[0].name === '收藏节点甲', '节点右键收藏后状态不对：' + JSON.stringify(st));
+      // 2) 跳到 mapB 收藏 f2 → 新收藏排最前
+      await p.evaluate((mid) => window.__mindlink.jumpTo(mid, 'f2'), mapB);
+      await p.waitForFunction((mid) => window.__mindlink?.state?.currentMapId === mid && window.__mindlink?.state?.selectedNodeId === 'f2', { timeout: 8000, polling: 100 }, mapB);
+      await sleep(400);
+      await clickNodeFav('f2', '收藏到全局收藏');
+      await p.waitForFunction(() => (window.__mindlink.state.favorites || []).length === 2, { timeout: 5000, polling: 100 });
+      st = await favState();
+      assert(st.count === '2' && st.list[0].nodeId === 'f2' && st.list[1].nodeId === 'f1', '全局收藏顺序应为新收藏在前：' + JSON.stringify(st.list.map((x) => x.name)));
+      // 3) 刷新页面（当前 URL 仍是 mapA）：收藏存在服务端，刷新保留
+      await p.reload({ waitUntil: 'domcontentloaded' });
+      await waitUntilReady(p, 2);
+      await sleep(300);
+      st = await favState();
+      assert(st.list.length === 2 && st.count === '2' && st.list[0].nodeId === 'f2', '刷新后全局收藏应保留：' + JSON.stringify(st));
+      // 4) 顶栏「收藏」面板：列表两行（新收藏在前 + 所在文件）、单击跨文件跳转
+      const openFav = async () => {
+        if (await p.evaluate(() => !!document.getElementById('favPop'))) return; // 面板已打开（例如重命名弹窗关闭后仍保持打开）
+        await p.click('#btnFav');
+        await p.waitForFunction(() => !!document.getElementById('favPop'), { timeout: 3000, polling: 100 });
+        await sleep(150);
+      };
+      await openFav();
+      const rowsInfo = await p.evaluate(() => [...document.querySelectorAll('#favPop .fav-row')].map((r) => ({ name: r.querySelector('.fav-row-name')?.textContent || '', sub: r.querySelector('.fav-row-sub')?.textContent || '', nodeId: r.dataset.nodeId })));
+      assert(rowsInfo.length === 2 && rowsInfo[0].name === '收藏节点乙' && /收藏文件乙/.test(rowsInfo[0].sub) && rowsInfo[1].name === '收藏节点甲' && /收藏文件甲/.test(rowsInfo[1].sub), '收藏面板列表内容不对：' + JSON.stringify(rowsInfo));
+      await p.evaluate(() => document.querySelector('#favPop .fav-row[data-node-id="f2"]')?.click());
+      await p.waitForFunction((mid) => window.__mindlink?.state?.currentMapId === mid && window.__mindlink?.state?.selectedNodeId === 'f2' && !document.getElementById('favPop'), { timeout: 8000, polling: 100 }, mapB);
+      await sleep(300);
+      await openFav();
+      await p.evaluate(() => document.querySelector('#favPop .fav-row[data-node-id="f1"]')?.click());
+      await p.waitForFunction((mid) => window.__mindlink?.state?.currentMapId === mid && window.__mindlink?.state?.selectedNodeId === 'f1', { timeout: 8000, polling: 100 }, mapA);
+      await sleep(300);
+      // 5) Shift+单击收藏项 → 新开参考窗口显示 f1；Alt+单击另一收藏项（f2）→ 刷新该参考窗，主窗口保持 mapA f1
+      const pageCount0 = (await browser.pages()).length;
+      await openFav();
+      const rowF1 = await p.evaluate(() => { const r = document.querySelector('#favPop .fav-row[data-node-id="f1"]')?.getBoundingClientRect(); return r ? { x: r.left + 40, y: r.top + r.height / 2 } : null; });
+      await p.keyboard.down('Shift');
+      await p.mouse.click(rowF1.x, rowF1.y);
+      await p.keyboard.up('Shift');
+      let newP = null;
+      for (let i = 0; i < 40 && !newP; i += 1) {
+        const pages = await browser.pages();
+        newP = pages.find((pg) => pg !== p && pg.url().includes('ref=1') && pg.url().includes(mapA)) || null;
+        if (!newP) await sleep(120);
+      }
+      assert(newP, 'Shift+单击收藏项应新开参考窗口');
+      ref = newP;
+      await ref.waitForFunction((mid) => window.__mindlink?.state?.currentMapId === mid && window.__mindlink?.state?.selectedNodeId === 'f1', { timeout: 15000, polling: 100 }, mapA);
+      await p.waitForFunction(() => window.__mindlink.getSwapPeers().filter((x) => x.role === 'ref').length >= 1, { timeout: 8000, polling: 100 });
+      await p.bringToFront();
+      await sleep(300);
+      await openFav();
+      const rowF2 = await p.evaluate(() => { const r = document.querySelector('#favPop .fav-row[data-node-id="f2"]')?.getBoundingClientRect(); return r ? { x: r.left + 40, y: r.top + r.height / 2 } : null; });
+      await p.keyboard.down('Alt');
+      await p.mouse.click(rowF2.x, rowF2.y);
+      await p.keyboard.up('Alt');
+      await ref.waitForFunction((mid) => window.__mindlink?.state?.currentMapId === mid && window.__mindlink?.state?.selectedNodeId === 'f2', { timeout: 10000, polling: 100 }, mapB);
+      await sleep(350);
+      const mainAfterAlt = await p.evaluate(() => ({ map: window.__mindlink.state.currentMapId, sel: window.__mindlink.state.selectedNodeId }));
+      assert(mainAfterAlt.map === mapA && mainAfterAlt.sel === 'f1', 'Alt+单击收藏项后主窗口不应跳转（保持 mapA f1）：' + JSON.stringify(mainAfterAlt));
+      await ref.close();
+      ref = null;
+      await p.bringToFront();
+      await sleep(300);
+      // 6) 右键收藏项菜单：重命名 / 复制链接地址；面板内移除；节点右键「取消全局收藏」
+      await openFav();
+      const rowF2b = await p.evaluate(() => { const r = document.querySelector('#favPop .fav-row[data-node-id="f2"]')?.getBoundingClientRect(); return r ? { x: r.left + 60, y: r.top + r.height / 2 } : null; });
+      await p.mouse.click(rowF2b.x, rowF2b.y, { button: 'right' });
+      await p.waitForFunction(() => {
+        const menu = document.querySelector('.fav-item-menu');
+        return menu && [...menu.querySelectorAll('.im-item')].some((x) => /重命名/.test(x.textContent)) && [...menu.querySelectorAll('.im-item')].some((x) => /复制链接地址/.test(x.textContent));
+      }, { timeout: 4000, polling: 100 });
+      await p.evaluate(() => [...document.querySelectorAll('.fav-item-menu .im-item')].find((x) => /重命名/.test(x.textContent))?.click());
+      await p.waitForFunction(() => !document.getElementById('libModal').classList.contains('hidden'), { timeout: 3000, polling: 100 });
+      await p.evaluate(() => {
+        const i = document.querySelector('#libModalBody input');
+        i.value = '常看乙';
+        i.dispatchEvent(new Event('input', { bubbles: true }));
+        document.getElementById('libModalOk')?.click();
+      });
+      await p.waitForFunction(() => (window.__mindlink.state.favorites || []).some((x) => x.nodeId === 'f2' && x.name === '常看乙'), { timeout: 5000, polling: 100 });
+      // 移除 f1（面板行 ×）
+      await openFav();
+      await p.evaluate(() => document.querySelector('#favPop .fav-row[data-node-id="f1"] .fav-x')?.click());
+      await p.waitForFunction(() => (window.__mindlink.state.favorites || []).length === 1 && !(window.__mindlink.state.favorites || []).some((x) => x.nodeId === 'f1'), { timeout: 5000, polling: 100 });
+      // 节点右键取消 f1 的收藏（重新收藏 f1 后右键取消）：当前 mapA f1 选中
+      await clickNodeFav('f1', '收藏到全局收藏');
+      await p.waitForFunction(() => (window.__mindlink.state.favorites || []).length === 2, { timeout: 5000, polling: 100 });
+      await clickNodeFav('f1', '取消全局收藏');
+      await p.waitForFunction(() => (window.__mindlink.state.favorites || []).length === 1, { timeout: 5000, polling: 100 });
+      const fin = await favState();
+      assert(fin.list.length === 1 && fin.list[0].name === '常看乙' && fin.count === '1', '取消收藏后应只剩重命名过的「常看乙」：' + JSON.stringify(fin));
+      assert(perr.length === 0, '全局收藏测试页报错：' + perr.slice(0, 2).join(' | '));
+      return '节点右键收藏/取消收藏 ✓ · 新收藏在前 ✓ · 刷新保留（服务端）✓ · 面板跨文件跳转/Shift 新窗/Alt 指定窗口（主窗不动）✓ · 重命名 ✓ · 面板移除 ✓';
+    } finally {
+      await ref?.close().catch(() => {});
+      await p?.evaluate(() => { try { localStorage.removeItem('weave.readPositions.v1'); } catch { /* ignore */ } }).catch(() => {});
+      await p?.close().catch(() => {});
+      await mutApi('/api/favorites', jsonOpt('POST', { action: 'clear' })).catch(() => {});
+      await mutApi('/api/maps/' + mapA, { method: 'DELETE' }).catch(() => {});
+      await mutApi('/api/maps/' + mapB, { method: 'DELETE' }).catch(() => {});
+    }
+  });
+
+  await step('C87', '框选 / Ctrl+单击多选后批量操作：浮动工具条显示已选数量；批量加标签、批量移到目标节点下、批量删除（Ctrl+Z 可撤销）、批量链接到另一窗口选中节点（双向）', async () => {
+    const m = await mutApi('/api/maps', jsonOpt('POST', { title: '多选批量测试图', folder: '' }));
+    const mapId = m.id;
+    let p = null, ref = null;
+    try {
+      await mutApi('/api/maps/' + mapId, jsonOpt('PUT', {
+        title: '多选批量测试图',
+        data: { nodeData: { id: 'mr', topic: '多选根', expanded: true, children: [
+          { id: 'm1', topic: '多选甲' },
+          { id: 'm2', topic: '多选乙' },
+          { id: 'm3', topic: '多选丙' },
+          { id: 'm4', topic: '多选移动目标' },
+        ] }, direction: 1 },
+        links: {},
+      }));
+      p = await browser.newPage();
+      const perr = [];
+      p.on('pageerror', (e) => perr.push(String(e.message || e)));
+      await p.setViewport({ width: 1440, height: 900 });
+      await p.goto(`${mutBase}/?mapId=${mapId}`, { waitUntil: 'domcontentloaded' });
+      await p.evaluate(() => { try { localStorage.removeItem('weave.readPositions.v1'); } catch { /* ignore */ } });
+      await p.reload({ waitUntil: 'domcontentloaded' });
+      await waitUntilReady(p, 5);
+      const boxOfId = (id) => p.evaluate((nid) => {
+        const el = [...document.querySelectorAll('#map .me-tpc')].find((x) => x.nodeObj?.id === nid);
+        if (!el) return null;
+        const r = el.getBoundingClientRect();
+        return { x: r.left, y: r.top, w: r.width, h: r.height, cx: r.left + r.width / 2, cy: r.top + r.height / 2 };
+      }, id);
+      const barInfo = () => p.evaluate(() => {
+        const bar = document.getElementById('multiBar');
+        return {
+          hidden: !bar || bar.classList.contains('hidden'),
+          count: bar?.querySelector('.mb-count')?.textContent || '',
+          nodes: (window.__mindlink?.mind?.currentNodes || []).map((el) => el?.nodeObj?.id || '').sort(),
+        };
+      });
+      const tree = () => p.evaluate(() => window.__mindlink.mind.getData().nodeData);
+      const parentOf = async (id) => {
+        const root = await tree();
+        const walk = (n, par) => {
+          if (String(n.id) === id) return par ? String(par.id) : '';
+          for (const c of n.children || []) { const r = walk(c, n); if (r !== undefined) return r; }
+          return undefined;
+        };
+        return walk(root, null);
+      };
+      // 先测 Ctrl+单击多选（选 m1 / m2 / m3）
+      const b1 = await boxOfId('m1');
+      const b2 = await boxOfId('m2');
+      const b3 = await boxOfId('m3');
+      await p.mouse.click(b1.cx, b1.cy);
+      await sleep(220);
+      await p.keyboard.down('Control');
+      await p.mouse.click(b2.cx, b2.cy);
+      await sleep(200);
+      await p.mouse.click(b3.cx, b3.cy);
+      await sleep(250);
+      await p.keyboard.up('Control');
+      let bi = await barInfo();
+      assert(bi.nodes.length === 3 && !bi.hidden && bi.count === '已选 3 个节点', 'Ctrl+单击应多选 3 个节点并显示工具条：' + JSON.stringify(bi));
+      // 1) 批量加标签
+      await p.evaluate(() => document.querySelector('#multiBar [data-mb="tag"]')?.click());
+      await p.waitForFunction(() => !document.getElementById('libModal').classList.contains('hidden'), { timeout: 3000, polling: 100 });
+      const modalTitle = await p.evaluate(() => document.getElementById('libModalTitle')?.textContent || '');
+      assert(/3 个选中节点/.test(modalTitle), '批量加标签弹窗应说明是 3 个节点：' + modalTitle);
+      await p.evaluate(() => {
+        const i = document.querySelector('#libModalBody input');
+        i.value = '批量标签A, 批量标签B';
+        i.dispatchEvent(new Event('input', { bubbles: true }));
+        document.getElementById('libModalOk')?.click();
+      });
+      await p.waitForFunction(() => /已给 3 个节点加上标签/.test(document.getElementById('toast')?.textContent || ''), { timeout: 6000, polling: 100 });
+      await sleep(900);
+      let rec = await mutApi('/api/maps/' + mapId);
+      const childById = (root, id) => { const st = [root]; while (st.length) { const n = st.pop(); if (n.id === id) return n; for (const c of n.children || []) st.push(c); } return null; };
+      for (const id of ['m1', 'm2', 'm3']) {
+        const n = childById(rec.data.nodeData, id);
+        assert(Array.isArray(n.tags) && n.tags.includes('批量标签A') && n.tags.includes('批量标签B'), id + ' 应已加上两个批量标签：' + JSON.stringify(n.tags));
+      }
+      const m4n = childById(rec.data.nodeData, 'm4');
+      assert(!Array.isArray(m4n.tags) || !m4n.tags.includes('批量标签A'), '未选中的 m4 不应被加标签：' + JSON.stringify(m4n.tags));
+      // 工具条应仍显示（多选保留）
+      bi = await barInfo();
+      assert(!bi.hidden && bi.nodes.length === 3, '加标签后多选应保持：' + JSON.stringify(bi));
+      // 2) 批量移到目标节点 m4 下面
+      await p.evaluate(() => document.querySelector('#multiBar [data-mb="move"]')?.click());
+      await p.waitForFunction(() => !!document.getElementById('movePickModal'), { timeout: 3000, polling: 100 });
+      await p.evaluate(() => {
+        const i = document.querySelector('#movePickModal .dead-pick-input');
+        i.focus();
+        i.value = '多选移动目标';
+        i.dispatchEvent(new Event('input', { bubbles: true }));
+      });
+      await p.waitForFunction(() => [...document.querySelectorAll('#movePickModal .dead-pick-row')].some((x) => /多选移动目标/.test(x.textContent)), { timeout: 6000, polling: 100 });
+      await p.evaluate(() => document.querySelector('#movePickModal .dead-pick-row')?.click());
+      await p.waitForFunction(() => !document.getElementById('movePickModal'), { timeout: 3000, polling: 100 });
+      await sleep(600);
+      for (const id of ['m1', 'm2', 'm3']) assert((await parentOf(id)) === 'm4', id + ' 应已移到 m4 下面：' + (await parentOf(id)));
+      assert((await barInfo()).hidden, '批量移动后应清空多选、隐藏工具条');
+      // 3) 批量删除（Ctrl+Z 可撤销多选删除）
+      const m1b = await boxOfId('m1');
+      const m2b = await boxOfId('m2');
+      assert(m1b && m2b, '移动后 m1/m2 应在画布上可见');
+      await p.mouse.click(m1b.cx, m1b.cy);
+      await sleep(220);
+      await p.keyboard.down('Control');
+      await p.mouse.click(m2b.cx, m2b.cy);
+      await sleep(250);
+      await p.keyboard.up('Control');
+      bi = await barInfo();
+      assert(!bi.hidden && bi.nodes.join(',') === 'm1,m2', '应重新多选 m1、m2：' + JSON.stringify(bi));
+      await p.evaluate(() => document.querySelector('#multiBar [data-mb="delete"]')?.click());
+      await p.waitForFunction(() => ![...document.querySelectorAll('#map .me-tpc')].some((x) => x.nodeObj?.id === 'm1') && ![...document.querySelectorAll('#map .me-tpc')].some((x) => x.nodeObj?.id === 'm2'), { timeout: 6000, polling: 100 });
+      await sleep(900);
+      rec = await mutApi('/api/maps/' + mapId);
+      assert(!childById(rec.data.nodeData, 'm1') && !childById(rec.data.nodeData, 'm2') && !!childById(rec.data.nodeData, 'm3'), '批量删除应从服务端移除 m1/m2 并保留 m3：' + JSON.stringify(childById(rec.data.nodeData, 'm4')?.children?.map((c) => c.id)));
+      await p.keyboard.down('Control'); await p.keyboard.press('z'); await p.keyboard.up('Control');
+      await p.waitForFunction(() => [...document.querySelectorAll('#map .me-tpc')].some((x) => x.nodeObj?.id === 'm1') && [...document.querySelectorAll('#map .me-tpc')].some((x) => x.nodeObj?.id === 'm2'), { timeout: 10000, polling: 100 });
+      await sleep(900);
+      assert((await parentOf('m1')) === 'm4' && (await parentOf('m2')) === 'm4', '撤销批量删除后 m1/m2 应回到 m4 下面：' + JSON.stringify([await parentOf('m1'), await parentOf('m2')]));
+      // 4) 批量链接到另一窗口选中节点：参考窗口选中 m3；本窗口多选 m1/m2 → 批量建链（双向）
+      ref = await browser.newPage();
+      await ref.setViewport({ width: 1200, height: 860 });
+      await ref.goto(`${mutBase}/?ref=1&mapId=${mapId}&nodeId=m3`, { waitUntil: 'domcontentloaded' });
+      await waitUntilReady(ref, 5);
+      await p.waitForFunction(() => window.__mindlink.getSwapPeers().filter((x) => x.role === 'ref').length >= 1, { timeout: 8000, polling: 100 });
+      await p.bringToFront();
+      await sleep(400);
+      const m1c = await boxOfId('m1');
+      const m2c = await boxOfId('m2');
+      await p.mouse.click(m1c.cx, m1c.cy);
+      await sleep(220);
+      await p.keyboard.down('Control');
+      await p.mouse.click(m2c.cx, m2c.cy);
+      await sleep(300);
+      await p.keyboard.up('Control');
+      bi = await barInfo();
+      assert(!bi.hidden && bi.nodes.join(',') === 'm1,m2', '应多选 m1、m2 准备批量建链：' + JSON.stringify(bi));
+      await p.evaluate(() => document.querySelector('#multiBar [data-mb="link"]')?.click());
+      await p.waitForFunction((mid) => {
+        const lk = window.__mindlink.state.links || {};
+        return (lk.m1 || []).some((l) => l.to === `${mid}:m3`) && (lk.m2 || []).some((l) => l.to === `${mid}:m3`);
+      }, { timeout: 10000, polling: 100 }, mapId);
+      await sleep(900);
+      rec = await mutApi('/api/maps/' + mapId);
+      const lk = rec.links || {};
+      assert((lk.m1 || []).some((l) => l.to === `${mapId}:m3`) && (lk.m2 || []).some((l) => l.to === `${mapId}:m3`), '批量建链应写入 m1/m2 → m3：' + JSON.stringify(lk));
+      assert((lk.m3 || []).some((l) => l.to === `${mapId}:m1`) && (lk.m3 || []).some((l) => l.to === `${mapId}:m2`), '批量建链应建立 m3 的反向链接：' + JSON.stringify(lk.m3));
+      // 5) 框选多选（左键在空白处拖出包围 m1/m2 的框）→ 工具条出现
+      await p.evaluate(() => { try { window.__mindlink.mind.clearSelection(); } catch { /* ignore */ } });
+      await sleep(300);
+      const p1 = await boxOfId('m1');
+      const p2 = await boxOfId('m2');
+      if (p1 && p2) {
+        const left = Math.min(p1.x, p2.x) - 26;
+        const top = Math.min(p1.y, p2.y) - 14;
+        const right = Math.max(p1.x + p1.w, p2.x + p2.w) + 18;
+        const bottom = Math.max(p1.y + p1.h, p2.y + p2.h) + 14;
+        const startX = Math.max(4, left), startY = Math.max(110, top);
+        await p.mouse.move(startX, startY);
+        await p.mouse.down();
+        await p.mouse.move(right, bottom, { steps: 12 });
+        await sleep(120);
+        await p.mouse.up();
+        await sleep(450);
+        const boxSel = await barInfo();
+        assert(!boxSel.hidden && boxSel.nodes.length >= 2 && boxSel.nodes.includes('m1') && boxSel.nodes.includes('m2'), '框选应选中 m1、m2 并显示工具条：' + JSON.stringify(boxSel));
+      }
+      assert(perr.length === 0, '多选批量测试页报错：' + perr.slice(0, 2).join(' | '));
+      return 'Ctrl+单击多选 3 个 → 工具条「已选 3 个节点」✓ · 批量加标签（3 节点各加两个标签，m4 不加）✓ · 批量移到「多选移动目标」下面 ✓ · 批量删除（m1/m2 移除、Ctrl+Z 恢复回 m4 下）✓ · 批量建链到参考窗口选中的 m3（含反向）✓';
+    } finally {
+      await ref?.close().catch(() => {});
+      await p?.evaluate(() => { try { localStorage.removeItem('weave.readPositions.v1'); } catch { /* ignore */ } }).catch(() => {});
+      await p?.close().catch(() => {});
+      await mutApi('/api/maps/' + mapId, { method: 'DELETE' }).catch(() => {});
+    }
+  });
+
   beginGroup('D. 真实库只读：Maya汇总 媒体卡片与文档预览（浏览器）');
   await step('D1', '真实 Maya汇总：文档单元格 / 视频卡片 / 图片节点渲染', async () => {
     const mediaMapMeta = pick('', 'Maya汇总');

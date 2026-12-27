@@ -660,6 +660,22 @@ export function createHttpServer(vault, options = {}) {
         }
       }
 
+      // 全局收藏（跨文件常看节点，vault 级 favorites.json）：GET 列表，POST 原子操作（add / rename / remove / reorder / clear）
+      if (pathname === '/api/favorites') {
+        try {
+          if (method === 'GET') return sendJson(res, 200, { items: vault.listFavorites() });
+          if (method === 'POST') {
+            const body = await readJson(req);
+            const result = vault.favoritesOp(body || {});
+            broadcast({ type: 'favorites-changed' }, clientOf(req));
+            return sendJson(res, 200, result);
+          }
+          return sendJson(res, 405, { error: 'Method Not Allowed' });
+        } catch (err) {
+          return sendJson(res, err.status || 400, { error: err.message || '全局收藏操作失败' });
+        }
+      }
+
       // 视频播放进度（vault 级 .playback.json）：GET 全量，POST 记录单条 { mapId, key, t, d }
       if (pathname === '/api/playback') {
         try {

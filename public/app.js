@@ -88,6 +88,7 @@ const els = {
   btnSave: $('btnSave'),
   btnReadMode: $('btnReadMode'),
   btnWinName: $('btnWinName'),
+  btnFav: $('btnFav'),
   btnFile: $('btnFile'),
   btnSwapWin: $('btnSwapWin'),
   swapModal: $('swapModal'),
@@ -286,6 +287,7 @@ const state = {
   linkMenuCtx: null,
   quickMenuCtx: null,
   quickAccess: [], // 顶栏「快捷访问」：全局文件夹书签 [{id, name, path}]（vault 级持久化，见 /api/quick-access）
+  favorites: [], // 全局收藏（跨文件常看节点）：[{ id, mapId, nodeId, name, mapTitle, at }]（vault 级，见 /api/favorites）
   quickRenamingId: null,
   assetMenuCtx: null,
   mapItemMenuCtx: null,
@@ -2234,6 +2236,12 @@ function decorateNodeContextMenu(nodeId) {
     addAction('ml-ctx-sendref', '⇄', '在指定窗口显示（不跳转）', '⇥', '把当前节点送到已打开的参考窗口显示（有多个参考窗口时让你选择；没有就新开一个参考窗口），主窗口保持不动', () => showNodeInRefWindow(nodeId));
     addAction('ml-ctx-copylink', '🔗', '复制链接地址（Weave 内链）', '⧉', '复制 mindlink://图谱:节点 链接地址：选中节点按 Ctrl+V 直接粘贴成行内链接（或粘贴到正在编辑的文字里）', () => { copyNodeLink(state.currentMapId, nodeId, { topic: markedNode?.topic || '', mapTitle: state.title || '' }); });
     addAction('ml-ctx-copyquote', '⧉', '复制引用（标题 · 文件名）', '⧉', '复制「标题 · 文件名」纯文本引用（粘贴到聊天 / 笔记里能看出是哪个节点）', () => { copyNodeLink(state.currentMapId, nodeId, { topic: markedNode?.topic || '', mapTitle: state.title || '', quote: true }); });
+    {
+      const favHere = favoriteForNode(state.currentMapId, nodeId);
+      addAction('ml-ctx-fav', '⭐', favHere ? '取消全局收藏' : '收藏到全局收藏', '★', favHere
+        ? '从顶栏「收藏」（跨文件常看节点）里移除这个节点'
+        : '把这个节点加入顶栏「收藏」（全局收藏：跨文件常看节点，所有图谱里的收藏都能一键打开）', () => { toggleFavoriteNode(state.currentMapId, nodeId, markedNode?.topic || ''); });
+    }
   }
   {
     const sep = document.createElement('li');
@@ -2978,7 +2986,11 @@ async function mountMind(data) {
     }
     scheduleApply();
     syncImageResizer();
+    try { syncMultiSelectBar(); } catch { /* ignore */ }
     broadcastSwapView();
+  });
+  mind.bus.addListener('unselectNodes', () => {
+    try { syncMultiSelectBar(); } catch { /* ignore */ }
   });
   const err = await mind.init(data);
   if (err) throw err;
@@ -3340,6 +3352,7 @@ async function openMap(mapId, { nodeId = null, pushHistory = true, focus = false
     try { dock?.setTitle('map', state.title ? '知识图谱 · ' + state.title : '知识图谱'); } catch { /* ignore */ }
     syncDockedGraphs(rec.id, state.jumpFrom);
     renderBookmarks();
+    try { syncMultiSelectBar(); } catch { /* ignore */ }
     broadcastSwapView();
     return true;
   } catch (err) {
@@ -8126,6 +8139,7 @@ function selectTpc(tpc) {
   } catch { /* ignore */ }
   renderInspector();
   syncImageResizer();
+  try { syncMultiSelectBar(); } catch { /* ignore */ }
 }
 
 // ---------------- 节点内富文本：选区 / 右键菜单 / 局部链接 ----------------
@@ -14857,6 +14871,8 @@ function openBookmarkMenu(bm, x, y) {
   const sep = () => menu.appendChild(make('div', 'im-sep'));
   menu.appendChild(make('div', 'im-head', `书签「${truncateText(bm.name, 14)}」 · 第 ${page + 1}/${pages} 页 · 第 ${(idx % BOOKMARK_PAGE_SIZE) + 1} 个`));
   add('jump', '🔖 跳到这个书签（Shift+单击 = 新窗口）', () => jumpToBookmark(bm));
+  add('sendref', '⇄ 在指定窗口显示（不跳转）', () => showTargetInRefWindow(state.currentMapId, bm.nodeId, findNodeElement(bm.nodeId)?.nodeObj?.topic || bm.name || ''));
+  add('fav', '⭐ 收藏到全局收藏', () => addFavoriteNode(state.currentMapId, bm.nodeId, bm.name));
   add('rename', '✏️ 改名…', () => renameBookmark(bm.id));
   add('update', state.selectedNodeId && state.selectedNodeId !== bm.nodeId ? '📍 改到当前选中节点（更新位置）' : '📍 更新位置为当前视图', () => updateBookmarkView(bm.id));
   sep();
@@ -14886,7 +14902,7 @@ function openBookmarkMenu(bm, x, y) {
   if (idx < list.length - 1) add('right', '↓ 后移一位', () => moveBookmarkToIndex(bm.id, idx + 1));
   sep();
   add('delete', '🗑 删除书签', () => removeBookmark(bm.id), 'im-danger');
-  menu.appendChild(make('div', 'im-tip', '单击书签在主页面跳转 · Shift+单击在新窗口打开 · 右键整理 · 拖动排序'));
+  menu.appendChild(make('div', 'im-tip', '单击书签在主页面跳转 · Shift+单击在新窗口打开 · Alt+单击在指定窗口显示 · 右键整理 · 拖动排序'));
   document.body.appendChild(menu);
   const left = Math.max(8, Math.min(x, window.innerWidth - menu.offsetWidth - 8));
   const top = Math.max(8, Math.min(y, window.innerHeight - menu.offsetHeight - 8));
@@ -15111,7 +15127,7 @@ function renderBookmarks(opts = {}) {
     chip.setAttribute('role', 'button');
     chip.setAttribute('aria-label', `书签：${bm.name}`);
     const sub = nodeTopicOf(bm.nodeId);
-    chip.title = `${bm.name}\n跳到：${sub || '（节点可能已删除）'}\n缩放 ${Math.round((bm.view?.scale || 1) * 100)}% · 第 ${idx + 1} 个 / 共 ${list.length} 个\n单击 = 在主页面跳到这个位置 · Shift+单击 = 在新窗口打开这个位置 · 双击 = 改名\n右键：改名 / 更新位置 / 删除 / 放到最前 · 放到上一页 · 放到下一页 · 移到末尾 · 按住拖动排序`;
+    chip.title = `${bm.name}\n跳到：${sub || '（节点可能已删除）'}\n缩放 ${Math.round((bm.view?.scale || 1) * 100)}% · 第 ${idx + 1} 个 / 共 ${list.length} 个\n单击 = 在主页面跳到这个位置 · Shift+单击 = 在新窗口打开这个位置 · Alt+单击 = 在已打开的参考窗口显示（不跳转） · 双击 = 改名\n右键：改名 / 更新位置 / 删除 / 放到最前 · 放到上一页 · 放到下一页 · 移到末尾 · 按住拖动排序`;
     chip.appendChild(make('span', 'bm-ico', '🔖'));
     // 悬停 / 聚焦时往上弹出来显示的文字标签（名称 + 节点标题 + 缩放）
     const pop = make('div', 'bm-pop');
@@ -15122,6 +15138,12 @@ function renderBookmarks(opts = {}) {
     chip.appendChild(make('span', 'bm-name', bm.name));
     chip.addEventListener('click', (e) => {
       closeBookmarkMenu();
+      if (e.altKey && !e.shiftKey) {
+        // Alt+单击 = 在指定窗口显示（复用已打开的参考窗口；没有就新开；多参考窗让选择），主窗口不跳转
+        clearNativeTextSelection();
+        showTargetInRefWindow(state.currentMapId, bm.nodeId, findNodeElement(bm.nodeId)?.nodeObj?.topic || bm.name || '');
+        return;
+      }
       if (e.shiftKey) {
         // 主页面专属书签：Shift+单击 = 在新窗口打开这个节点（参考窗）
         openRefWindow({ mapId: state.currentMapId, nodeId: bm.nodeId });
@@ -15604,9 +15626,19 @@ function onNodePointerDownCapture(e) {
   const anyTpc = rawT?.closest('.me-tpc');
   if (anyTpc && anyTpc.nodeObj && els.map.contains(anyTpc)
       && e.button === 0 && e.pointerType !== 'touch'
-      && !e.altKey && !e.ctrlKey && !e.metaKey && !e.shiftKey
       && !document.getElementById('input-box')) {
-    if (state.selectedNodeId !== anyTpc.nodeObj.id || !anyTpc.classList.contains('selected')) selectTpc(anyTpc);
+    // Ctrl/⌘+单击节点任意位置 = 多选开关（增 / 减选这个节点，不切换单选）：
+    // 库自带的 Ctrl+单击只在 pointerdown 落在 .me-tpc 本身时有效（点文字 / 图片时目标不是 .me-tpc），
+    // 所以这里自己接管，直接对 .me-tpc 调 selection.select / deselect（会同步 currentNodes 与 .selected）。
+    if ((e.ctrlKey || e.metaKey) && !e.altKey && !e.shiftKey) {
+      e.preventDefault();
+      e.stopImmediatePropagation();
+      toggleNodeMultiSelect(anyTpc);
+      return;
+    }
+    if (!e.altKey && !e.ctrlKey && !e.metaKey && !e.shiftKey) {
+      if (state.selectedNodeId !== anyTpc.nodeObj.id || !anyTpc.classList.contains('selected')) selectTpc(anyTpc);
+    }
   }
   const hit = xmindNodeDragAllowed(e);
   if (!hit) return;
@@ -16372,6 +16404,8 @@ function bindEvents() {
     if (!e.target.closest('#folderMenu')) closeFolderMenu();
     if (!e.target.closest('#linkMenu')) closeLinkMenu();
     if (!e.target.closest('#quickMenu')) closeQuickMenu();
+    if (!e.target.closest('#favPop') && !e.target.closest('#btnFav') && !e.target.closest('.fav-item-menu')) closeFavoritesPanel();
+    if (!e.target.closest('.fav-item-menu')) closeFavItemMenu();
     if (!e.target.closest('#mapItemMenu')) closeMapItemMenu();
     if (!e.target.closest('#linkBadgeMenu') && !e.target.closest('.ml-ctx-flyout')) closeLinkBadgeMenu();
     if (!e.target.closest('#linkTargetMenu')) closeLinkTargetMenu();
@@ -16969,6 +17003,8 @@ function setupSync() {
       if (templateMenuEl) { closeTemplateMenu(); openTemplateMenu(); }
     } else if (msg.type === 'quick-access-changed') {
       refreshQuickAccess();
+    } else if (msg.type === 'favorites-changed') {
+      loadFavorites().catch(() => {});
     } else if (msg.type === 'vault-changed') {
       // 知识库文件夹被切换 / 迁移：整个窗口换到新的知识库
       if (window.__weaveVaultReloading) return;
@@ -16978,6 +17014,487 @@ function setupSync() {
   };
   es.onerror = () => { /* 浏览器会自动重连 */ };
   window.addEventListener('beforeunload', () => { try { es.close(); } catch { /* ignore */ } });
+}
+
+// ---------------- 全局收藏（跨文件常看节点；vault 级 favorites.json，多窗口共享） ----------------
+let favPopEl = null;
+let favItemMenuEl = null;
+function favoriteForNode(mapId, nodeId) {
+  return (state.favorites || []).find((it) => it.mapId === mapId && it.nodeId === nodeId) || null;
+}
+async function loadFavorites() {
+  try {
+    const r = await api('/api/favorites');
+    state.favorites = Array.isArray(r?.items) ? r.items : [];
+  } catch { /* 读取失败保留旧列表 */ }
+  renderFavBadge();
+  if (favPopEl && !favPopEl.classList.contains('hidden')) paintFavoritesPanel();
+}
+async function favoritesOp(op) {
+  const r = await api('/api/favorites', jsonOptions('POST', op));
+  if (Array.isArray(r?.items)) {
+    state.favorites = r.items;
+    renderFavBadge();
+    if (favPopEl) paintFavoritesPanel();
+  }
+  return r;
+}
+function renderFavBadge() {
+  const n = Array.isArray(state.favorites) ? state.favorites.length : 0;
+  const badge = document.getElementById('favCount');
+  if (badge) badge.textContent = n ? String(n) : '';
+  const btn = document.getElementById('btnFav');
+  if (btn) btn.classList.toggle('has-favs', n > 0);
+}
+async function addFavoriteNode(mapId, nodeId, name = '') {
+  if (!mapId || !nodeId) return null;
+  try {
+    const r = await favoritesOp({ action: 'add', mapId, nodeId, name });
+    toast(r?.existed ? '这个节点已经在全局收藏里了' : `已加入全局收藏：${r?.item?.name || ''}（点顶栏「收藏」随时打开）`, 2400);
+    return r?.item || null;
+  } catch (err) {
+    toast('加入全局收藏失败：' + (err?.message || err), 2800);
+    return null;
+  }
+}
+async function toggleFavoriteNode(mapId, nodeId, name = '') {
+  const existing = favoriteForNode(mapId, nodeId);
+  if (existing) {
+    try {
+      await favoritesOp({ action: 'remove', id: existing.id });
+      toast(`已取消全局收藏：${existing.name}`, 2200);
+    } catch (err) { toast('取消收藏失败：' + (err?.message || err), 2600); }
+    return;
+  }
+  await addFavoriteNode(mapId, nodeId, name);
+}
+function closeFavItemMenu() {
+  if (favItemMenuEl) {
+    try { favItemMenuEl.remove(); } catch { /* ignore */ }
+    favItemMenuEl = null;
+  }
+}
+async function renameFavorite(fav) {
+  if (!fav) return;
+  const name = await libAskText({ title: '重命名全局收藏', label: '收藏名称', value: fav.name || '', placeholder: '例如：常看的节点', okText: '保存', required: true });
+  if (!name || !String(name).trim()) return;
+  try {
+    await favoritesOp({ action: 'rename', id: fav.id, name: String(name).trim() });
+    toast('已重命名收藏', 2000);
+  } catch (err) { toast('重命名失败：' + (err?.message || err), 2600); }
+}
+function openFavItemMenu(fav, x, y) {
+  closeFavItemMenu();
+  if (!fav) return;
+  const menu = make('div', 'img-menu fav-item-menu');
+  const add = (ico, text, fn, cls = '') => {
+    const b = make('button', 'im-item' + (cls ? ' ' + cls : ''));
+    setIconLabel(b, `${ico} ${text}`, 'sparkle');
+    b.type = 'button';
+    b.addEventListener('click', (e) => { e.preventDefault(); e.stopPropagation(); closeFavItemMenu(); fn(); });
+    menu.appendChild(b);
+    return b;
+  };
+  menu.appendChild(make('div', 'im-head', `收藏：${truncateText(fav.name || '', 16)}`));
+  add('⇄', '在指定窗口显示（不跳转）', () => showTargetInRefWindow(fav.mapId, fav.nodeId, fav.name || ''));
+  add('🪟', '在新参考窗口打开', () => openRefWindow({ mapId: fav.mapId, nodeId: fav.nodeId }));
+  add('🔗', '复制链接地址（Weave 内链）', () => { copyNodeLink(fav.mapId, fav.nodeId, { topic: fav.name || '' }); });
+  add('✏️', '重命名…', () => { renameFavorite(fav).catch(() => {}); });
+  menu.appendChild(make('div', 'im-sep'));
+  add('🗑', '移除收藏', async () => {
+    try { await favoritesOp({ action: 'remove', id: fav.id }); toast(`已移除收藏：${fav.name}`, 2200); } catch (err) { toast('移除失败：' + (err?.message || err), 2600); }
+  }, 'im-danger');
+  document.body.appendChild(menu);
+  menu.style.left = Math.max(8, Math.min(x, window.innerWidth - menu.offsetWidth - 8)) + 'px';
+  menu.style.top = Math.max(8, Math.min(y, window.innerHeight - menu.offsetHeight - 8)) + 'px';
+  favItemMenuEl = menu;
+}
+function closeFavoritesPanel() {
+  if (!favPopEl) return;
+  try { favPopEl.remove(); } catch { /* ignore */ }
+  favPopEl = null;
+}
+function favoriteJump(fav, { shiftKey = false, altKey = false } = {}) {
+  if (!fav) return;
+  if (altKey && !shiftKey) {
+    clearNativeTextSelection();
+    closeFavoritesPanel();
+    showTargetInRefWindow(fav.mapId, fav.nodeId, fav.name || '');
+    return;
+  }
+  if (shiftKey) {
+    closeFavoritesPanel();
+    openRefWindow({ mapId: fav.mapId, nodeId: fav.nodeId });
+    return;
+  }
+  closeFavoritesPanel();
+  const meta = state.maps?.find?.((m) => m.id === fav.mapId);
+  if (!meta) { toast('收藏对应的知识图谱已不存在（文件可能已被删除）', 3000); return; }
+  jumpTo(fav.mapId, fav.nodeId).then((ok) => { if (ok === false) toast('收藏的节点可能已被删除（可在「收藏」里移除这条）', 2800); });
+}
+function paintFavoritesPanel() {
+  if (!favPopEl) return;
+  const list = favPopEl.querySelector('.fav-list');
+  if (!list) return;
+  const items = Array.isArray(state.favorites) ? state.favorites : [];
+  const count = favPopEl.querySelector('.fav-count-num');
+  if (count) count.textContent = `（${items.length}）`;
+  const addCur = favPopEl.querySelector('.fav-add-current');
+  if (addCur) {
+    const selId = state.selectedNodeId;
+    const selNode = selId ? findNodeElement(selId)?.nodeObj : null;
+    const already = selId && favoriteForNode(state.currentMapId, selId);
+    addCur.disabled = !selNode;
+    addCur.textContent = already ? '当前节点已收藏' : '＋ 收藏当前选中节点';
+  }
+  list.innerHTML = '';
+  if (!items.length) {
+    list.appendChild(make('div', 'fav-empty', '还没有全局收藏：选中一个节点后右键「收藏到全局收藏」，或点上方「＋ 收藏当前选中节点」'));
+    return;
+  }
+  for (const fav of items) {
+    const row = make('div', 'fav-row');
+    row.dataset.favId = fav.id;
+    row.dataset.mapId = fav.mapId;
+    row.dataset.nodeId = fav.nodeId;
+    row.tabIndex = 0;
+    const meta = state.maps?.find?.((m) => m.id === fav.mapId);
+    const fileTitle = (meta && meta.title) || fav.mapTitle || '（文件已不存在）';
+    const main = make('div', 'fav-row-main');
+    main.appendChild(make('div', 'fav-row-name', fav.name || '未命名收藏'));
+    main.appendChild(make('div', 'fav-row-sub', `《${fileTitle}》${meta?.folder ? ' · ' + meta.folder : ''}`));
+    row.appendChild(main);
+    const x = make('button', 'fav-x', '×');
+    x.type = 'button';
+    x.title = '移除这条全局收藏（不影响节点）';
+    x.addEventListener('click', async (e) => {
+      e.preventDefault();
+      e.stopPropagation();
+      try { await favoritesOp({ action: 'remove', id: fav.id }); toast(`已移除收藏：${fav.name}`, 2000); } catch (err) { toast('移除失败：' + (err?.message || err), 2400); }
+    });
+    row.appendChild(x);
+    row.title = '单击在当前窗口跳到这个节点 · Shift+单击新开参考窗口 · Alt+单击在指定窗口显示 · 右键更多';
+    row.addEventListener('click', (e) => favoriteJump(fav, { shiftKey: e.shiftKey, altKey: e.altKey && !e.shiftKey }));
+    row.addEventListener('contextmenu', (e) => { e.preventDefault(); e.stopPropagation(); openFavItemMenu(fav, e.clientX, e.clientY); });
+    row.addEventListener('keydown', (e) => { if (e.key === 'Enter') { e.preventDefault(); favoriteJump(fav); } });
+    list.appendChild(row);
+  }
+}
+function openFavoritesPanel() {
+  if (favPopEl) { closeFavoritesPanel(); return; }
+  closeBookmarkMenu();
+  const btn = els.btnFav;
+  const pop = make('div', 'fav-pop');
+  pop.id = 'favPop';
+  pop.setAttribute('role', 'menu');
+  const head = make('div', 'fav-head');
+  head.appendChild(wi('sparkle', 'no-mr'));
+  head.appendChild(document.createTextNode(' 全局收藏 '));
+  head.appendChild(make('span', 'fav-count-num', ''));
+  const addCur = make('button', 'fav-add-current', '＋ 收藏当前选中节点');
+  addCur.type = 'button';
+  addCur.addEventListener('click', async (e) => {
+    e.preventDefault();
+    e.stopPropagation();
+    const id = state.selectedNodeId;
+    const node = id ? findNodeElement(id)?.nodeObj : null;
+    if (!id || !node) { toast('先在画布上选中一个节点', 2200); return; }
+    await addFavoriteNode(state.currentMapId, id, node.topic || '');
+    paintFavoritesPanel();
+  });
+  head.appendChild(addCur);
+  pop.appendChild(head);
+  pop.appendChild(make('div', 'fav-tip', '跨文件收藏常看的节点：单击跳转 · Shift+单击新开参考窗口 · Alt+单击在指定窗口显示 · 右键改名 / 复制链接 / 移除'));
+  const list = make('div', 'fav-list');
+  pop.appendChild(list);
+  document.body.appendChild(pop);
+  favPopEl = pop;
+  paintFavoritesPanel();
+  const r = btn?.getBoundingClientRect();
+  const pw = pop.offsetWidth || 340;
+  const left = r ? Math.max(8, Math.min(r.left, window.innerWidth - pw - 8)) : 16;
+  pop.style.left = Math.round(left) + 'px';
+  pop.style.top = Math.round((r ? r.bottom + 6 : 50)) + 'px';
+  pop.style.maxHeight = Math.max(180, window.innerHeight - (r ? r.bottom + 18 : 70)) + 'px';
+}
+function setupFavoritesUI() {
+  els.btnFav?.addEventListener('click', (e) => { e.preventDefault(); e.stopPropagation(); openFavoritesPanel(); });
+  document.addEventListener('keydown', (e) => {
+    if (e.key !== 'Escape') return;
+    closeFavItemMenu();
+    if (favPopEl) closeFavoritesPanel();
+  }, true);
+  renderFavBadge();
+}
+
+// ---------------- 多选批量操作（Ctrl+单击 / 空白框选 2 个以上节点后浮出的工具条） ----------------
+let movePickTimer = 0;
+function multiSelectedElems() {
+  const list = Array.isArray(mind?.currentNodes) ? mind.currentNodes : [];
+  return list.filter((el) => el?.nodeObj && el.isConnected && els.map?.contains(el));
+}
+/** Ctrl/⌘+单击节点：切换这个节点是否在多选集合里（首次多选会保留之前的单选节点）。 */
+function toggleNodeMultiSelect(tpc) {
+  if (!tpc?.nodeObj || !mind) return;
+  const cur = Array.isArray(mind.currentNodes) ? mind.currentNodes.filter((el) => el?.nodeObj) : [];
+  const inSel = cur.includes(tpc);
+  if (typeof mind.selection?.select === 'function' && typeof mind.selection?.deselect === 'function') {
+    if (inSel) mind.selection.deselect(tpc);
+    else mind.selection.select(tpc);
+  } else {
+    // 兜底：手动维护 currentNodes / .selected / 事件（库版本变了也不会失效）
+    if (inSel) {
+      tpc.classList.remove('selected');
+      mind.currentNodes = cur.filter((el) => el !== tpc);
+      try { mind.bus.fire('unselectNodes', [tpc.nodeObj]); } catch { /* ignore */ }
+    } else {
+      tpc.classList.add('selected');
+      mind.currentNodes = [...cur, tpc];
+      try { mind.bus.fire('selectNodes', [tpc.nodeObj]); } catch { /* ignore */ }
+    }
+  }
+  if (!inSel || cur.length <= 1) {
+    state.selectedNodeId = tpc.nodeObj.id;
+    try { renderInspector(); } catch { /* ignore */ }
+  } else {
+    // 取消的是当前右侧面板显示的节点：改显示剩下的最后一个
+    const rest = (mind.currentNodes || []).filter((el) => el?.nodeObj);
+    const last = rest[rest.length - 1];
+    if (last) {
+      state.selectedNodeId = last.nodeObj.id;
+      try { renderInspector(); } catch { /* ignore */ }
+    }
+  }
+  try { syncMultiSelectBar(); } catch { /* ignore */ }
+  broadcastSwapView();
+}
+function syncMultiSelectBar() {
+  const bar = document.getElementById('multiBar');
+  if (!bar) return;
+  const list = multiSelectedElems();
+  const show = list.length >= 2;
+  bar.classList.toggle('hidden', !show);
+  if (!show) return;
+  const cnt = bar.querySelector('.mb-count');
+  if (cnt) cnt.textContent = `已选 ${list.length} 个节点`;
+  const linkBtn = bar.querySelector('[data-mb="link"]');
+  if (linkBtn) {
+    const targets = peerLinkTargets();
+    const t = targets[0];
+    linkBtn.title = t
+      ? `把这 ${list.length} 个节点都链接到${t.label}选中的「${shortTopic(t.topic, 14)}」（双向链接）`
+      : '先在另一个窗口（参考窗口 / 参考板 / 主窗口）选中目标节点，再回来点这里批量建链接';
+    linkBtn.classList.toggle('mb-hint', !t);
+  }
+}
+async function batchAddTagToSelected() {
+  const list = multiSelectedElems();
+  if (list.length < 2) return;
+  const input = await libAskText({
+    title: `给 ${list.length} 个选中节点加标签`,
+    label: '要添加的标签（多个用逗号 / 分号分隔）',
+    value: '',
+    placeholder: '例如：重点, 待复习',
+    hint: '只追加不删除原有标签；已有相同标签会自动去重。标签可用于搜索 tag: 和左栏「知识整理」。',
+    okText: '添加标签',
+  });
+  if (!input) return;
+  const tags = cleanLabelInput(input);
+  if (!tags.length) { toast('没有有效标签', 2000); return; }
+  let changed = 0;
+  for (const el of list) {
+    const node = el.nodeObj;
+    if (!node) continue;
+    const cur = readLabelList(node, 'tags');
+    const seen = new Set(cur.map((t) => t.toLowerCase()));
+    const next = cur.slice();
+    for (const t of tags) {
+      const k = t.toLowerCase();
+      if (!seen.has(k)) { seen.add(k); next.push(t); }
+    }
+    if (next.length !== cur.length) { node.tags = next; changed += 1; }
+  }
+  if (!changed) { toast('选中的节点都已经有这些标签了', 2200); return; }
+  try { applyNodeEnhancements(); } catch { /* ignore */ }
+  try { await saveNow(); } catch { /* ignore */ }
+  renderInspector();
+  toast(`已给 ${changed} 个节点加上标签：${tags.join('、')}`, 2600);
+}
+async function batchLinkSelectedToTarget() {
+  const list = multiSelectedElems();
+  if (list.length < 2) return;
+  const target = peerLinkTargets()[0];
+  if (!target?.mapId || !target?.nodeId) {
+    toast('先在另一个窗口（参考窗口 / 参考板 / 主窗口）选中要链接到的目标节点，再回来点这里；单个建链也可用右侧「链接到另一窗口选中的节点」', 4200);
+    return;
+  }
+  try {
+    await flushSave();
+    const mapId = state.currentMapId;
+    let linked = 0;
+    let existed = 0;
+    for (const el of list) {
+      const nid = String(el.nodeObj?.id || '');
+      if (!nid) continue;
+      if (target.mapId === mapId && target.nodeId === nid) continue;
+      const res = await api('/api/links', jsonOptions('POST', { from: { mapId, nodeId: nid }, to: { mapId: target.mapId, nodeId: target.nodeId } }));
+      if (res?.created) linked += 1; else existed += 1;
+    }
+    await refreshCurrentLinksFromServer();
+    for (const el of list) {
+      const nid = String(el.nodeObj?.id || '');
+      if (nid) { try { applyHyperLinks(nid); } catch { /* ignore */ } }
+    }
+    scheduleApply();
+    renderInspector();
+    toast(`已把 ${linked} 个节点链接到${target.label}选中的「${shortTopic(target.topic, 14)}」` + (existed ? `（${existed} 个原来就链过）` : '') + '（双向链接）', 3000);
+  } catch (err) {
+    toast('批量建链失败：' + (err?.message || err), 3200);
+  }
+}
+function closeMovePickModal() {
+  clearTimeout(movePickTimer);
+  document.getElementById('movePickModal')?.remove();
+}
+function openMoveTargetPicker() {
+  closeMovePickModal();
+  const moving = multiSelectedElems();
+  if (moving.length < 2) return;
+  const movingIds = new Set(moving.map((el) => String(el.nodeObj?.id || '')));
+  const modal = make('div', 'modal');
+  modal.id = 'movePickModal';
+  modal.setAttribute('role', 'dialog');
+  modal.setAttribute('aria-label', '把选中节点移到哪个节点下面');
+  const box = make('div', 'modal-box trash-box dead-pick-box');
+  const head = make('div', 'modal-head');
+  head.appendChild(make('span', '', `把 ${moving.length} 个选中节点移到哪个节点下面？`));
+  const closeBtn = make('button', 'icon-btn', '×');
+  closeBtn.type = 'button';
+  closeBtn.title = '关闭（Esc）';
+  closeBtn.addEventListener('click', closeMovePickModal);
+  head.appendChild(closeBtn);
+  box.appendChild(head);
+  box.appendChild(make('div', 'dead-pick-info', `将移动：${moving.slice(0, 4).map((el) => `「${shortTopic(el.nodeObj?.topic || '', 12)}」`).join('、')}${moving.length > 4 ? ' 等' : ''}。只列出当前图谱里可见的节点（折叠分支里的节点先展开才能选）；不能移到被移动节点自己的子树里。`));
+  const input = make('input', 'org-filter dead-pick-input');
+  input.type = 'search';
+  input.placeholder = '搜索当前图谱里的目标节点（标题 / 原文 / 备注 / 标签）…';
+  input.autocomplete = 'off';
+  box.appendChild(input);
+  const hint = make('div', 'dead-pick-hint', '输入关键词后从结果里点一个节点：选中的节点都会成为它的子节点（Ctrl+Z 可撤销）。');
+  box.appendChild(hint);
+  const list = make('div', 'dead-pick-list');
+  box.appendChild(list);
+  const actions = make('div', 'url-actions');
+  const cancel = make('button', 'btn', '取消');
+  cancel.type = 'button';
+  cancel.addEventListener('click', closeMovePickModal);
+  actions.appendChild(cancel);
+  box.appendChild(actions);
+  modal.appendChild(box);
+  modal.addEventListener('pointerdown', (e) => { if (e.target === modal) closeMovePickModal(); });
+  document.body.appendChild(modal);
+  let seq = 0;
+  const runSearch = async () => {
+    const q = input.value.trim();
+    const my = ++seq;
+    if (!q) {
+      list.innerHTML = '';
+      hint.textContent = '输入关键词后从结果里点一个节点：选中的节点都会成为它的子节点（Ctrl+Z 可撤销）。';
+      return;
+    }
+    hint.textContent = '搜索中…';
+    try {
+      const { results = [] } = await api('/api/search?q=' + encodeURIComponent(q) + '&maps=' + encodeURIComponent(state.currentMapId || ''));
+      if (my !== seq || !document.getElementById('movePickModal')) return;
+      const targets = [];
+      for (const r of results) {
+        if (r.mapId !== state.currentMapId || !r.nodeId) continue;
+        if (movingIds.has(String(r.nodeId))) continue;
+        const el = findNodeElement(r.nodeId);
+        if (!el) continue; // 折叠分支里不可见：先展开
+        if (moving.some((m) => m !== el && (m.contains(el) || el.contains(m)))) continue; // 不能互相移进子树
+        if (targets.some((x) => x.nodeId === r.nodeId)) continue;
+        targets.push({ r, el });
+        if (targets.length >= 15) break;
+      }
+      hint.textContent = targets.length
+        ? '点一个节点作为新父节点（选中节点都会移到它下面）'
+        : '当前图谱可见节点里没有匹配的目标（折叠分支里的节点先展开；不能移进被移动节点自己的子树）';
+      list.innerHTML = '';
+      for (const { r } of targets) {
+        const row = make('button', 'dead-pick-row');
+        row.type = 'button';
+        row.dataset.nodeId = r.nodeId;
+        const main = make('span', 'dead-pick-row-main');
+        main.appendChild(make('span', 'org-row-topic', r.topic || '（空主题）'));
+        main.appendChild(make('span', 'org-row-meta', '当前图谱节点'));
+        row.appendChild(main);
+        row.appendChild(make('span', 'dead-pick-go', '移到这里'));
+        row.addEventListener('click', async () => {
+          const targetEl = findNodeElement(r.nodeId);
+          closeMovePickModal();
+          if (!targetEl) { toast('目标节点已不在画布上', 2400); return; }
+          const elsNow = multiSelectedElems();
+          if (elsNow.length < 2) { toast('多选已取消', 2200); return; }
+          let ok = false;
+          try { ok = Boolean(mind.moveNodesIn(elsNow, targetEl)); } catch { ok = false; }
+          if (!ok) { toast('移动失败（不能移到被移动节点自己的子树里）', 2800); return; }
+          try { mind.clearSelection(); } catch { /* ignore */ }
+          syncMultiSelectBar();
+          toast(`已把 ${elsNow.length} 个节点移到「${shortTopic(r.topic, 14)}」下面（Ctrl+Z 可撤销）`, 2800);
+        });
+        list.appendChild(row);
+      }
+    } catch (err) {
+      if (my === seq) hint.textContent = '搜索失败：' + (err?.message || err);
+    }
+  };
+  input.addEventListener('input', () => { clearTimeout(movePickTimer); movePickTimer = setTimeout(runSearch, 250); });
+  input.addEventListener('keydown', (e) => {
+    e.stopPropagation();
+    if (e.key === 'Escape') { e.preventDefault(); closeMovePickModal(); }
+  });
+  setTimeout(() => input.focus(), 0);
+}
+async function batchDeleteSelected() {
+  const list = multiSelectedElems();
+  if (list.length < 2) return;
+  try { await mind.removeNodes(list); } catch (err) { toast('批量删除失败：' + (err?.message || err), 2800); return; }
+  try { mind.clearSelection(); } catch { /* ignore */ }
+  syncMultiSelectBar();
+}
+function setupMultiSelectUI() {
+  const bar = document.getElementById('multiBar');
+  if (!bar) return;
+  bar.addEventListener('click', (e) => {
+    e.preventDefault();
+    e.stopPropagation();
+    const btn = e.target.closest?.('[data-mb]');
+    if (!btn) return;
+    const act = btn.dataset.mb;
+    if (act === 'tag') batchAddTagToSelected().catch(() => {});
+    else if (act === 'link') batchLinkSelectedToTarget().catch(() => {});
+    else if (act === 'move') openMoveTargetPicker();
+    else if (act === 'delete') batchDeleteSelected().catch(() => {});
+    else if (act === 'clear') {
+      try { mind?.clearSelection?.(); } catch { /* ignore */ }
+      state.selectedNodeId = null;
+      try { showInspectorEmpty(); } catch { /* ignore */ }
+      syncMultiSelectBar();
+    }
+  });
+  // 多选时按 Esc 优先取消多选（单个选中 / 弹层打开时保持原行为）
+  window.addEventListener('keydown', (e) => {
+    if (e.key !== 'Escape') return;
+    if (multiSelectedElems().length < 2) return;
+    if (document.querySelector('.modal:not(.hidden), .mind-elixir-menu, .img-menu:not(.hidden), #richMenu:not(.hidden)')) return;
+    const ae = document.activeElement;
+    if (ae && (ae.tagName === 'INPUT' || ae.tagName === 'TEXTAREA' || ae.isContentEditable)) return;
+    e.preventDefault();
+    e.stopPropagation();
+    try { mind?.clearSelection?.(); } catch { /* ignore */ }
+    syncMultiSelectBar();
+  }, true);
 }
 
 async function boot() {
@@ -17021,6 +17538,9 @@ async function boot() {
   setupSidebarUI();
   loadVaultInfo();
   loadQuickAccess();
+  loadFavorites();
+  setupFavoritesUI();
+  setupMultiSelectUI();
   checkVaultHealth();
   try {
     await Promise.all([loadMaps(), loadPlaybackStore()]);

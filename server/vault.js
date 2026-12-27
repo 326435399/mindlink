@@ -13,6 +13,9 @@ const MAP_EXT = '.mind.json';
 export const FOLDERS_FILE = 'folders.json';
 // 顶栏「快捷访问」：硬盘文件夹的全局书签列表（vault 级，不随单张图谱进出，只存路径和显示名）
 export const QUICK_ACCESS_FILE = 'quick-access.json';
+export const FAVORITES_FILE = 'favorites.json';
+const FAVORITES_MAX = 200;
+const FAVORITE_NAME_MAX = 40;
 const QUICK_ACCESS_MAX = 60;
 const QUICK_ACCESS_NAME_MAX = 60;
 // 视频播放进度（vault 级，不进知识图谱文件）：{ version, items: { [mapId]: { [nodeId|url|clip]: { t, d, at } } } }
@@ -1182,6 +1185,7 @@ export class Vault {
     this._migrating = false;
     this.folders = new Set(); // 分类文件夹路径（"学习/Unity" 形式，已展开所有上级）
     this.quickAccess = []; // 顶栏快捷访问：[{ id, name, path }]（全局，vault 级，见 quick-access.json）
+    this.favorites = []; // 全局收藏（跨文件常看节点）：[{ id, mapId, nodeId, name, mapTitle, at }]（vault 级，见 favorites.json）
     this.playback = { version: 1, items: {} }; // 视频播放进度（vault 级，见 .playback.json）
     this._playbackTimer = null;
     this.corruptFiles = []; // 解析失败被跳过的 .mind.json（loadAll 时收集；供 /api/health 与启动提示，原文件不动）
@@ -1912,6 +1916,27 @@ export class Vault {
       console.warn(`[vault] 读取快捷访问失败: ${err.message}`);
       this.quickAccess = [];
     }
+    // 全局收藏（跨文件常看节点）：读盘容错
+    try {
+      const favPath = path.join(this.dir, FAVORITES_FILE);
+      if (fs.existsSync(favPath)) {
+        const raw = JSON.parse(fs.readFileSync(favPath, 'utf8'));
+        this.favorites = Array.isArray(raw) ? raw
+          .filter((it) => it && typeof it === 'object' && it.id && it.mapId && it.nodeId)
+          .map((it) => ({
+            id: String(it.id),
+            mapId: String(it.mapId),
+            nodeId: String(it.nodeId),
+            name: String(it.name || '').replace(/\s+/g, ' ').trim().slice(0, FAVORITE_NAME_MAX) || '未命名收藏',
+            mapTitle: String(it.mapTitle || ''),
+            at: String(it.at || ''),
+          }))
+          .slice(0, FAVORITES_MAX) : [];
+      }
+    } catch (err) {
+      console.warn(`[vault] 读取全局收藏失败: ${err.message}`);
+      this.favorites = [];
+    }
     // 视频播放进度：读盘容错（坏文件 / 旧格式不影响其它数据）
     try {
       const pbPath = path.join(this.dir, PLAYBACK_FILE);
@@ -2249,6 +2274,88 @@ export class Vault {
       return done();
     }
     throw Object.assign(new Error('未知的快捷访问操作：' + action), { status: 400 });
+  }
+
+  // ---------------- 全局收藏（跨文件常看节点；vault 级 favorites.json，多窗口共享） ----------------
+  listFavorites() {
+    return (this.favorites || []).map((it) => ({ ...it }));
+  }
+
+  writeFavorites() {
+    const full = path.join(this.dir, FAVORITES_FILE);
+    atomicWriteFileSync(full, JSON.stringify(this.favorites || [], null, 2) + '\n', { encoding: 'utf8' });
+  }
+
+  /**
+   * 全局收藏操作（原子操作，多窗口不会互相覆盖）：
+   *   add { mapId, nodeId, name? } | rename { id, name } | remove { id } | reorder { ids } | clear
+   * 同一节点（mapId+nodeId）只收藏一次；新增放最前。
+   */
+  favoritesOp(op = {}) {
+    const action = String(op?.action || '').toLowerCase();
+    const items = this.favorites || (this.favorites = []);
+    const done = (extra = {}) => ({ items: this.listFavorites(), ...extra });
+    if (action === 'add') {
+      const mapId = String(op.mapId || '').trim();
+      const nodeId = String(op.nodeId || '').trim();
+      if (!mapId || !nodeId) throw Object.assign(new Error('缺少图谱或节点'), { status: 400 });
+      const rec = this.maps.get(mapId);
+      if (!rec) throw Object.assign(new Error('要收藏的节点所在知识图谱不存在'), { status: 404 });
+      const node = findNode(rec.data?.nodeData, nodeId);
+      if (!node) throw Object.assign(new Error('要收藏的节点不存在（可能已被删除）'), { status: 404 });
+      const existing = items.find((it) => it.mapId === mapId && it.nodeId === nodeId);
+      if (existing) return done({ existed: true, item: { ...existing } });
+      if (items.length >= FAVORITES_MAX) {
+        throw Object.assign(new Error(`全局收藏最多保存 ${FAVORITES_MAX} 个节点，请先移除一些`), { status: 400 });
+      }
+      const topic = String(node.topic || '').replace(/\s+/g, ' ').trim();
+      const name = String(op.name ?? '').replace(/\s+/g, ' ').trim().slice(0, FAVORITE_NAME_MAX) || (topic ? topic.slice(0, FAVORITE_NAME_MAX) : '（空主题）');
+      const item = {
+        id: 'fv' + Date.now().toString(36) + Math.random().toString(36).slice(2, 6),
+        mapId, nodeId, name,
+        mapTitle: rec.title || '',
+        at: new Date().toISOString(),
+      };
+      items.unshift(item);
+      this.writeFavorites();
+      return done({ existed: false, item: { ...item } });
+    }
+    const findIndex = (id) => items.findIndex((it) => it.id === String(id || ''));
+    if (action === 'rename') {
+      const idx = findIndex(op.id);
+      if (idx < 0) throw Object.assign(new Error('收藏条目不存在（可能已在其它窗口移除）'), { status: 404 });
+      const name = String(op.name ?? '').replace(/\s+/g, ' ').trim().slice(0, FAVORITE_NAME_MAX);
+      if (!name) throw Object.assign(new Error('名称不能为空'), { status: 400 });
+      items[idx] = { ...items[idx], name };
+      this.writeFavorites();
+      return done({ item: { ...items[idx] } });
+    }
+    if (action === 'remove') {
+      const idx = findIndex(op.id);
+      if (idx < 0) throw Object.assign(new Error('收藏条目不存在（可能已在其它窗口移除）'), { status: 404 });
+      const [removed] = items.splice(idx, 1);
+      this.writeFavorites();
+      return done({ removed: { ...removed } });
+    }
+    if (action === 'reorder') {
+      if (!Array.isArray(op.ids)) throw Object.assign(new Error('缺少排序后的 id 列表'), { status: 400 });
+      const byId = new Map(items.map((it) => [it.id, it]));
+      const next = [];
+      for (const raw of op.ids) {
+        const id = String(raw || '');
+        if (byId.has(id)) { next.push(byId.get(id)); byId.delete(id); }
+      }
+      for (const it of items) if (byId.has(it.id)) next.push(it);
+      this.favorites = next;
+      this.writeFavorites();
+      return done();
+    }
+    if (action === 'clear') {
+      this.favorites = [];
+      this.writeFavorites();
+      return done();
+    }
+    throw Object.assign(new Error('未知的全局收藏操作：' + action), { status: 400 });
   }
 
   // ---------------- 视频播放进度（vault 级 .playback.json；按 图谱 / 节点+视频+片段 记住上次看到的位置） ----------------
