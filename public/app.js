@@ -2238,7 +2238,7 @@ function decorateNodeContextMenu(nodeId) {
     addAction('ml-ctx-copyquote', '⧉', '复制引用（标题 · 文件名）', '⧉', '复制「标题 · 文件名」纯文本引用（粘贴到聊天 / 笔记里能看出是哪个节点）', () => { copyNodeLink(state.currentMapId, nodeId, { topic: markedNode?.topic || '', mapTitle: state.title || '', quote: true }); });
     {
       const favHere = favoriteForNode(state.currentMapId, nodeId);
-      addAction('ml-ctx-fav', '⭐', favHere ? '取消全局收藏' : '收藏到全局收藏', '★', favHere
+      addAction('ml-ctx-fav', '⭐', favHere ? '取消全局收藏' : '收藏到全局收藏', '', favHere
         ? '从顶栏「收藏」（跨文件常看节点）里移除这个节点'
         : '把这个节点加入顶栏「收藏」（全局收藏：跨文件常看节点，所有图谱里的收藏都能一键打开）', () => { toggleFavoriteNode(state.currentMapId, nodeId, markedNode?.topic || ''); });
     }
@@ -3530,6 +3530,11 @@ function applySearchHitHighlight(el, terms, { scroll = true } = {}) {
   if (scroll && firstRange) {
     requestAnimationFrame(() => {
       try {
+        // 前面的 focus / scrollIntoView 可能正在做 0.3s transform 过渡（库会临时设 style.transition='transform 0.3s'）：
+        // 过渡中 getBoundingClientRect 还是旧位置、readCanvasView 却是目标 transform，直接算 dx/dy 会算错并被过渡带到错误位置。
+        // 先关掉过渡让画面立刻落到当前目标位置，再按实际几何精确居中到第一处命中。
+        const c = getMapTransformEl();
+        if (c?.style) { c.style.transition = 'none'; void c.offsetWidth; }
         const rect = firstRange.getBoundingClientRect();
         const box = els.map.getBoundingClientRect();
         if (!rect.width || !box.width) return;
@@ -11456,7 +11461,8 @@ async function showTargetInRefWindow(mapId, nodeId, topicHint = '') {
   }
   if (refs.length === 1) {
     const res = await sendOpenNodeToWindow(refs[0].clientId, mapId, nodeId);
-    if (res.ok) toast(`已在「${peerDisplayName(refs[0], 0)}」显示：${shortTopic(fallback, 18)}`, 2400);
+    const refName = String(refs[0]?.view?.name || '').trim();
+    if (res.ok) toast(refName ? `已在「${refName}」显示：${shortTopic(fallback, 18)}` : `已在参考窗口显示：${shortTopic(fallback, 18)}`, 2400);
     else toast('参考窗口打开失败：' + (res.error || '窗口可能已关闭'), 3200);
     return;
   }
