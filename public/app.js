@@ -11873,6 +11873,126 @@ function closeOrganizeModal() {
   if (organizeKeyHandler) { document.removeEventListener('keydown', organizeKeyHandler, true); organizeKeyHandler = null; }
 }
 
+// ---------------- 失效链接「重新指向」目标选择器（知识整理 · 失效链接 tab） ----------------
+let deadPickTimer = 0;
+let deadPickItem = null;
+let deadPickOnDone = null;
+let deadPickSeq = 0;
+function closeDeadPickModal() {
+  clearTimeout(deadPickTimer);
+  document.getElementById('deadPickModal')?.remove();
+  deadPickItem = null;
+  deadPickOnDone = null;
+}
+function openDeadRetargetPicker(item, onDone = null) {
+  closeDeadPickModal();
+  if (!item) return;
+  deadPickItem = item;
+  deadPickOnDone = onDone;
+  const modal = make('div', 'modal');
+  modal.id = 'deadPickModal';
+  modal.setAttribute('role', 'dialog');
+  modal.setAttribute('aria-label', '重新指向目标节点');
+  const box = make('div', 'modal-box trash-box dead-pick-box');
+  const head = make('div', 'modal-head');
+  head.appendChild(make('span', '', '重新指向失效链接'));
+  const closeBtn = make('button', 'icon-btn', '×');
+  closeBtn.type = 'button';
+  closeBtn.title = '关闭（Esc）';
+  closeBtn.addEventListener('click', closeDeadPickModal);
+  head.appendChild(closeBtn);
+  box.appendChild(head);
+  const info = make('div', 'dead-pick-info');
+  info.appendChild(make('div', 'dead-pick-src', `源节点：${item.nodeTopic || '（空主题）'} · ${item.mapTitle || ''}`));
+  info.appendChild(make('div', 'dead-pick-old', `旧目标：${item.kind === 'inline' ? '行内链接' + (item.text ? '「' + item.text + '」' : '') : '节点链接'} → ${item.href || ''}${item.reason ? '（' + item.reason + '）' : ''}`));
+  box.appendChild(info);
+  const input = make('input', 'org-filter dead-pick-input');
+  input.type = 'search';
+  input.placeholder = '输入关键词搜索新的目标节点（标题 / 原文 / 备注 / 标签）…';
+  input.autocomplete = 'off';
+  box.appendChild(input);
+  const hint = make('div', 'dead-pick-hint', '输入关键词后从结果里点一个节点作为新的链接目标（建立双向链接；行内链接文字保留、只改指向）。');
+  box.appendChild(hint);
+  const list = make('div', 'dead-pick-list');
+  box.appendChild(list);
+  const actions = make('div', 'url-actions');
+  const cancel = make('button', 'btn', '取消');
+  cancel.type = 'button';
+  cancel.addEventListener('click', closeDeadPickModal);
+  actions.appendChild(cancel);
+  box.appendChild(actions);
+  modal.appendChild(box);
+  modal.addEventListener('pointerdown', (e) => { if (e.target === modal) closeDeadPickModal(); });
+  document.body.appendChild(modal);
+  let seq = 0;
+  const FIELD_LABEL = { topic: '标题命中', note: '备注命中', tag: '标签命中', alias: '别名命中', map: '图谱范围命中', folder: '文件夹命中', link: '网页链接命中' };
+  const runSearch = async () => {
+    const q = input.value.trim();
+    const my = ++seq;
+    deadPickSeq = my;
+    if (!q) {
+      list.innerHTML = '';
+      hint.textContent = '输入关键词后从结果里点一个节点作为新的链接目标（建立双向链接；行内链接文字保留、只改指向）。';
+      return;
+    }
+    hint.textContent = '搜索中…';
+    try {
+      const { results = [] } = await api('/api/search?q=' + encodeURIComponent(q));
+      if (my !== seq || !document.getElementById('deadPickModal') || !deadPickItem) return;
+      hint.textContent = results.length ? `找到 ${results.length} 个节点（显示前 20 个）；点一个作为新目标` : '没有找到匹配的节点，换个关键词试试';
+      list.innerHTML = '';
+      const seen = new Set();
+      let shown = 0;
+      for (const r of results) {
+        if (shown >= 20) break;
+        const key = r.mapId + ':' + r.nodeId;
+        if (seen.has(key)) continue;
+        seen.add(key);
+        if (r.mapId === deadPickItem.mapId && r.nodeId === deadPickItem.nodeId) continue;
+        const row = make('button', 'dead-pick-row');
+        row.type = 'button';
+        row.dataset.mapId = r.mapId || '';
+        row.dataset.nodeId = r.nodeId || '';
+        const main = make('span', 'dead-pick-row-main');
+        main.appendChild(make('span', 'org-row-topic', r.topic || '（空主题）'));
+        main.appendChild(make('span', 'org-row-meta', `${r.mapTitle || ''}${r.field && FIELD_LABEL[r.field] ? ' · ' + FIELD_LABEL[r.field] : ''}`));
+        row.appendChild(main);
+        row.appendChild(make('span', 'dead-pick-go', '指向这里'));
+        row.addEventListener('click', () => { pickDeadTarget(r); });
+        list.appendChild(row);
+        shown += 1;
+      }
+    } catch (err) {
+      if (my === seq) hint.textContent = '搜索失败：' + (err?.message || err);
+    }
+  };
+  async function pickDeadTarget(r) {
+    const it = deadPickItem;
+    const done = deadPickOnDone;
+    if (!it || !r?.mapId || !r?.nodeId) return;
+    closeDeadPickModal();
+    try {
+      const res = await api('/api/organize/dead-links/retarget', jsonOptions('POST', {
+        mapId: it.mapId, nodeId: it.nodeId, kind: it.kind, href: it.href, toMapId: r.mapId, toNodeId: r.nodeId,
+      }));
+      toast(`已重新指向「${shortTopic(r.topic, 18)}」` + (it.kind === 'inline' ? '（行内链接文字保留）' : ''), 2600);
+      if ((res?.changedMaps || []).some((m) => m.id === state.currentMapId)) {
+        await reloadCurrentMapFromServer(state.currentMapId, { preserveView: true }).catch(() => {});
+      }
+      if (typeof done === 'function') done(res);
+    } catch (err) {
+      toast('重新指向失败：' + (err?.message || err), 3200);
+      if (typeof done === 'function') done(null);
+    }
+  }
+  input.addEventListener('input', () => { clearTimeout(deadPickTimer); deadPickTimer = setTimeout(runSearch, 250); });
+  input.addEventListener('keydown', (e) => {
+    e.stopPropagation();
+    if (e.key === 'Escape') { e.preventDefault(); closeDeadPickModal(); }
+  });
+  setTimeout(() => input.focus(), 0);
+}
+
 function openOrganizeModal() {
   closeOrganizeModal();
   if (typeof closeListDialog === 'function') closeListDialog();
@@ -11903,7 +12023,16 @@ function openOrganizeModal() {
   modal.appendChild(box);
   modal.addEventListener('pointerdown', (e) => { if (e.target === modal) closeOrganizeModal(); });
   organizeKeyHandler = (e) => {
-    if (e.key === 'Escape') { e.preventDefault(); e.stopPropagation(); closeOrganizeModal(); }
+    if (e.key !== 'Escape') return;
+    if (document.getElementById('deadPickModal')) {
+      e.preventDefault();
+      e.stopPropagation();
+      closeDeadPickModal();
+      return;
+    }
+    e.preventDefault();
+    e.stopPropagation();
+    closeOrganizeModal();
   };
   document.addEventListener('keydown', organizeKeyHandler, true);
   document.body.appendChild(modal);
@@ -11919,6 +12048,7 @@ function openOrganizeModal() {
     { id: 'tags', label: '🏷 标签聚合' },
     { id: 'maps', label: '🏝 孤立知识图谱' },
     { id: 'nodes', label: '🔹 当前图孤立节点' },
+    { id: 'dead', label: '🔗 失效链接' },
   ];
   const renderTabs = () => {
     tabs.innerHTML = '';
@@ -12132,9 +12262,154 @@ function openOrganizeModal() {
     }
   };
 
+  const renderDead = async () => {
+    body.innerHTML = '';
+    const summary = make('div', 'org-summary', '扫描全库失效链接中…');
+    body.appendChild(summary);
+    const bar = make('div', 'org-toolbar');
+    const filter = make('input', 'org-filter');
+    filter.type = 'search';
+    filter.placeholder = '筛选失效链接（源文件 / 节点 / 目标 / 原因）…';
+    bar.appendChild(filter);
+    const reread = make('button', 'btn small dead-tool-btn', '重新扫描');
+    reread.type = 'button';
+    reread.dataset.deadRescan = '1';
+    const removeAll = make('button', 'btn small dead-tool-btn dead-danger', '全部移除…');
+    removeAll.type = 'button';
+    removeAll.dataset.deadRemoveAll = '1';
+    bar.append(reread, removeAll);
+    body.appendChild(bar);
+    const listWrap = make('div', 'org-node-list dead-list');
+    body.appendChild(listWrap);
+    let all = [];
+    let shownNow = [];
+    let lastKw = '';
+    let seq = 0;
+    let busy = false;
+    const reloadCurrentIfNeeded = async (changedMaps) => {
+      if ((changedMaps || []).some((m) => m.id === state.currentMapId)) {
+        await reloadCurrentMapFromServer(state.currentMapId, { preserveView: true }).catch(() => {});
+      }
+    };
+    const load = async () => {
+      const mySeq = ++seq;
+      try {
+        const data = await api('/api/organize/dead-links');
+        if (!organizeModalEl || mySeq !== seq) return;
+        all = Array.isArray(data.items) ? data.items : [];
+        removeAll.disabled = !all.length;
+        paint();
+      } catch (err) {
+        if (organizeModalEl && mySeq === seq) summary.textContent = '读取失败：' + (err?.message || err);
+      }
+    };
+    const removeItems = async (items, label) => {
+      if (!items.length || busy) return;
+      busy = true;
+      try {
+        const res = await api('/api/organize/dead-links/remove', jsonOptions('POST', {
+          items: items.map((x) => ({ mapId: x.mapId, nodeId: x.nodeId, kind: x.kind, href: x.href })),
+        }));
+        toast(`已移除 ${res.removed ?? items.length} 条失效链接（${label}）`, 2400);
+        await reloadCurrentIfNeeded(res.changedMaps);
+        await load();
+      } catch (err) {
+        toast('移除失效链接失败：' + (err?.message || err), 3000);
+      } finally {
+        busy = false;
+      }
+    };
+    const paint = () => {
+      listWrap.innerHTML = '';
+      const kw = filter.value.trim().toLowerCase();
+      lastKw = kw;
+      const shown = kw
+        ? all.filter((x) => `${x.mapTitle || ''} ${x.nodeTopic || ''} ${x.href || ''} ${x.text || ''} ${x.reason || ''}`.toLowerCase().includes(kw))
+        : all;
+      shownNow = shown;
+      removeAll.textContent = kw ? `移除筛选（${shown.length}）…` : '全部移除…';
+      removeAll.title = kw ? `只移除当前筛选出的 ${shown.length} 条失效链接（其它文件不受影响）` : '移除全库所有失效链接（可先用筛选框缩小范围再清理）';
+      if (!all.length) {
+        removeAll.disabled = true;
+        removeAll.textContent = '全部移除…';
+        summary.textContent = '没有失效链接：全库所有链接目标都存在 ✓';
+        listWrap.appendChild(make('div', 'org-empty', '没有失效链接；可以点「重新扫描」再查一次'));
+        return;
+      }
+      removeAll.disabled = !shown.length;
+      const mapCount = new Set(all.map((x) => x.mapId)).size;
+      summary.textContent = `共 ${all.length} 条失效链接 · 分布在 ${mapCount} 个文件中（这里只列清单，点「移除」或「重新指向」才会改动；清理前可先逐条检查）`;
+      if (!shown.length) {
+        listWrap.appendChild(make('div', 'org-empty', '没有匹配筛选条件的失效链接'));
+        return;
+      }
+      const groups = new Map();
+      for (const it of shown) {
+        if (!groups.has(it.mapId)) groups.set(it.mapId, { mapId: it.mapId, mapTitle: it.mapTitle, items: [] });
+        groups.get(it.mapId).items.push(it);
+      }
+      for (const g of groups.values()) {
+        const gEl = make('div', 'dead-group');
+        gEl.dataset.mapId = g.mapId;
+        const gh = make('div', 'dead-group-head');
+        gh.appendChild(make('span', 'dead-group-title', `${g.mapTitle || '（未命名）'} · ${g.items.length} 条`));
+        const gRemove = make('button', 'dead-act dead-danger', '移除本文件全部');
+        gRemove.type = 'button';
+        gRemove.addEventListener('click', () => { removeItems(g.items, g.mapTitle || '本文件'); });
+        gh.appendChild(gRemove);
+        gEl.appendChild(gh);
+        for (const it of g.items) {
+          const row = make('div', 'org-row dead-row');
+          row.dataset.deadHref = it.href;
+          row.dataset.deadKind = it.kind;
+          const main = make('div', 'org-row-main');
+          const top = make('div', 'org-row-topic');
+          top.appendChild(make('span', 'dead-kind', it.kind === 'inline' ? '行内链接' : '节点链接'));
+          top.appendChild(document.createTextNode(' ' + (it.nodeTopic || '（空主题）')));
+          if (it.kind === 'inline' && it.text) top.appendChild(make('span', 'dead-inline-text', ` → 文字「${it.text}」`));
+          main.appendChild(top);
+          main.appendChild(make('div', 'org-row-meta', `失效目标：${it.href}${it.reason ? ' · ' + it.reason : ''}`));
+          row.appendChild(main);
+          const acts = make('div', 'dead-actions');
+          const bLoc = make('button', 'dead-act', '定位源节点');
+          bLoc.type = 'button';
+          bLoc.addEventListener('click', (e) => {
+            e.stopPropagation();
+            closeOrganizeModal();
+            jumpToNode(it.mapId, it.srcExists === false ? null : it.nodeId);
+          });
+          const bRe = make('button', 'dead-act', '重新指向…');
+          bRe.type = 'button';
+          bRe.dataset.deadRetarget = '1';
+          bRe.title = '搜索并选一个新的目标节点：建立双向链接（行内链接保留文字、只改指向）';
+          bRe.addEventListener('click', (e) => {
+            e.stopPropagation();
+            openDeadRetargetPicker(it, () => { load(); });
+          });
+          const bRm = make('button', 'dead-act dead-danger', '移除');
+          bRm.type = 'button';
+          bRm.dataset.deadRemove = '1';
+          bRm.addEventListener('click', (e) => {
+            e.stopPropagation();
+            removeItems([it], '单条');
+          });
+          acts.append(bLoc, bRe, bRm);
+          row.appendChild(acts);
+          gEl.appendChild(row);
+        }
+        listWrap.appendChild(gEl);
+      }
+    };
+    filter.addEventListener('input', paint);
+    reread.addEventListener('click', () => { summary.textContent = '扫描全库失效链接中…'; load(); });
+    removeAll.addEventListener('click', () => { if (shownNow.length) removeItems(shownNow.slice(), lastKw ? '筛选结果' : '全部'); });
+    await load();
+  };
+
   const render = () => {
     if (st.tab === 'tags') renderTags();
     else if (st.tab === 'maps') renderMaps();
+    else if (st.tab === 'dead') renderDead();
     else renderNodes();
   };
 

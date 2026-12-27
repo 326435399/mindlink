@@ -9111,6 +9111,157 @@ async function main() {
     }
   });
 
+  await step('C80', '知识整理「失效链接」清单：按源文件分组列出全库失效的节点链接 / 行内链接；逐条移除、重新指向（搜索选新目标并建双向、行内文字保留）、筛选、重新扫描、全部移除', async () => {
+    const ma = await mutApi('/api/maps', jsonOpt('POST', { title: '死链测试图甲', folder: '' }));
+    const mb = await mutApi('/api/maps', jsonOpt('POST', { title: '死链测试图乙', folder: '' }));
+    const mapA = ma.id;
+    const mapB = mb.id;
+    let p = null;
+    try {
+      const putB = (children) => mutApi('/api/maps/' + mapB, jsonOpt('PUT', {
+        title: '死链测试图乙',
+        data: { nodeData: { id: 'db-root', topic: '死链测试图乙', expanded: true, children }, direction: 1 },
+        links: {},
+      }));
+      await putB([{ id: 'd-t1', topic: '死链目标一' }, { id: 'd-t2', topic: '死链目标二' }]);
+      await mutApi('/api/maps/' + mapA, jsonOpt('PUT', {
+        title: '死链测试图甲',
+        data: { nodeData: { id: 'da-root', topic: '死链根', expanded: true, children: [
+          { id: 'd-src1', topic: '死链源节点一', rich: [{ t: '死链源节点一', l: `mindlink://${mapB}:d-t1` }] },
+          { id: 'd-src2', topic: '死链源节点二', rich: [{ t: '死链源节点二', l: `mindlink://${mapB}:d-t2` }] },
+        ] }, direction: 1 },
+        links: {
+          'd-src1': [{ to: `${mapB}:d-t1` }],
+          'd-src2': [{ to: `${mapB}:d-t2` }],
+        },
+      }));
+      // 先删乙图 d-t1：mapA 的 links 指向被 pruneIncoming 清掉，行内链接标记保留 → 产生 1 条行内死链
+      await putB([{ id: 'd-t2', topic: '死链目标二' }]);
+      p = await browser.newPage();
+      const perr = [];
+      p.on('pageerror', (e) => perr.push(String(e.message || e)));
+      await p.setViewport({ width: 1440, height: 900 });
+      await p.goto(`${mutBase}/?mapId=${mapA}`, { waitUntil: 'domcontentloaded' });
+      await waitUntilReady(p, 3);
+      await p.click('#btnOrganize');
+      await p.waitForFunction(() => !!document.getElementById('organizeModal'), { timeout: 4000, polling: 100 });
+      const tabs = await p.evaluate(() => [...document.querySelectorAll('#organizeModal .org-tab')].map((x) => x.dataset.orgTab));
+      assert(tabs.includes('dead'), '知识整理应有「失效链接」tab：' + JSON.stringify(tabs));
+      await p.evaluate(() => document.querySelector('#organizeModal .org-tab[data-org-tab="dead"]')?.click());
+      await p.waitForFunction((part) => [...document.querySelectorAll('#organizeModal .dead-row')].some((r) => (r.dataset.deadHref || '').includes(part)), { timeout: 10000, polling: 100 }, `${mapB}:d-t1`);
+      const first = await p.evaluate((mid) => ({
+        summary: document.querySelector('#organizeModal .org-summary')?.textContent || '',
+        rows: [...document.querySelectorAll(`#organizeModal .dead-group[data-map-id="${mid}"] .dead-row`)].map((r) => ({
+          kind: r.dataset.deadKind, href: r.dataset.deadHref, text: r.textContent.replace(/\s+/g, ' ').trim(),
+          retarget: !!r.querySelector('[data-dead-retarget]'), remove: !!r.querySelector('[data-dead-remove]'),
+        })),
+        groupTitle: document.querySelector(`#organizeModal .dead-group[data-map-id="${mid}"] .dead-group-title`)?.textContent || '',
+        removeAllDisabled: !!document.querySelector('#organizeModal [data-dead-remove-all]')?.disabled,
+      }), mapA);
+      const row1 = first.rows.find((r) => r.href && r.href.includes(`${mapB}:d-t1`));
+      assert(first.rows.length === 1 && row1 && row1.kind === 'inline' && /死链源节点一/.test(row1.text), '应只列出 d-src1 的行内死链：' + JSON.stringify(first.rows));
+      assert(/行内链接/.test(row1.text) && /目标节点不存在/.test(row1.text) && row1.retarget && row1.remove, '失效链接行应显示类型 / 原因与「重新指向 / 移除」按钮：' + JSON.stringify(row1));
+      assert(/死链测试图甲/.test(first.groupTitle) && /1 条/.test(first.groupTitle) && !first.removeAllDisabled, '应按源文件分组并启用「全部移除」：' + JSON.stringify(first));
+      // 筛选框：不匹配时隐藏行
+      await p.evaluate(() => {
+        const f = document.querySelector('#organizeModal .org-filter');
+        f.value = '绝对不匹配的词zzz';
+        f.dispatchEvent(new Event('input', { bubbles: true }));
+      });
+      await sleep(200);
+      const filteredEmpty = await p.evaluate(() => ({ rows: document.querySelectorAll('#organizeModal .dead-row').length, empty: document.querySelector('#organizeModal .org-empty')?.textContent || '' }));
+      assert(filteredEmpty.rows === 0 && /没有匹配/.test(filteredEmpty.empty), '筛选不匹配时应提示无匹配：' + JSON.stringify(filteredEmpty));
+      await p.evaluate(() => {
+        const f = document.querySelector('#organizeModal .org-filter');
+        f.value = '';
+        f.dispatchEvent(new Event('input', { bubbles: true }));
+      });
+      await sleep(200);
+      // 重新指向：弹选择器 → 搜索「死链目标二」→ 选乙图 d-t2
+      await p.evaluate((mid) => document.querySelector(`#organizeModal .dead-group[data-map-id="${mid}"] .dead-row[data-dead-kind="inline"] [data-dead-retarget]`)?.click(), mapA);
+      await p.waitForFunction(() => !!document.getElementById('deadPickModal'), { timeout: 3000, polling: 100 });
+      const pickInfo = await p.evaluate(() => ({
+        src: document.querySelector('#deadPickModal .dead-pick-src')?.textContent || '',
+        old: document.querySelector('#deadPickModal .dead-pick-old')?.textContent || '',
+      }));
+      assert(/死链源节点一/.test(pickInfo.src) && /死链测试图甲/.test(pickInfo.src) && pickInfo.old.includes('mindlink://') && pickInfo.old.includes('d-t1'), '重新指向弹窗应显示源节点与旧目标：' + JSON.stringify(pickInfo));
+      await p.evaluate(() => {
+        const inp = document.querySelector('#deadPickModal .dead-pick-input');
+        inp.focus();
+        inp.value = '死链目标二';
+        inp.dispatchEvent(new Event('input', { bubbles: true }));
+      });
+      await p.waitForFunction(() => [...document.querySelectorAll('#deadPickModal .dead-pick-row')].some((x) => /死链目标二/.test(x.textContent)), { timeout: 6000, polling: 100 });
+      await p.evaluate(() => {
+        const row = [...document.querySelectorAll('#deadPickModal .dead-pick-row')].find((x) => /死链目标二/.test(x.textContent));
+        row?.click();
+      });
+      await p.waitForFunction(() => !document.getElementById('deadPickModal'), { timeout: 3000, polling: 100 });
+      await p.waitForFunction((args) => ![...document.querySelectorAll(`#organizeModal .dead-group[data-map-id="${args.mid}"] .dead-row`)].some((r) => (r.dataset.deadHref || '').includes(args.part)), { timeout: 8000, polling: 100 }, { mid: mapA, part: `${mapB}:d-t1` });
+      const recA1 = await mutApi('/api/maps/' + mapA);
+      const src1 = recA1.data.nodeData.children.find((n) => n.id === 'd-src1');
+      assert(src1.rich[0].l === `mindlink://${mapB}:d-t2` && src1.rich[0].t === '死链源节点一', '重新指向行内链接应保留文字、改指新目标：' + JSON.stringify(src1.rich));
+      assert((recA1.links['d-src1'] || []).some((l) => l.to === `${mapB}:d-t2`), '重新指向应重建源节点出链：' + JSON.stringify(recA1.links));
+      const recB1 = await mutApi('/api/maps/' + mapB);
+      assert((recB1.links['d-t2'] || []).some((l) => l.to === `${mapA}:d-src1`), '重新指向应建立目标侧反向链接：' + JSON.stringify(recB1.links));
+      // 再删乙图 d-t2：两条行内链接都失效（d-src1 / d-src2） → 重新扫描 → 全部移除
+      await putB([]);
+      await p.evaluate(() => document.querySelector('#organizeModal [data-dead-rescan]')?.click());
+      await p.waitForFunction((args) => {
+        const rows = [...document.querySelectorAll(`#organizeModal .dead-group[data-map-id="${args.mid}"] .dead-row`)];
+        return rows.filter((r) => (r.dataset.deadHref || '').includes(args.part)).length === 2;
+      }, { timeout: 8000, polling: 100 }, { mid: mapA, part: `${mapB}:d-t2` });
+      const twoDead = await p.evaluate((mid) => [...document.querySelectorAll(`#organizeModal .dead-group[data-map-id="${mid}"] .dead-row`)].map((r) => ({ text: r.textContent.replace(/\s+/g, ' ').trim(), href: r.dataset.deadHref, kind: r.dataset.deadKind })), mapA);
+      assert(twoDead.length === 2 && twoDead.every((x) => x.kind === 'inline' && x.href.includes(`${mapB}:d-t2`)) && twoDead.some((x) => /死链源节点一/.test(x.text)) && twoDead.some((x) => /死链源节点二/.test(x.text)), '删除 d-t2 后应出现两条行内死链：' + JSON.stringify(twoDead));
+      // 用筛选缩小后「移除筛选（N）」批量移除本图两条（临时库里其它图的既有死链不动）
+      await p.evaluate(() => {
+        const f = document.querySelector('#organizeModal .org-filter');
+        f.value = '死链测试图甲';
+        f.dispatchEvent(new Event('input', { bubbles: true }));
+      });
+      await sleep(250);
+      const beforeBulk = await p.evaluate((mid) => ({
+        rows: document.querySelectorAll(`#organizeModal .dead-group[data-map-id="${mid}"] .dead-row`).length,
+        btn: document.querySelector('#organizeModal [data-dead-remove-all]')?.textContent || '',
+        disabled: !!document.querySelector('#organizeModal [data-dead-remove-all]')?.disabled,
+      }), mapA);
+      assert(beforeBulk.rows === 2 && beforeBulk.btn === '移除筛选（2）…' && !beforeBulk.disabled, '筛选后批量按钮应显示「移除筛选（2）…」：' + JSON.stringify(beforeBulk));
+      await p.evaluate(() => document.querySelector('#organizeModal [data-dead-remove-all]')?.click());
+      await p.waitForFunction((mid) => document.querySelectorAll(`#organizeModal .dead-group[data-map-id="${mid}"] .dead-row`).length === 0, { timeout: 8000, polling: 100 }, mapA);
+      const cleared = await p.evaluate((mid) => ({
+        mapRows: document.querySelectorAll(`#organizeModal .dead-group[data-map-id="${mid}"] .dead-row`).length,
+        empty: document.querySelector('#organizeModal .org-empty')?.textContent || '',
+        totalRows: document.querySelectorAll('#organizeModal .dead-row').length,
+      }), mapA);
+      assert(cleared.mapRows === 0 && /没有匹配筛选条件/.test(cleared.empty) && cleared.totalRows === 0, '移除筛选后本图死链应清空（筛选仍生效）：' + JSON.stringify(cleared));
+      // 清空筛选：其它文件原有的失效链接仍在（只清理了筛选出的 2 条）
+      await p.evaluate(() => {
+        const f = document.querySelector('#organizeModal .org-filter');
+        f.value = '';
+        f.dispatchEvent(new Event('input', { bubbles: true }));
+      });
+      await sleep(250);
+      const afterBulk = await p.evaluate((mid) => ({
+        mapRows: document.querySelectorAll(`#organizeModal .dead-group[data-map-id="${mid}"] .dead-row`).length,
+        otherRows: document.querySelectorAll('#organizeModal .dead-row').length,
+      }), mapA);
+      assert(afterBulk.mapRows === 0 && afterBulk.otherRows >= 1, '清空筛选后本图无残余死链，临时库其它图既有死链应保留（只清理筛选出的 2 条）：' + JSON.stringify(afterBulk));
+      const recA2 = await mutApi('/api/maps/' + mapA);
+      const s1 = recA2.data.nodeData.children.find((n) => n.id === 'd-src1');
+      const s2 = recA2.data.nodeData.children.find((n) => n.id === 'd-src2');
+      assert(s1.rich && s1.rich[0] && s1.rich[0].l === undefined && s1.rich[0].t === '死链源节点一', '移除失效行内链接应保留文字、只去掉链接标记：' + JSON.stringify(s1));
+      assert(s2.rich && s2.rich[0] && s2.rich[0].l === undefined && s2.rich[0].t === '死链源节点二', '第二条同样保留文字：' + JSON.stringify(s2));
+      await p.keyboard.press('Escape');
+      await sleep(200);
+      assert(perr.length === 0, '失效链接测试页报错：' + perr.slice(0, 2).join(' | '));
+      return '失效链接 tab ✓ · 分组列出（行内链接 / 原因）✓ · 筛选 ✓ · 重新指向（搜索选择 / 文字保留 / 双向链接）✓ · 重新扫描出 2 条 ✓ · 全部移除后文字保留且显示无失效链接 ✓';
+    } finally {
+      await p?.close().catch(() => {});
+      await mutApi('/api/maps/' + mapA, { method: 'DELETE' }).catch(() => {});
+      await mutApi('/api/maps/' + mapB, { method: 'DELETE' }).catch(() => {});
+    }
+  });
+
   beginGroup('D. 真实库只读：Maya汇总 媒体卡片与文档预览（浏览器）');
   await step('D1', '真实 Maya汇总：文档单元格 / 视频卡片 / 图片节点渲染', async () => {
     const mediaMapMeta = pick('', 'Maya汇总');
