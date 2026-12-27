@@ -709,24 +709,48 @@ async function main() {
     assert(Array.isArray(node.rich) && node.rich.some((r) => r.b), '加粗未保存：' + JSON.stringify(node.rich));
     return '选中文字 → 右键加粗已保存';
   });
-  await step('C8', '添加跳转链接（选择器搜索真实节点）→ 出链 / 角标 / 跳转 / 后退', async () => {
+  await step('C8', '跨窗口建链（节点 ↔ 节点）：参考窗口选中目标节点 → 主窗口选中节点点「链接到另一窗口选中的节点」→ 出链 / 角标 / 跳转 / 后退', async () => {
+    const zrec = await apiMap(mutApi, ids.zhishi);
+    const targetNodeId = zrec.data.nodeData.id;
+    const targetTopic = zrec.data.nodeData.topic;
+    // 主窗口选中子节点B改
     const n = await nodeBoxOf(page, '子节点B改');
     const b = await n.boundingBox();
     await page.mouse.click(b.x + 10, b.y + b.height / 2);
-    await sleep(200);
-    await page.click('#btnAddLink');
-    await page.waitForFunction(() => !document.getElementById('linkPicker').classList.contains('hidden'), { timeout: 3000 });
-    await page.type('#pickerInput', '插入');
-    await page.waitForFunction(() => [...document.querySelectorAll('#pickerResults .picker-item')].some((e) => (e.querySelector('.pi-topic')?.textContent || '').includes('插入')), { timeout: 6000 });
-    await page.evaluate(() => {
-      const items = [...document.querySelectorAll('#pickerResults .picker-item')];
-      const hit = items.find((e) => (e.querySelector('.pi-topic')?.textContent || '').includes('插入')) || items[0];
-      hit.click();
-    });
+    await sleep(250);
+    // 另一个窗口（参考窗口）打开 00 知识总纲 并选中根节点作为链接目标
+    const refP = await newPage(`${mutBase}/?ref=1&mapId=${ids.zhishi}`);
+    try {
+      await refP.waitForFunction(() => window.MindLinkHost && document.querySelectorAll('#map .me-tpc').length >= 2, { timeout: 20000 });
+      await refP.bringToFront();
+      await sleep(500);
+      const rb = await refP.evaluate((nid) => {
+        const el = [...document.querySelectorAll('#map .me-tpc')].find((x) => x.nodeObj?.id === nid);
+        if (!el) return null;
+        const r = el.getBoundingClientRect();
+        return { x: r.left + 12, y: r.top + r.height / 2 };
+      }, targetNodeId);
+      assert(rb, '参考窗口找不到目标节点');
+      await refP.mouse.click(rb.x, rb.y);
+      await sleep(500);
+      assert(await refP.evaluate((nid) => window.MindLinkHost.getContext().nodeId === nid, targetNodeId), '参考窗口未选中目标节点');
+      // 回主窗口：节点面板按钮应显示跨窗口目标，点它建立双向链接（不再搜索打字）
+      await page.bringToFront();
+      await sleep(500);
+      await page.waitForFunction((topic) => {
+        const btn = document.getElementById('btnAddLink');
+        const head = String(topic || '').slice(0, 10);
+        return !!btn && /链接到/.test(btn.textContent || '') && (btn.textContent || '').includes(head);
+      }, { timeout: 6000, polling: 100, }, targetTopic).catch(() => {});
+      assert(await page.evaluate(() => document.getElementById('linkPicker') === null && document.getElementById('rmLink') === null), '旧搜索选择器入口应已移除');
+      await page.click('#btnAddLink');
+    } finally {
+      await refP.close().catch(() => {});
+    }
     // 链接 POST 后客户端走防抖保存（flushSave→links→applyHyperLinks→scheduleSave）：轮询等到 links 与节点 hyperLink 都落盘，避免固定等待在负载下偶发超时
     let rec = null;
     let node = null;
-    const linkDeadline = Date.now() + 8000;
+    const linkDeadline = Date.now() + 10000;
     while (Date.now() < linkDeadline) {
       rec = await apiMap(mutApi, ids.mainTest);
       node = rec.data.nodeData.children.find((k) => k.id === ids.nodeB);
@@ -736,14 +760,14 @@ async function main() {
     assert(Array.isArray(rec.links[ids.nodeB]) && rec.links[ids.nodeB].length > 0, '出链未保存');
     assert(node.hyperLink && node.hyperLink.startsWith('mindlink://'), 'hyperLink 未写入');
     const target = rec.links[ids.nodeB][0].to;
+    assert(target === `${ids.zhishi}:${targetNodeId}`, '链接目标不是参考窗口选中的节点：' + target);
     // 点击节点角标跳转（等一帧让应用增强完成，再点当前 DOM 上的角标）
     await page.waitForFunction(() => !!document.querySelector('#map .ml-link-badge'), { timeout: 4000 });
     assert(await page.evaluate(() => !!document.querySelector('#map .ml-link-badge')), '链接角标未渲染');
     await page.click('#map .ml-link-badge');
-    const targetNodeId = target.split(':')[1];
     await page.waitForFunction((nid) => window.MindLinkHost?.getContext?.()?.nodeId === nid, { timeout: 12000 }).catch(() => {});
     const ctx = await page.evaluate(() => window.MindLinkHost.getContext());
-    assert(ctx.nodeId === targetNodeId, `跳转目标不对 ${ctx.nodeId} vs ${target}`);
+    assert(ctx.nodeId === targetNodeId, `跳转目标不对 ${ctx.nodeId} vs ${targetNodeId}`);
     assert(ctx.mapTitle !== '测试主视图', '未跳到目标知识图谱：' + ctx.mapTitle);
     const jumpedTitle = ctx.mapTitle;
     // 跨图跳转记录来源文件（jumpFrom）：星空图谱据此把来源文件用橙色描边 +「来自」标出（不再分父/子/孙）
@@ -754,7 +778,7 @@ async function main() {
     await sleep(500);
     const jfBack = await page.evaluate(() => window.__mindlink?.state?.jumpFrom || null);
     assert(jfBack === null, '后退回来源文件后应清掉 jumpFrom：' + jfBack);
-    return `目标 ${jumpedTitle} · 跳转与后退正常（jumpFrom 记录并清除）`;
+    return `目标 ${jumpedTitle} · 跨窗口选节点建链 + 跳转与后退正常（jumpFrom 记录并清除）`;
   });
   await step('C9', 'XMind 粘贴带图片（真实 IndexedDB 缓存格式）', async () => {
     await page.waitForFunction(() => {
@@ -7323,34 +7347,68 @@ async function main() {
     }
   });
 
-  await step('C67', '选中节点文字右键创建行内跳转链接：拖动选字 → 右键「创建跳转链接…」→ 选库内节点或输入网页地址 → 文字加实线下划线 + 末尾链接图标 → 单击跳转 / 外链浏览器打开 / 右键移除链接同步清', async () => {
-    const created = await mutApi('/api/maps', jsonOpt('POST', { title: '行内链接测试', folder: '' }));
-    await mutApi('/api/maps/' + created.id, jsonOpt('PUT', {
-      title: '行内链接测试',
-      data: { nodeData: { id: 'lroot', topic: '行内链接测试', children: [
-        { id: 'l1', topic: '参考资料：动画基础知识 与 曲线图编辑器 都在这段文字里，后面还有普通文字。' },
-        { id: 'lt', topic: '动画基础知识（目标节点）' },
-        { id: 'lt2', topic: '曲线图编辑器（目标节点）' },
-      ] }, direction: 1 },
-      links: {},
-    }));
-    const p = await browser.newPage();
+  await step('C67', '跨窗口建链（文字 ↔ 节点，双向窗口皆可）与右键链接文字菜单：主窗选文字 + 参考窗选节点（或反过来）→ 右键「链接到…选中的节点」→ 实线下划线 + 链接图标 + 双向出链 + 单击跳转；右键直接点链接文字弹富文本菜单 → 清除格式 / 移除链接并同步清对方出链；旧搜索选择器已移除', async () => {
+    const mkMap = async (title, children) => {
+      const m = await mutApi('/api/maps', jsonOpt('POST', { title, folder: '' }));
+      await mutApi('/api/maps/' + m.id, jsonOpt('PUT', { title, data: { nodeData: { id: 'root', topic: title, children }, direction: 1 }, links: {} }));
+      return m.id;
+    };
+    const mapA = await mkMap('跨窗建链A', [
+      { id: 'a1', topic: '这里写着动画基础知识供测试，后面还有普通文字。' },
+      { id: 'a2', topic: '目标节点A' },
+    ]);
+    const mapB = await mkMap('跨窗建链B', [
+      { id: 'b1', topic: '从这里引出参考文字B作示例。' },
+      { id: 'b2', topic: '目标节点B' },
+    ]);
+    const pA = await browser.newPage();
+    const pB = await browser.newPage();
+    await pA.setViewport({ width: 1400, height: 900 });
+    await pB.setViewport({ width: 1400, height: 900 });
     const perr = [];
-    p.on('pageerror', (e) => perr.push(String(e.message || e)));
+    pA.on('pageerror', (e) => perr.push('A ' + String(e.message || e)));
+    pB.on('pageerror', (e) => perr.push('B ' + String(e.message || e)));
     try {
-      await p.goto(`${mutBase}/?mapId=${created.id}`, { waitUntil: 'domcontentloaded' });
-      await p.evaluate(() => { try { localStorage.clear(); sessionStorage.clear(); } catch { /* ignore */ } });
-      await p.reload({ waitUntil: 'domcontentloaded' });
-      await p.waitForFunction(() => window.MindLinkHost && document.querySelectorAll('#map .me-tpc').length === 4, { timeout: 15000, polling: 100 });
-      await sleep(600);
-      const nodeRecord = async (id) => {
-        const rec = await apiMap(mutApi, created.id);
+      await pA.goto(`${mutBase}/?mapId=${mapA}`, { waitUntil: 'domcontentloaded' });
+      await pA.evaluate(() => { try { localStorage.clear(); sessionStorage.clear(); } catch { /* ignore */ } });
+      await pA.reload({ waitUntil: 'domcontentloaded' });
+      await pA.waitForFunction(() => window.MindLinkHost && document.querySelectorAll('#map .me-tpc').length === 3, { timeout: 20000, polling: 100 });
+      await pB.goto(`${mutBase}/?ref=1&mapId=${mapB}`, { waitUntil: 'domcontentloaded' });
+      await pB.waitForFunction(() => window.MindLinkHost && document.querySelectorAll('#map .me-tpc').length === 3, { timeout: 20000, polling: 100 });
+      await sleep(800);
+
+      const nodeRecord = async (mapId, id) => {
+        const rec = await apiMap(mutApi, mapId);
         const find = (n) => { if (n.id === id) return n; for (const c of n.children || []) { const r = find(c); if (r) return r; } return null; };
         return { rec, node: find(rec.data.nodeData) };
       };
-      // 在节点文字上按住拖动选中一段（不需要 Alt）
-      const dragSelect = async (nodeId, phrase) => {
-        const r = await p.evaluate(({ nodeId, phrase }) => {
+      const pollUntil = async (fn, ok, label, ms = 12000) => {
+        const deadline = Date.now() + ms;
+        let val = null;
+        while (Date.now() < deadline) {
+          val = await fn();
+          if (ok(val)) return val;
+          await sleep(160);
+        }
+        assert(false, label + '：' + JSON.stringify(val));
+      };
+      const clickNode = async (pg, id) => {
+        await pg.bringToFront();
+        await sleep(450);
+        const pos = await pg.evaluate((nid) => {
+          const el = [...document.querySelectorAll('#map .me-tpc')].find((x) => x.nodeObj?.id === nid);
+          if (!el) return null;
+          const r = el.getBoundingClientRect();
+          return { x: r.left + 12, y: r.top + r.height / 2 };
+        }, id);
+        assert(pos, '找不到节点 ' + id);
+        await pg.mouse.click(pos.x, pos.y);
+        await sleep(420);
+      };
+      const dragSelect = async (pg, nodeId, phrase) => {
+        await pg.bringToFront();
+        await sleep(450);
+        const r = await pg.evaluate(({ nodeId, phrase }) => {
           const el = [...document.querySelectorAll('#map .me-tpc')].find((x) => x.nodeObj?.id === nodeId);
           const t = el.querySelector(':scope > .text');
           const w = document.createTreeWalker(t, NodeFilter.SHOW_TEXT);
@@ -7366,145 +7424,204 @@ async function main() {
           return { x1: rect.left + 1, x2: rect.right - 1, y: rect.top + rect.height / 2 };
         }, { nodeId, phrase });
         assert(r, '找不到要选中的文字：' + phrase);
-        await p.mouse.move(r.x1, r.y); await p.mouse.down();
-        await p.mouse.move((r.x1 + r.x2) / 2, r.y, { steps: 3 });
-        await p.mouse.move(r.x2, r.y, { steps: 6 }); await p.mouse.up();
-        await sleep(240);
-        const sel = await p.evaluate(() => window.getSelection().toString());
-        assert(sel === phrase, `拖选文字不对：期望「${phrase}」实际「${sel}」`);
-        await p.mouse.click(r.x2 - 2, r.y, { button: 'right' });
-        await p.waitForFunction(() => !document.getElementById('richMenu').classList.contains('hidden'), { timeout: 4000, polling: 100 });
-        return r;
+        await pg.mouse.move(r.x1, r.y); await pg.mouse.down();
+        await pg.mouse.move((r.x1 + r.x2) / 2, r.y, { steps: 3 });
+        await pg.mouse.move(r.x2, r.y, { steps: 6 }); await pg.mouse.up();
+        await sleep(280);
+        return pg.evaluate(() => window.getSelection().toString());
       };
-      const richMenuInfo = await p.evaluate(() => ({
-        link: document.getElementById('rmLink')?.textContent || '',
-        hasLinkIcon: !!document.querySelector('#rmLink .wi-link'),
-        items: document.getElementById('richMenu')?.innerText || '',
-      }));
-      assert(/创建跳转链接/.test(richMenuInfo.link) && richMenuInfo.hasLinkIcon, '右键富文本菜单缺少「创建跳转链接…」：' + JSON.stringify(richMenuInfo));
-
-      // 1) 库内节点链接：选中「动画基础知识」→ 右键 → 创建跳转链接… → 搜索并选择目标节点
-      await dragSelect('l1', '动画基础知识');
-      await p.click('#rmLink');
-      await p.waitForFunction(() => !document.getElementById('linkPicker').classList.contains('hidden'), { timeout: 3000, polling: 100 });
-      const ph = await p.evaluate(() => document.getElementById('pickerInput')?.placeholder || '');
-      assert(/网页地址/.test(ph), '链接选择器未提示可直接输入网页地址：' + ph);
-      await p.type('#pickerInput', '动画基础知识（目标节点）');
-      await p.waitForFunction(() => [...document.querySelectorAll('#pickerResults .picker-item')].some((e) => (e.querySelector('.pi-topic')?.textContent || '').includes('目标节点')), { timeout: 8000, polling: 100 });
-      await p.evaluate(() => {
-        const hit = [...document.querySelectorAll('#pickerResults .picker-item')].find((e) => (e.querySelector('.pi-topic')?.textContent || '').includes('动画基础知识（目标节点）'));
-        hit.click();
+      const selRightPoint = (pg) => pg.evaluate(() => {
+        const s = window.getSelection();
+        if (!s || !s.rangeCount || s.isCollapsed) return null;
+        const r = s.getRangeAt(0).getBoundingClientRect();
+        return { x: r.right - 4, y: r.top + r.height / 2 };
       });
-      await p.waitForFunction(() => {
-        const el = [...document.querySelectorAll('#map .me-tpc')].find((x) => x.nodeObj?.id === 'l1');
-        return !!el?.querySelector('.text .ml-ilink');
-      }, { timeout: 10000, polling: 100 });
-      // addInlineLink 是「先保存富文本 → 再 POST /api/links 建双向链接 → 刷新 links」：等出链也落盘再断言
-      let rec1 = null;
-      for (let i = 0; i < 50; i++) {
-        rec1 = await nodeRecord('l1');
-        if ((rec1.rec.links?.l1 || []).some((l) => l.to === `${created.id}:lt`)) break;
-        await sleep(150);
-      }
-      const linkRun = (rec1.node.rich || []).find((r) => r.l === `mindlink://${created.id}:lt`);
-      assert(linkRun && linkRun.t === '动画基础知识', '行内链接未写入节点 rich：' + JSON.stringify(rec1.node.rich));
-      const linkEntry = (rec1.rec.links?.l1 || []).some((l) => l.to === `${created.id}:lt`);
-      assert(linkEntry, '行内链接未登记到节点出链 links：' + JSON.stringify(rec1.rec.links));
-      const dom1 = await p.evaluate(() => {
-        const el = [...document.querySelectorAll('#map .me-tpc')].find((x) => x.nodeObj?.id === 'l1');
-        const a = el.querySelector('.text .ml-ilink');
-        const cs = getComputedStyle(a);
-        const af = getComputedStyle(a, '::after');
+      const openRich = async (pg, x, y) => {
+        await pg.mouse.click(x, y, { button: 'right' });
+        await pg.waitForFunction(() => !document.getElementById('richMenu').classList.contains('hidden'), { timeout: 5000, polling: 100 });
+        return pg.evaluate(() => ({
+          sel: window.getSelection().toString(),
+          peers: [...document.querySelectorAll('#rmPeerLinks .rm-peer-link')].map((b) => b.textContent.trim()),
+          hasPeerIcon: [...document.querySelectorAll('#rmPeerLinks .rm-peer-link')].every((b) => !!b.querySelector('.wi-link')),
+          items: [...document.querySelectorAll('#richMenu .rm-item')].map((b) => b.textContent.trim()),
+          empty: document.querySelector('#rmPeerLinks .rm-peer-empty')?.textContent || '',
+        }));
+      };
+      const clickPeer = (pg, targetTopic) => pg.evaluate((topic) => {
+        const b = [...document.querySelectorAll('#rmPeerLinks .rm-peer-link')].find((x) => x.textContent.includes(topic));
+        if (!b) return false;
+        b.click();
+        return true;
+      }, targetTopic);
+      const richHasLink = (pg, nodeId, phrase) => pg.evaluate(({ nodeId, phrase }) => {
+        const el = [...document.querySelectorAll('#map .me-tpc')].find((x) => x.nodeObj?.id === nodeId);
+        const a = [...(el?.querySelectorAll('.text .ml-ilink') || [])].find((x) => x.textContent === phrase);
+        if (!a) return null;
+        const cs = getComputedStyle(a); const af = getComputedStyle(a, '::after');
         const r = a.getBoundingClientRect();
         return {
-          text: a.textContent, cls: a.className, href: a.dataset.mlLink,
-          deco: cs.textDecorationLine, style: cs.textDecorationStyle, thickness: cs.textDecorationThickness,
+          text: a.textContent, href: a.dataset.mlLink, cls: a.className,
+          deco: cs.textDecorationLine, style: cs.textDecorationStyle, cursor: cs.cursor,
           afterBg: af.backgroundImage, afterW: af.width, afterH: af.height,
-          color: cs.color, cursor: cs.cursor, x: r.left + Math.min(12, r.width / 3), y: r.top + r.height / 2,
+          nodeText: el.querySelector('.text').textContent,
+          x: r.left + Math.min(12, r.width / 3), y: r.top + r.height / 2,
         };
-      });
-      assert(dom1.text === '动画基础知识' && dom1.href === `mindlink://${created.id}:lt` && /ml-ilink/.test(dom1.cls), '行内链接 DOM 不对：' + JSON.stringify(dom1));
+      }, { nodeId, phrase });
+
+      // ========== 1) 主窗口选文字 + 参考窗口选节点 → 主窗口右键建行内链接 ==========
+      assert(await dragSelect(pA, 'a1', '动画基础知识') === '动画基础知识', '主窗口拖选文字不对');
+      await clickNode(pB, 'b2'); // 参考窗口选中目标节点
+      await pA.bringToFront(); await sleep(500);
+      assert(await pA.evaluate(() => window.getSelection().toString()) === '动画基础知识', '切到参考窗口再切回后主窗口文字选区应保留');
+      const r1 = await selRightPoint(pA);
+      assert(r1, '主窗口选区丢失');
+      const m1 = await openRich(pA, r1.x, r1.y);
+      assert(m1.peers.some((t) => /链接到参考窗口「目标节点B」/.test(t)) && m1.hasPeerIcon, '右键菜单未列出参考窗口选中的节点：' + JSON.stringify(m1));
+      assert(m1.items.includes('移除链接') && m1.items.includes('清除格式'), '富文本菜单缺少移除链接 / 清除格式：' + JSON.stringify(m1));
+      assert(await pA.evaluate(() => document.getElementById('linkPicker') === null && document.getElementById('rmLink') === null), '旧搜索添加链接选择器应已移除');
+      assert(await clickPeer(pA, '目标节点B'), '找不到「链接到参考窗口「目标节点B」」菜单项');
+      await pA.waitForFunction(() => {
+        const el = [...document.querySelectorAll('#map .me-tpc')].find((x) => x.nodeObj?.id === 'a1');
+        return [...(el?.querySelectorAll('.text .ml-ilink') || [])].some((a) => a.textContent === '动画基础知识');
+      }, { timeout: 10000, polling: 100 });
+      const rec1 = await pollUntil(
+        async () => ({ a: await nodeRecord(mapA, 'a1'), b: await nodeRecord(mapB, 'b2') }),
+        (v) => (v.a.node.rich || []).some((r) => r.l === `mindlink://${mapB}:b2` && r.t === '动画基础知识')
+          && (v.a.rec.links?.a1 || []).some((l) => l.to === `${mapB}:b2`)
+          && (v.b.rec.links?.b2 || []).some((l) => l.to === `${mapA}:a1`),
+        '跨窗口文字→节点链接未双向落盘',
+      );
+      assert(rec1.a.node.rich.some((r) => r.t === '动画基础知识' && r.l === `mindlink://${mapB}:b2`), '行内链接未以选区为范围写入 rich：' + JSON.stringify(rec1.a.node.rich));
+      const dom1 = await richHasLink(pA, 'a1', '动画基础知识');
+      assert(dom1 && dom1.href === `mindlink://${mapB}:b2` && /ml-ilink/.test(dom1.cls), '行内链接 DOM 不对：' + JSON.stringify(dom1));
       assert(/underline/.test(dom1.deco) && dom1.style === 'solid' && dom1.cursor === 'pointer', '行内链接不是实线下划线可点样式：' + JSON.stringify(dom1));
       assert(/ui-link\.png/.test(dom1.afterBg) && parseFloat(dom1.afterW) >= 10 && parseFloat(dom1.afterH) >= 10, '行内链接末尾缺少链接图标（::after ui-link.png）：' + JSON.stringify(dom1));
-      // 整段文字文字内容不变（图标是 CSS 伪元素，不进入文字 / 选区 offset）
-      assert((await p.evaluate(() => {
-        const el = [...document.querySelectorAll('#map .me-tpc')].find((x) => x.nodeObj?.id === 'l1');
-        return el.querySelector('.text').textContent;
-      })) === '参考资料：动画基础知识 与 曲线图编辑器 都在这段文字里，后面还有普通文字。', '行内链接图标污染了节点文字内容');
-      // 单击行内链接：当前窗口跳到目标节点并选中（用同一帧 DOM click，避免保存 / 面板刷新后布局微移导致鼠标落空）
-      await p.evaluate(() => {
-        window.getSelection()?.removeAllRanges();
-        const el = [...document.querySelectorAll('#map .me-tpc')].find((x) => x.nodeObj?.id === 'l1');
-        el.querySelector('.text .ml-ilink').click();
-      });
-      await p.waitForFunction(() => document.querySelector('#map .me-tpc.selected')?.nodeObj?.id === 'lt', { timeout: 8000, polling: 100 });
-      assert(await p.evaluate(() => window.MindLinkHost.getContext().nodeId === 'lt'), '单击行内链接未跳到目标节点');
-
-      // 2) 外部网页链接：回到原图，选中「普通文字」→ 右键创建链接 → 直接输入网址 → 置顶「网页链接」选项 → 实线下划线 + 地球/外链图标
-      await p.goto(`${mutBase}/?mapId=${created.id}`, { waitUntil: 'domcontentloaded' });
-      await p.waitForFunction(() => window.MindLinkHost && document.querySelectorAll('#map .me-tpc').length === 4, { timeout: 15000, polling: 100 });
+      assert(dom1.nodeText === '这里写着动画基础知识供测试，后面还有普通文字。', '行内链接图标污染了节点文字内容：' + dom1.nodeText);
+      // 单击行内链接：当前窗口跳到参考窗口所选节点（同图跨窗）并选中
+      let linkClicked = false;
+      for (let i = 0; i < 40 && !linkClicked; i++) {
+        linkClicked = await pA.evaluate(() => {
+          const el = [...document.querySelectorAll('#map .me-tpc')].find((x) => x.nodeObj?.id === 'a1');
+          const a = [...(el?.querySelectorAll('.text .ml-ilink') || [])].find((x) => x.textContent === '动画基础知识');
+          if (!a) return false;
+          window.getSelection()?.removeAllRanges();
+          a.click();
+          return true;
+        });
+        if (!linkClicked) await sleep(100);
+      }
+      assert(linkClicked, '行内链接元素 .ml-ilink 未出现，无法点击');
+      await pA.waitForFunction(({ mapB }) => window.MindLinkHost.getContext().mapId === mapB && document.querySelector('#map .me-tpc.selected')?.nodeObj?.id === 'b2', { timeout: 10000, polling: 100 }, { mapB });
+      // 回到主地图 A 继续反向测试
+      await pA.evaluate((id) => window.MindLinkHost.openMap(id), mapA);
+      await pA.waitForFunction((id) => window.MindLinkHost.getContext().mapId === id && document.querySelectorAll('#map .me-tpc').length === 3, { timeout: 10000, polling: 100 }, mapA);
       await sleep(600);
-      await dragSelect('l1', '普通文字');
-      await p.click('#rmLink');
-      await p.waitForFunction(() => !document.getElementById('linkPicker').classList.contains('hidden'), { timeout: 3000, polling: 100 });
-      await p.type('#pickerInput', 'example.com/guide');
-      await p.waitForSelector('#pickerResults .picker-url-item', { timeout: 6000 });
-      const urlItem = await p.evaluate(() => {
-        const it = document.querySelector('#pickerResults .picker-url-item');
-        return { text: it?.textContent || '', hasGlobe: !!it?.querySelector('.wi-globe') };
-      });
-      assert(urlItem.text.includes('https://example.com/guide') && urlItem.hasGlobe, '输入网址未出现「网页链接」选项：' + JSON.stringify(urlItem));
-      await p.evaluate(() => document.querySelector('#pickerResults .picker-url-item').click());
-      await p.waitForFunction(() => {
-        const el = [...document.querySelectorAll('#map .me-tpc')].find((x) => x.nodeObj?.id === 'l1');
-        return !!el?.querySelector('.text .ml-ilink-ext');
-      }, { timeout: 10000, polling: 100 });
-      let rec2 = null;
-      for (let i = 0; i < 50; i++) {
-        rec2 = await nodeRecord('l1');
-        const hitRun = (rec2.node.rich || []).some((r) => r.l === 'https://example.com/guide' && r.t === '普通文字');
-        const hitLink = (rec2.rec.links?.l1 || []).some((l) => l.url === 'https://example.com/guide');
-        if (hitRun && hitLink) break;
-        await sleep(150);
-      }
-      const extRun = (rec2.node.rich || []).find((r) => r.l === 'https://example.com/guide');
-      assert(extRun && extRun.t === '普通文字', '外部网页行内链接未落盘：' + JSON.stringify(rec2.node.rich));
-      const extEntry = (rec2.rec.links?.l1 || []).find((l) => l.url === 'https://example.com/guide');
-      assert(extEntry && extEntry.label === '普通文字', '外部网页行内链接未登记到出链：' + JSON.stringify(rec2.rec.links));
-      const dom2 = await p.evaluate(() => {
-        const el = [...document.querySelectorAll('#map .me-tpc')].find((x) => x.nodeObj?.id === 'l1');
-        const a = el.querySelector('.text .ml-ilink-ext');
-        const cs = getComputedStyle(a); const af = getComputedStyle(a, '::after');
-        return { text: a.textContent, href: a.dataset.mlLink, deco: cs.textDecorationLine, style: cs.textDecorationStyle, afterBg: af.backgroundImage };
-      });
-      assert(dom2.text === '普通文字' && dom2.href === 'https://example.com/guide' && /underline/.test(dom2.deco) && dom2.style === 'solid', '外部网页行内链接 DOM 不对：' + JSON.stringify(dom2));
-      assert(/ui-external\.png/.test(dom2.afterBg), '外部网页链接末尾应显示外链图标：' + JSON.stringify(dom2));
 
-      // 3) 右键「移除链接」：行内标记、下划线图标与出链一起清掉，文字保留
-      await dragSelect('l1', '普通文字');
-      await p.click('#rmUnlink');
-      await p.waitForFunction(() => {
-        const el = [...document.querySelectorAll('#map .me-tpc')].find((x) => x.nodeObj?.id === 'l1');
-        return !el?.querySelector('.text .ml-ilink-ext');
+      // ========== 2) 反向：主窗口选节点 + 参考窗口选文字 → 参考窗口右键建行内链接 ==========
+      await clickNode(pA, 'a2');
+      assert(await dragSelect(pB, 'b1', '参考文字B') === '参考文字B', '参考窗口拖选文字不对');
+      const r2 = await selRightPoint(pB);
+      assert(r2, '参考窗口选区丢失');
+      const m2 = await openRich(pB, r2.x, r2.y);
+      assert(m2.peers.some((t) => /链接到主窗口「目标节点A」/.test(t)) && m2.hasPeerIcon, '参考窗口右键菜单未列出主窗口选中的节点：' + JSON.stringify(m2));
+      assert(await clickPeer(pB, '目标节点A'), '找不到「链接到主窗口「目标节点A」」菜单项');
+      await pB.waitForFunction(() => {
+        const el = [...document.querySelectorAll('#map .me-tpc')].find((x) => x.nodeObj?.id === 'b1');
+        return [...(el?.querySelectorAll('.text .ml-ilink') || [])].some((a) => a.textContent === '参考文字B');
+      }, { timeout: 10000, polling: 100 });
+      const rec2 = await pollUntil(
+        async () => ({ a: await nodeRecord(mapA, 'a2'), b: await nodeRecord(mapB, 'b1') }),
+        (v) => (v.b.node.rich || []).some((r) => r.l === `mindlink://${mapA}:a2` && r.t === '参考文字B')
+          && (v.b.rec.links?.b1 || []).some((l) => l.to === `${mapA}:a2`)
+          && (v.a.rec.links?.a2 || []).some((l) => l.to === `${mapB}:b1`),
+        '跨窗口文字→节点反向链接未双向落盘',
+      );
+      const dom2 = await richHasLink(pB, 'b1', '参考文字B');
+      assert(dom2 && dom2.href === `mindlink://${mapA}:a2` && /ui-link\.png/.test(dom2.afterBg) && /underline/.test(dom2.deco) && dom2.style === 'solid', '参考窗口行内链接样式 / 图标不对：' + JSON.stringify(dom2));
+
+      // ========== 3) 右键直接点在链接文字上（无需先拖选）→ 弹富文本菜单（不是节点菜单）→「清除格式」并两边同步清链接 ==========
+      await pB.bringToFront(); await sleep(450);
+      await pB.waitForFunction(() => {
+        const el = [...document.querySelectorAll('#map .me-tpc')].find((x) => x.nodeObj?.id === 'b1');
+        return [...(el?.querySelectorAll('.text .ml-ilink') || [])].some((a) => a.textContent === '参考文字B');
       }, { timeout: 8000, polling: 100 });
-      let rec3 = null;
-      for (let i = 0; i < 50; i++) {
-        rec3 = await nodeRecord('l1');
-        if (!(rec3.node.rich || []).some((r) => r.l === 'https://example.com/guide') && !(rec3.rec.links?.l1 || []).some((l) => l.url === 'https://example.com/guide')) break;
-        await sleep(150);
-      }
-      assert(!(rec3.node.rich || []).some((r) => r.l === 'https://example.com/guide'), '移除链接后 rich 仍残留外链标记：' + JSON.stringify(rec3.node.rich));
-      assert(!(rec3.rec.links?.l1 || []).some((l) => l.url === 'https://example.com/guide'), '移除链接后出链仍残留外部网页：' + JSON.stringify(rec3.rec.links));
-      assert((rec3.node.rich || []).some((r) => r.l === `mindlink://${created.id}:lt`), '移除外链时误删了另一条行内链接');
-      assert(await p.evaluate(() => (() => {
-        const el = [...document.querySelectorAll('#map .me-tpc')].find((x) => x.nodeObj?.id === 'l1');
-        return el.querySelector('.text').textContent === '参考资料：动画基础知识 与 曲线图编辑器 都在这段文字里，后面还有普通文字。';
-      })()), '移除链接后文字被改动');
-      assert(perr.length === 0, '行内链接测试页报错：' + perr.slice(0, 2).join(' | '));
-      return '拖选文字 ✓ · 右键「创建跳转链接…」含链接图标 ✓ · 内链搜索节点 / 外链输入网址置顶选项 ✓ · 实线下划线 + 末尾链接图标（内链 ui-link / 外链 ui-external，::after 不污染文字）✓ · 单击内链跳转选中目标 ✓ · 出链登记 ✓ · 右键移除链接清标记与出链且保留文字 ✓';
+      const spanPos = await pB.evaluate(() => {
+        window.getSelection()?.removeAllRanges();
+        const el = [...document.querySelectorAll('#map .me-tpc')].find((x) => x.nodeObj?.id === 'b1');
+        const a = el.querySelector('.text .ml-ilink');
+        const r = a.getBoundingClientRect();
+        return { x: r.left + Math.min(10, r.width / 2), y: r.top + r.height / 2 };
+      });
+      await pB.mouse.click(spanPos.x, spanPos.y, { button: 'right' });
+      await pB.waitForFunction(() => !document.getElementById('richMenu').classList.contains('hidden'), { timeout: 5000, polling: 100 });
+      const ctx3 = await pB.evaluate(() => ({
+        sel: window.getSelection().toString(),
+        items: [...document.querySelectorAll('#richMenu .rm-item')].map((b) => b.textContent.trim()),
+        richShown: !document.getElementById('richMenu').classList.contains('hidden'),
+      }));
+      assert(ctx3.richShown && ctx3.sel === '参考文字B' && ctx3.items.includes('移除链接') && ctx3.items.includes('清除格式'), '右键链接文字应自动选中该链接并弹富文本菜单：' + JSON.stringify(ctx3));
+      await pB.click('#rmClear');
+      await pollUntil(
+        async () => ({ a: await nodeRecord(mapA, 'a2'), b: await nodeRecord(mapB, 'b1') }),
+        (v) => !(v.b.node.rich || []).some((r) => r.l === `mindlink://${mapA}:a2`)
+          && !(v.b.rec.links?.b1 || []).some((l) => l.to === `${mapA}:a2`)
+          && !(v.a.rec.links?.a2 || []).some((l) => l.to === `${mapB}:b1`),
+        '清除格式后行内链接 / 双向出链未同步清理',
+      );
+      assert(await pB.evaluate(() => {
+        const el = [...document.querySelectorAll('#map .me-tpc')].find((x) => x.nodeObj?.id === 'b1');
+        return !el.querySelector('.text .ml-ilink') && el.querySelector('.text').textContent === '从这里引出参考文字B作示例。';
+      }), '清除格式后文字应保留且不再有链接样式');
+      // 另一条链接（a1 ↔ b2）不应被误删
+      const still = await nodeRecord(mapA, 'a1');
+      assert((still.rec.links?.a1 || []).some((l) => l.to === `${mapB}:b2`), '清除格式误删了另一条行内链接');
+
+      // ========== 4) 再建一次反向链接，右键链接文字「移除链接」同样两边同步清 ==========
+      await clickNode(pA, 'a2');
+      assert(await dragSelect(pB, 'b1', '参考文字B') === '参考文字B', '再次拖选文字不对');
+      const r4 = await selRightPoint(pB);
+      const m4 = await openRich(pB, r4.x, r4.y);
+      assert(m4.peers.some((t) => /链接到主窗口「目标节点A」/.test(t)), '再次右键未列出主窗口选中节点：' + JSON.stringify(m4));
+      assert(await clickPeer(pB, '目标节点A'), '再次点击跨窗链接项失败');
+      await pollUntil(
+        async () => ({ a: await nodeRecord(mapA, 'a2'), b: await nodeRecord(mapB, 'b1') }),
+        (v) => (v.b.node.rich || []).some((r) => r.l === `mindlink://${mapA}:a2`)
+          && (v.a.rec.links?.a2 || []).some((l) => l.to === `${mapB}:b1`),
+        '第二次反向链接未落盘',
+      );
+      await pB.bringToFront(); await sleep(450);
+      await pB.waitForFunction(() => {
+        const el = [...document.querySelectorAll('#map .me-tpc')].find((x) => x.nodeObj?.id === 'b1');
+        return [...(el?.querySelectorAll('.text .ml-ilink') || [])].some((a) => a.textContent === '参考文字B');
+      }, { timeout: 8000, polling: 100 });
+      const spanPos2 = await pB.evaluate(() => {
+        window.getSelection()?.removeAllRanges();
+        const el = [...document.querySelectorAll('#map .me-tpc')].find((x) => x.nodeObj?.id === 'b1');
+        const a = el.querySelector('.text .ml-ilink');
+        const r = a.getBoundingClientRect();
+        return { x: r.left + Math.min(10, r.width / 2), y: r.top + r.height / 2 };
+      });
+      await pB.mouse.click(spanPos2.x, spanPos2.y, { button: 'right' });
+      await pB.waitForFunction(() => !document.getElementById('richMenu').classList.contains('hidden'), { timeout: 5000, polling: 100 });
+      await pB.click('#rmUnlink');
+      await pollUntil(
+        async () => ({ a: await nodeRecord(mapA, 'a2'), b: await nodeRecord(mapB, 'b1') }),
+        (v) => !(v.b.node.rich || []).some((r) => r.l === `mindlink://${mapA}:a2`)
+          && !(v.b.rec.links?.b1 || []).some((l) => l.to === `${mapA}:a2`)
+          && !(v.a.rec.links?.a2 || []).some((l) => l.to === `${mapB}:b1`),
+        '移除链接后双向出链未同步清理',
+      );
+      assert(await pB.evaluate(() => {
+        const el = [...document.querySelectorAll('#map .me-tpc')].find((x) => x.nodeObj?.id === 'b1');
+        return !el.querySelector('.text .ml-ilink') && el.querySelector('.text').textContent === '从这里引出参考文字B作示例。';
+      }), '移除链接后文字应保留且不再有链接样式');
+      assert(perr.length === 0, '跨窗口建链测试页报错：' + perr.slice(0, 2).join(' | '));
+      return '主窗选字+参考窗选节点 ✓ · 反向（参考窗选字+主窗选节点）✓ · 右键动态列出「链接到参考窗口/主窗口「节点」」✓ · 实线下划线 + 末尾链接图标（ui-link）✓ · 行内链接 + 双向出链落盘 ✓ · 单击内链跳转选中目标 ✓ · 直接右键链接文字自动选中并弹富文本菜单（清除格式 / 移除链接）✓ · 两边同步清对方出链且保留文字 ✓ · 旧搜索选择器移除 ✓';
     } finally {
-      await p.close().catch(() => {});
-      await mutApi('/api/maps/' + created.id, { method: 'DELETE' }).catch(() => {});
+      await pA.close().catch(() => {});
+      await pB.close().catch(() => {});
+      await mutApi('/api/maps/' + mapA, { method: 'DELETE' }).catch(() => {});
+      await mutApi('/api/maps/' + mapB, { method: 'DELETE' }).catch(() => {});
     }
   });
 

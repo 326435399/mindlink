@@ -39,7 +39,7 @@
         <button id="btnDock" class="btn" title="布局与拼窗（Unity 风格）：拼入星空图谱 / 参考视图 / 资料窗口 / 说明；一键布局模板；保存布局、读取布局、重置布局；拖动标签页可分屏，拖出可浮动或独立窗口">布局 ▾</button>
         <input id="fileImport" type="file" accept=".xmind" hidden>
         <input id="backupImport" type="file" accept=".lcyx,.neuron,.mlpack,.zip,application/zip" hidden>
-        <button id="btnRefLinkHost" class="btn hidden" title="把当前查看的节点链接到打开它的窗口里选中的节点"><span class="wi wi-link"></span>链到宿主窗</button>
+        <button id="btnRefLinkHost" class="btn hidden" title="跨窗口建链：本窗口选中文字 → 链到宿主窗口选中的节点；本窗口选中节点 → 链到宿主窗口选中的文字（行内链接）或节点（双向链接）"><span class="wi wi-link"></span>链到宿主窗</button>
         <button id="btnRefDock" class="btn hidden" title="把这个独立参考窗作为面板拼进主窗口（像 Unity 一样停靠 / 分屏）"><span class="wi wi-copy"></span>拼入主窗</button>
       </div>
     </header>
@@ -146,7 +146,7 @@
               <div class="field">
                 <div class="label" data-tip="从这个节点跳转到的其他节点或网页（出链）；双向链接会同时写进对方的出链。单击在当前窗口跳转，Shift+单击在新窗口打开。">跳转链接（出链）</div>
                 <div id="outLinks" class="link-list"></div>
-                <button id="btnAddLink" class="btn small" data-tip="搜索并选择全库任意节点建立跳转链接（双向），或引用整张 Weave 文件">＋ 添加跳转链接 / 引用整张 Weave</button>
+                <button id="btnAddLink" class="btn small" data-tip="跨窗口建链：先在另一个窗口（参考窗口 / 参考板窗格 / 主窗口）点选要链接到的节点，再点这里建立双向链接；要给一段文字建链接，选中文字后右键即可">＋ 链接到另一窗口选中的节点</button>
               </div>
               <div class="field">
                 <div class="label" data-tip="单向引用本节点的节点：它指向这里，但本节点还没有指回去。双向链接同时显示在上方「出链」里。">反向链接</div>
@@ -159,17 +159,6 @@
         <!-- 节点面板收起 / 展开箭头：挂在主视图面板内，拼窗分屏时贴在主视图（节点面板）右缘，不会跑到停靠面板最右边和它的折叠箭头重复 -->
         <button id="edgeInspToggle" class="edge-toggle edge-right" type="button" title="收起节点面板（右栏）" aria-label="收起或展开节点面板"><span class="wi wi-forward no-mr"></span></button>
       </section>
-    </div>
-
-    <div id="linkPicker" class="modal hidden">
-      <div class="modal-box">
-        <div class="modal-head">
-          <span>链接到哪个节点？</span>
-          <button id="btnClosePicker" class="icon-btn" title="关闭"><span class="wi wi-close no-mr"></span></button>
-        </div>
-        <input id="pickerInput" type="search" placeholder="输入关键词，搜索所有知识图谱里的节点…" autocomplete="off">
-        <div id="pickerResults" class="picker-results"></div>
-      </div>
     </div>
 
     <!-- 节点局部文字格式右键菜单 -->
@@ -188,7 +177,7 @@
         <button class="rm-color rm-color-reset" type="button" data-color="" title="恢复默认颜色">默认</button>
       </div>
       <div class="rm-sep"></div>
-      <button id="rmLink" class="rm-item" type="button" data-act="link"><span class="wi wi-link"></span>创建跳转链接…</button>
+      <div id="rmPeerLinks" class="rm-peer-links"></div>
       <button id="rmMountRes" class="rm-item" type="button" data-act="mount"><span class="wi wi-doc"></span>挂载资源到文字…</button>
       <button id="rmUnlink" class="rm-item" type="button" data-act="unlink">移除链接</button>
       <button id="rmClear" class="rm-item" type="button" data-act="clear">清除格式</button>

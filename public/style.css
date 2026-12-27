@@ -373,23 +373,6 @@ body.side-collapsed .sidebar-resizer { display: none; }
   box-shadow: 0 20px 60px rgba(15, 25, 45, .25); padding: 14px; display: flex; flex-direction: column; gap: 10px;
 }
 .modal-head { display: flex; align-items: center; justify-content: space-between; font-weight: 600; font-size: 14px; }
-#pickerInput {
-  height: 36px; border-radius: 9px; border: 1px solid var(--border); padding: 0 12px; outline: none; background: var(--panel-2);
-}
-#pickerInput:focus { border-color: var(--accent); background: #fff; box-shadow: 0 0 0 3px var(--accent-soft); }
-.picker-results { max-height: 46vh; overflow-y: auto; display: flex; flex-direction: column; gap: 2px; }
-.picker-section {
-  font-size: 11px; font-weight: 600; color: var(--muted); padding: 9px 8px 4px;
-  border-top: 1px solid var(--border); margin-top: 4px; letter-spacing: .2px;
-}
-.picker-section:first-child { border-top: 0; margin-top: 0; padding-top: 2px; }
-.picker-item { padding: 8px 10px; border-radius: 8px; cursor: pointer; }
-.picker-item:hover { background: var(--accent-soft); }
-.picker-item .pi-topic { font-weight: 500; }
-.picker-item .pi-meta { font-size: 11px; color: var(--muted); margin-top: 2px; }
-.picker-map-item .pi-file-ico { margin-right: 5px; font-size: 12px; }
-.picker-empty { padding: 14px 6px; color: var(--muted); font-size: 12px; }
-
 /* 切换窗口（主窗口 ↔ 参考窗口交换显示）选择弹窗 */
 .swap-box { width: min(470px, 92vw); }
 .swap-hint { font-size: 12px; color: var(--muted); line-height: 1.6; }
@@ -566,6 +549,10 @@ body.shift-held .map-container .ml-video-wrap::after {
   width: auto; height: 22px; border-radius: 6px; background: #f3f5f8; color: #555; font-size: 11px; padding: 0 7px;
 }
 .rich-menu .rm-tip { font-size: 10px; color: #8ba193; padding: 4px 10px 2px; border-top: 1px solid var(--border); margin-top: 3px; }
+/* 跨窗口建链：右键菜单里由当前「另一窗口选中节点」动态生成 */
+.rich-menu .rm-peer-links { display: flex; flex-direction: column; gap: 2px; }
+.rich-menu .rm-peer-links .rm-item { white-space: normal; max-width: 252px; line-height: 1.45; }
+.rich-menu .rm-peer-empty { font-size: 11px; color: var(--muted); padding: 4px 10px 5px; max-width: 236px; line-height: 1.55; }
 
 /* ---------- 图片右键菜单 + 节点图片缩放手柄 ---------- */
 .img-menu {
