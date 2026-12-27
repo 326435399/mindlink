@@ -93,3 +93,96 @@ test('搜索范围：高级语法（tag: / 排除 / OR）在缩小范围后仍�
   assert.deepEqual(ids(vault, '标签 -香蕉', 'note'), []);
   assert.deepEqual(vault.searchDetailed('橙子 OR 柚子', { fields: 'tags' }).results.map((x) => x.nodeId), ['b']);
 });
+
+test('搜索文件范围：maps 只返回所选文件，可与 fields 叠加；folders / links 分组同样受限；缓存隔离', () => {
+  const { vault, id } = setup();
+  const meta2 = vault.create('第二张文件范围图', '测试/另一类');
+  vault.save(meta2.id, {
+    title: '第二张文件范围图',
+    data: {
+      nodeData: {
+        id: 'r2', topic: '第二张范围根',
+        children: [
+          { id: 'b1', topic: '苹果第二张标题', note: '香蕉第二张备注' },
+          {
+            id: 'b2', topic: '资源节点乙',
+            media: [
+              { id: 'f2', kind: 'folder', name: '西瓜文件夹乙', url: 'E:\\西瓜乙\\路径' },
+              { id: 'l2', kind: 'link', name: '葡萄网页乙', url: 'https://grape2.example/x' },
+            ],
+          },
+        ],
+      },
+      direction: 1,
+    },
+    links: {},
+  });
+  const hitIds = (q, opts) => vault.searchDetailed(q, opts).results.map((r) => r.mapId + ':' + r.nodeId).sort();
+  // 不传 maps / 空 maps = 全部文件
+  assert.deepEqual(hitIds('香蕉'), [`${id}:a`, `${meta2.id}:b1`]);
+  assert.deepEqual(hitIds('香蕉', { maps: '' }), [`${id}:a`, `${meta2.id}:b1`]);
+  assert.deepEqual(hitIds('香蕉', { maps: [id, meta2.id] }), [`${id}:a`, `${meta2.id}:b1`]);
+  // 只搜指定文件
+  assert.deepEqual(hitIds('香蕉', { maps: id }), [`${id}:a`]);
+  assert.deepEqual(hitIds('香蕉', { maps: meta2.id }), [`${meta2.id}:b1`]);
+  // 与字段范围叠加
+  assert.deepEqual(hitIds('香蕉', { maps: id, fields: 'note' }), [`${id}:a`]);
+  assert.deepEqual(hitIds('香蕉', { maps: meta2.id, fields: 'topic' }), []);
+  assert.deepEqual(hitIds('苹果', { maps: meta2.id, fields: 'topic' }), [`${meta2.id}:b1`]);
+  // 文件夹 / 网页链接分组也按文件受限
+  const folderB = vault.searchDetailed('西瓜', { maps: meta2.id });
+  assert.deepEqual(folderB.results.map((r) => r.nodeId), ['b2']);
+  assert.equal(folderB.folders.length, 1);
+  assert.equal(folderB.folders[0].nodeId, 'b2');
+  const folderA = vault.searchDetailed('西瓜', { maps: id });
+  assert.equal(folderA.folders.length, 1);
+  assert.equal(folderA.folders[0].nodeId, 'd');
+  const linkA = vault.searchDetailed('葡萄', { maps: id });
+  assert.equal(linkA.links.length, 1);
+  assert.equal(linkA.links[0].nodeId, 'd');
+  // 高级语法 + 文件范围
+  assert.deepEqual(hitIds('tag:橙子标签', { maps: meta2.id }), []);
+  assert.deepEqual(hitIds('tag:橙子标签', { maps: id }), [`${id}:b`]);
+  // 未知文件 id → 空结果，不报错
+  const unknown = vault.searchDetailed('香蕉', { maps: 'no-such-map' });
+  assert.deepEqual(unknown.results, []);
+  assert.deepEqual(unknown.folders, []);
+  assert.deepEqual(unknown.links, []);
+  // 缓存隔离：默认 / 不同文件 / 不同字段组合互不串
+  assert.deepEqual(hitIds('香蕉', { maps: id }), [`${id}:a`]);
+  assert.deepEqual(hitIds('香蕉', { maps: meta2.id }), [`${meta2.id}:b1`]);
+  assert.deepEqual(hitIds('香蕉'), [`${id}:a`, `${meta2.id}:b1`]);
+  assert.ok(vault._searchCache.has('香蕉'), '全部范围 + 全部文件应沿用 raw 缓存键');
+});
+
+test('搜索文件范围 HTTP 参数：/api/search?maps=&fields= 生效', async () => {
+  const { vault, id } = setup();
+  const meta2 = vault.create('HTTP 文件范围图乙', '');
+  vault.save(meta2.id, {
+    title: 'HTTP 文件范围图乙',
+    data: {
+      nodeData: {
+        id: 'hr2', topic: 'HTTP 范围根',
+        children: [{ id: 'hb1', topic: 'HTTP 橙子仅乙', note: 'HTTP 香蕉备注乙' }],
+      },
+      direction: 1,
+    },
+    links: {},
+  });
+  const { createHttpServer } = await import('../server/http.js');
+  const server = createHttpServer(vault);
+  await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
+  const base = `http://127.0.0.1:${server.address().port}`;
+  try {
+    const all = await fetch(`${base}/api/search?q=${encodeURIComponent('香蕉')}`).then((r) => r.json());
+    assert.deepEqual(all.results.map((r) => r.mapId + ':' + r.nodeId).sort(), [`${id}:a`, `${meta2.id}:hb1`].sort());
+    const onlyB = await fetch(`${base}/api/search?q=${encodeURIComponent('香蕉')}&maps=${encodeURIComponent(meta2.id)}`).then((r) => r.json());
+    assert.deepEqual(onlyB.results.map((r) => r.mapId + ':' + r.nodeId), [`${meta2.id}:hb1`]);
+    const onlyTopicB = await fetch(`${base}/api/search?q=${encodeURIComponent('香蕉')}&fields=topic&maps=${encodeURIComponent(meta2.id)}`).then((r) => r.json());
+    assert.deepEqual(onlyTopicB.results, []);
+    const onlyA = await fetch(`${base}/api/search?q=${encodeURIComponent('香蕉')}&fields=note&maps=${encodeURIComponent(id)}`).then((r) => r.json());
+    assert.deepEqual(onlyA.results.map((r) => r.mapId + ':' + r.nodeId), [`${id}:a`]);
+  } finally {
+    await new Promise((resolve) => server.close(resolve));
+  }
+});

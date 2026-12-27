@@ -803,8 +803,13 @@ export function createHttpServer(vault, options = {}) {
       if (method === 'GET' && pathname === '/api/search') {
         const q = url.searchParams.get('q') || '';
         const fields = url.searchParams.get('fields') || '';
-        const opts = fields ? { fields } : undefined;
-        const detailed = typeof vault.searchDetailed === 'function' ? vault.searchDetailed(q, opts) : { results: vault.search(q, opts), folders: [], links: [] };
+        const maps = url.searchParams.get('maps') || '';
+        const opts = {};
+        if (fields) opts.fields = fields;
+        if (maps) opts.maps = maps;
+        const detailed = typeof vault.searchDetailed === 'function'
+          ? vault.searchDetailed(q, Object.keys(opts).length ? opts : undefined)
+          : { results: vault.search(q, Object.keys(opts).length ? opts : undefined), folders: [], links: [] };
         return sendJson(res, 200, { query: q, results: detailed.results, folders: detailed.folders || [], links: detailed.links || [] });
       }
 

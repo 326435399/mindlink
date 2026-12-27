@@ -57,6 +57,17 @@ function normalizeSearchScopes(fields) {
   // 全部取消 / 无效字段 → 按全部范围处理（前端也不会允许全部取消）
   return set.size ? set : null;
 }
+// 搜索文件范围：maps=<mapId,mapId…>（不传 / 空 = 全部文件）；未知 id 不报错，只是不会命中任何行
+function normalizeSearchMaps(maps) {
+  if (maps === undefined || maps === null || maps === '') return null;
+  const list = Array.isArray(maps) ? maps : String(maps).split(',');
+  const set = new Set();
+  for (const raw of list) {
+    const id = String(raw || '').trim();
+    if (id) set.add(id);
+  }
+  return set.size ? set : null;
+}
 
 /** 快捷访问 / 文件夹卡片路径规范化（绝对路径；去两端引号，支持 file:// 链接） */
 function normalizeQuickPath(raw) {
@@ -4510,7 +4521,7 @@ export class Vault {
     return allow('topic') ? 'topic' : (allow('note') ? 'note' : 'topic');
   }
 
-  _searchByTerms(terms, { loose = false, folderSink = null, linkSink = null, scopes = null } = {}) {
+  _searchByTerms(terms, { loose = false, folderSink = null, linkSink = null, scopes = null, mapFilter = null } = {}) {
     // 宽松匹配（仅在精确搜索完全无结果时使用）：中文长词允许“按顺序包含每个字”，
     // 例：「插入骨骼」能找到「在两个骨骼中间增加一个插入的骨骼」（插入 … 骨骼，中间隔了“的”）。
     const cjkOrderedMatch = (haystack, term) => {
@@ -4570,6 +4581,7 @@ export class Vault {
     this._ensureSearchIndex();
     const mapScope = !scopes || scopes.has('map');
     for (const m of this.maps.values()) {
+      if (mapFilter && !mapFilter.has(m.id)) continue;
       // 地图标题 / 文件夹也作为检索上下文（仅勾选了「图谱名 / 分类」范围时生效）：搜「Maya 吸附」时能命中 Maya 专题里的相关节点
       const mapContext = mapScope ? `${m.title || ''}\n${m.folder || ''}`.toLowerCase() : '';
       const ctxHit = terms.map((t) => mapScope && termHit(mapContext, t));
@@ -4695,8 +4707,13 @@ export class Vault {
     const raw = String(query ?? '').trim().toLowerCase();
     if (!raw) return { results: [], folders: [], links: [] };
     const scopes = normalizeSearchScopes(opts?.fields ?? opts?.scopes);
+    const mapFilter = normalizeSearchMaps(opts?.maps ?? opts?.mapIds);
     const scopeKey = scopes ? [...scopes].sort().join(',') : '';
-    const cacheKey = scopeKey ? `${raw}\u0000${scopeKey}` : raw;
+    // 全部范围 + 全部文件沿用 raw 键（兼容既有性能测试 / 默认缓存）；缩小字段或文件范围时各自独立缓存
+    const cacheParts = [];
+    if (scopeKey) cacheParts.push(scopeKey);
+    if (mapFilter) cacheParts.push('m:' + [...mapFilter].sort().join(','));
+    const cacheKey = cacheParts.length ? `${raw}\u0000${cacheParts.join('\u0000')}` : raw;
     const copyDetailed = (d) => ({
       results: d.results.map((h) => ({ ...h })),
       folders: d.folders.map((f) => ({ ...f, folders: (f.folders || []).map((x) => ({ ...x })) })),
@@ -4720,7 +4737,7 @@ export class Vault {
     if (parsed.advanced) {
       const sink = [];
       const linkSink = [];
-      const advHits = this._searchStructured(parsed, { folderSink: sink, linkSink, scopes });
+      const advHits = this._searchStructured(parsed, { folderSink: sink, linkSink, scopes, mapFilter });
       const advTerms = [...new Set((parsed.groups || []).flatMap((g) => [...(g.terms || []), ...(g.tags || [])]))];
       return commit(advHits, this._folderHitsFrom(sink, advTerms), this._linkHitsFrom(linkSink, advTerms));
     }
@@ -4728,7 +4745,7 @@ export class Vault {
     const runSimple = (tms, runOpts = {}) => {
       const sink = [];
       const linkSink = [];
-      const results = this._searchByTerms(tms, { ...runOpts, folderSink: sink, linkSink, scopes });
+      const results = this._searchByTerms(tms, { ...runOpts, folderSink: sink, linkSink, scopes, mapFilter });
       return { results, sink, linkSink, terms: tms };
     };
     let attempt = runSimple(terms);
@@ -4749,7 +4766,7 @@ export class Vault {
   }
 
   /** 高级搜索语法执行：组内 AND（普通词 + tag: + in:），组间 OR；先剔除排除词，再按标题优先排序取前 SEARCH_HIT_LIMIT 条 */
-  _searchStructured(parsed, { folderSink = null, linkSink = null, scopes = null } = {}) {
+  _searchStructured(parsed, { folderSink = null, linkSink = null, scopes = null, mapFilter = null } = {}) {
     const groups = (parsed.groups || []).filter((g) => g.terms.length || g.tags.length);
     if (!groups.length) return [];
     const excludes = parsed.excludes || [];
@@ -4758,6 +4775,7 @@ export class Vault {
     let seq = 0;
     const allow = (f) => !scopes || scopes.has(f);
     for (const m of this.maps.values()) {
+      if (mapFilter && !mapFilter.has(m.id)) continue;
       const ctx = `${m.title || ''}\n${m.folder || ''}`.toLowerCase();
       const applicable = groups.filter((g) => g.ins.every((s) => ctx.includes(s)));
       if (!applicable.length) continue;
