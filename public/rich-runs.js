@@ -1,5 +1,5 @@
 // 节点内富文本片段（runs）的纯函数工具，浏览器与服务端测试共用
-// run: { t: string, b?: true, c?: '#hex', l?: 'mindlink://map:node' | 'https://...' }
+// run: { t: string, b?: true, c?: '#hex', l?: 'mindlink://map:node' | 'https://...', r?: '资源 id（把文档/文件夹/网页链接等资源挂载在文字上）' }
 
 export function runsToPlain(runs) {
   return (runs || []).map((r) => (r && typeof r.t === 'string' ? r.t : '')).join('');
@@ -13,12 +13,14 @@ export function normalizeRuns(runs) {
     if (r.b) clean.b = true;
     if (r.c) clean.c = String(r.c);
     if (r.l) clean.l = String(r.l);
+    if (r.r) clean.r = String(r.r);
     const last = out[out.length - 1];
     if (
       last &&
       !!last.b === !!clean.b &&
       (last.c || '') === (clean.c || '') &&
-      (last.l || '') === (clean.l || '')
+      (last.l || '') === (clean.l || '') &&
+      (last.r || '') === (clean.r || '')
     ) {
       last.t += clean.t;
     } else {
@@ -29,7 +31,7 @@ export function normalizeRuns(runs) {
 }
 
 export function hasRichFormat(runs) {
-  return normalizeRuns(runs).some((r) => r.b || r.c || r.l);
+  return normalizeRuns(runs).some((r) => r.b || r.c || r.l || r.r);
 }
 
 /** 节点上的 rich 若与 topic 文本一致且确实带格式，返回规范化后的 runs；否则 null */

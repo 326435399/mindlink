@@ -103,3 +103,21 @@ test('validRichForNode：与 topic 不一致的 rich 视为失效', () => {
   assert.equal(validRichForNode({ topic: 'abc', rich: [{ t: 'abc' }] }), null);
   assert.equal(validRichForNode({ topic: 'abc' }), null);
 });
+
+test('行内网页链接：l 可为 http(s) 网址，与加粗/颜色叠加、移除只清链接保留文字', () => {
+  const withUrl = styleRange([{ t: '查看官方文档说明' }], 2, 8, (r) => { r.l = 'https://example.com/guide'; });
+  assert.deepEqual(withUrl, [
+    { t: '查看' },
+    { t: '官方文档说明', l: 'https://example.com/guide' },
+  ]);
+  const mixed = styleRange(withUrl, 2, 6, (r) => { r.b = true; });
+  assert.deepEqual(mixed, [
+    { t: '查看' },
+    { t: '官方文档', b: true, l: 'https://example.com/guide' },
+    { t: '说明', l: 'https://example.com/guide' },
+  ]);
+  const stripped = stripLinks(mixed, 'https://example.com/guide');
+  assert.deepEqual(stripped, [{ t: '查看' }, { t: '官方文档', b: true }, { t: '说明' }]);
+  assert.equal(runsToPlain(stripped), '查看官方文档说明');
+  assert.deepEqual(validRichForNode({ topic: '查看官方文档说明', rich: stripped })?.map((r) => r.t), ['查看', '官方文档', '说明']);
+});

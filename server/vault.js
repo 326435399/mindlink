@@ -565,6 +565,8 @@ const NODE_FIELDS = [
 ];
 
 const MEDIA_KINDS = new Set(['video', 'folder', 'link', 'markdown', 'docx', 'pdf', 'txt', 'text', 'doc', 'url', 'file', 'embed']);
+// 可以「挂载在选中文字上」的资源类型（图片 / 视频排版复杂，仍然只做节点卡片）
+export const INLINE_MOUNT_KINDS = new Set(['folder', 'link', 'markdown', 'docx', 'pdf', 'txt', 'text', 'doc', 'url', 'audio']);
 
 function sanitizeRich(raw) {
   if (!Array.isArray(raw)) return undefined;
@@ -575,6 +577,7 @@ function sanitizeRich(raw) {
     if (r.b) item.b = true;
     if (typeof r.c === 'string' && r.c) item.c = r.c.slice(0, 32);
     if (typeof r.l === 'string' && r.l) item.l = r.l.slice(0, 4096);
+    if (typeof r.r === 'string' && /^[A-Za-z0-9_-]{1,64}$/.test(r.r)) item.r = r.r;
     out.push(item);
   }
   return out.length ? out : undefined;
@@ -648,6 +651,7 @@ function sanitizeVideoRegions(raw) {
 function sanitizeMedia(raw) {
   if (!Array.isArray(raw)) return undefined;
   const out = [];
+  const usedIds = new Set();
   for (const m of raw) {
     if (!m || typeof m !== 'object' || typeof m.url !== 'string' || !m.url) continue;
     // 资料类型向前兼容：已知类型原样保留；未来新增类型（如 audio）只要求安全标识符，原样保留不清洗成 file
@@ -664,6 +668,20 @@ function sanitizeMedia(raw) {
       } catch { continue; }
     }
     if (typeof m.name === 'string' && m.name) item.name = m.name.slice(0, 300);
+    // 文字内挂载的资源引用：节点 media 项带稳定 id + inline:true，节点 rich 的 run.r 指向这个 id
+    if (INLINE_MOUNT_KINDS.has(kind)) {
+      if (typeof m.id === 'string' && /^[A-Za-z0-9_-]{1,64}$/.test(m.id) && !usedIds.has(m.id)) {
+        item.id = m.id;
+        usedIds.add(m.id);
+        if (m.inline === true) item.inline = true;
+      } else if (m.inline === true) {
+        let nid = 'm' + randomHex(4);
+        while (usedIds.has(nid)) nid = 'm' + randomHex(4);
+        item.id = nid;
+        usedIds.add(nid);
+        item.inline = true;
+      }
+    }
     if (m.size) item.size = Number(m.size) || 0;
     if (typeof m.provider === 'string' && m.provider) item.provider = m.provider.slice(0, 32);
     if (typeof m.title === 'string' && m.title) item.title = m.title.slice(0, 300);
@@ -887,6 +905,25 @@ function sanitizeNode(raw) {
     const media = sanitizeMedia(raw.media);
     if (media) out.media = media;
     else delete out.media;
+  }
+  // 行内挂载资源一致性：rich run.r 指向的媒体项必须存在；不再被任何文字引用的资源自动恢复成普通附件卡片
+  if (Array.isArray(out.media)) {
+    const ids = new Set(out.media.filter((m) => m.id).map((m) => m.id));
+    if (Array.isArray(out.rich)) {
+      let dropped = false;
+      for (const r of out.rich) {
+        if (r.r && !ids.has(r.r)) { delete r.r; dropped = true; }
+      }
+      if (dropped && !out.rich.some((r) => r.b || r.c || r.l || r.r)) delete out.rich;
+    }
+    const used = new Set((out.rich || []).map((r) => r && r.r).filter(Boolean));
+    for (const m of out.media) {
+      if (m.inline && (!m.id || !used.has(m.id))) delete m.inline;
+    }
+  } else if (Array.isArray(out.rich)) {
+    let dropped = false;
+    for (const r of out.rich) if (r.r) { delete r.r; dropped = true; }
+    if (dropped && !out.rich.some((r) => r.b || r.c || r.l || r.r)) delete out.rich;
   }
   if (Array.isArray(raw.children) && raw.children.length) {
     out.children = raw.children.map(sanitizeNode);

@@ -136,6 +136,7 @@
                 <input id="videoFileInput" type="file" accept="video/*,.mp4,.webm,.m4v,.mov,.mkv,.ts,.m2ts,.mts,.avi,.wmv,.flv,.ogv,.ogg,.3gp,.mpg,.mpeg" hidden>
                 <input id="audioFileInput" type="file" accept="audio/*,.mp3,.wav,.m4a,.aac,.ogg,.flac,.opus" hidden>
                 <input id="docFileInput" type="file" accept=".md,.markdown,.txt,.pdf,.docx,.doc" hidden>
+                <input id="inlineResFileInput" type="file" accept=".md,.markdown,.txt,.pdf,.docx,.doc" hidden>
                 <input id="subtitleFileInput" type="file" accept=".srt,.vtt,text/vtt,application/x-subrip" hidden>
               </div>
               <div class="field">
@@ -187,7 +188,8 @@
         <button class="rm-color rm-color-reset" type="button" data-color="" title="恢复默认颜色">默认</button>
       </div>
       <div class="rm-sep"></div>
-      <button id="rmLink" class="rm-item" type="button" data-act="link"><span class="wi wi-link"></span>添加跳转链接…</button>
+      <button id="rmLink" class="rm-item" type="button" data-act="link"><span class="wi wi-link"></span>创建跳转链接…</button>
+      <button id="rmMountRes" class="rm-item" type="button" data-act="mount"><span class="wi wi-doc"></span>挂载资源到文字…</button>
       <button id="rmUnlink" class="rm-item" type="button" data-act="unlink">移除链接</button>
       <button id="rmClear" class="rm-item" type="button" data-act="clear">清除格式</button>
       <div class="rm-tip">已选中文字 · 点空白处关闭</div>
@@ -342,6 +344,27 @@
           <button id="linkCancel" class="btn" type="button">取消</button>
           <button id="linkConfirm" class="btn primary" type="button">添加</button>
         </div>
+      </div>
+    </div>
+
+    <!-- 把资源挂载到选中文字上（文档 / 文件夹位置 / 网页链接 / 视频链接 / 音频） -->
+    <div id="mountResModal" class="modal hidden" role="dialog" aria-label="挂载资源到选中文字">
+      <div class="modal-box folder-modal-box mount-res-box">
+        <div class="modal-head">
+          <span>挂载资源到选中文字</span>
+          <button id="mountResClose" class="icon-btn" type="button" title="关闭"><span class="wi wi-close no-mr"></span></button>
+        </div>
+        <div id="mountResPreview" class="mount-res-preview"></div>
+        <div class="mount-res-title">这个节点已有的资源（点一下挂到选中文字）</div>
+        <div id="mountResExisting" class="mount-res-existing"></div>
+        <div class="mount-res-title">添加新资源并挂到选中文字</div>
+        <div class="mount-res-add">
+          <button id="mountResAddDoc" class="btn small" type="button"><span class="wi wi-doc no-mr"></span>文档</button>
+          <button id="mountResAddFolder" class="btn small" type="button"><span class="wi wi-folder no-mr"></span>文件夹位置</button>
+          <button id="mountResAddLink" class="btn small" type="button"><span class="wi wi-globe no-mr"></span>网页链接</button>
+          <button id="mountResAddUrl" class="btn small" type="button"><span class="wi wi-play no-mr"></span>视频链接</button>
+        </div>
+        <div class="folder-hint">挂载后，这段文字会显示<b>实线下划线 + 资源图标</b>：单击打开（文件夹用资源管理器 / 文档在资料窗口 / 网页用浏览器），右键「移除链接」可取消挂载（资源回到节点附件卡片，不删文件）。图片 / 视频排版复杂，仍作为节点资源卡片。</div>
       </div>
     </div>
 

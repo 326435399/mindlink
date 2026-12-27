@@ -3799,7 +3799,7 @@ async function main() {
     }
   });
 
-  await step('C41', 'XMind 式节点交互：节点默认白底圆角卡片 · 左键点节点任意处一次选中（含右缘/重复点）· 拖动节点换父节点（中间=成为子节点 / 上沿=插到前）· 折叠按钮在节点右缘外不压节点 · 连线从节点右侧中点出发 · Alt+拖选文字', async () => {
+  await step('C41', 'XMind 式节点交互：节点默认白底圆角卡片 · 左键点节点任意处一次选中（含右缘/重复点）· 拖动卡片边缘移动节点换父节点（中间=成为子节点 / 上沿=插到前）· 在文字上拖动 = 选文字（右键可加粗/改色/创建链接）· 折叠按钮在节点右缘外不压节点 · 连线从节点右侧中点出发', async () => {
     const created = await mutApi('/api/maps', jsonOpt('POST', { title: '节点交互测试', folder: '' }));
     await mutApi('/api/maps/' + created.id, jsonOpt('PUT', {
       title: '节点交互测试',
@@ -3874,9 +3874,9 @@ async function main() {
       });
       assert(Math.abs(geo.sy - geo.cy) <= 3, '主连线未从根节点垂直中点出发：' + JSON.stringify(geo));
       assert(geo.sx >= geo.right - 3 && geo.sx <= geo.right + 12, '主连线未从根节点右边缘出发：' + JSON.stringify(geo));
-      // 2) 拖 C 到 B 中心 → 成为 B 的子节点
+      // 2) 从 C 卡片左缘留白按住拖动到 B 中心 → 成为 B 的子节点（文字区域留给拖选文字）
       const c = await boxOf('交互C节点'); const b = await boxOf('交互B节点');
-      await p.mouse.move(c.tx, c.ty); await p.mouse.down();
+      await p.mouse.move(c.x + 3, c.y + c.h / 2); await p.mouse.down();
       await p.mouse.move(b.x + b.w / 2, b.y + b.h / 2, { steps: 10 }); await sleep(140);
       const hint = await p.evaluate(() => ({ ghost: !!document.querySelector('.ml-drag-ghost'), drop: !!document.querySelector('.ml-drop-in') }));
       assert(hint.ghost && hint.drop, '拖动过程缺少幽灵卡片 / 落点高亮：' + JSON.stringify(hint));
@@ -3886,7 +3886,7 @@ async function main() {
       assert(findParent(rec.data.nodeData, 'ic')?.id === 'ib', '拖动后 C 未成为 B 的子节点：' + JSON.stringify(rec.data.nodeData));
       // 3) 拖 D 到 A 上沿 → 插到 A 之前
       const d = await boxOf('交互D节点'); a = await boxOf('交互A节点');
-      await p.mouse.move(d.tx, d.ty); await p.mouse.down();
+      await p.mouse.move(d.x + 3, d.y + d.h / 2); await p.mouse.down();
       await p.mouse.move(a.x + a.w / 2, a.y + 3, { steps: 10 }); await sleep(140);
       const hint2 = await p.evaluate(() => !!document.querySelector('.ml-drop-before'));
       assert(hint2, '拖到节点上沿未显示「插到前面」提示');
@@ -3894,14 +3894,13 @@ async function main() {
       rec = await apiMap(mutApi, created.id);
       const order = rec.data.nodeData.children.map((k) => k.id);
       assert(order[0] === 'id' && order.includes('ia'), '拖到上沿未插到 A 之前：' + JSON.stringify(order));
-      // 4) Alt+拖选文字仍可用（富文本 / 复制文字）
+      // 4) 在文字上直接拖动 = 选择文字（不再需要 Alt，也不会把节点拖走）；松开右键可加粗 / 改色 / 创建跳转链接
       a = await boxOf('交互A节点');
-      await p.keyboard.down('Alt');
-      await p.mouse.move(a.x + 8, a.ty); await p.mouse.down();
-      await p.mouse.move(a.x + 34, a.ty, { steps: 8 }); await p.mouse.up();
-      await p.keyboard.up('Alt'); await sleep(220);
-      const sel = await p.evaluate(() => ({ collapsed: getSelection().isCollapsed, text: getSelection().toString() }));
-      assert(sel.collapsed === false && sel.text.length > 0, 'Alt+拖选文字失效：' + JSON.stringify(sel));
+      await p.mouse.move(a.tx - 18, a.ty); await p.mouse.down();
+      await p.mouse.move(a.tx + 26, a.ty, { steps: 8 }); await p.mouse.up();
+      await sleep(220);
+      const sel = await p.evaluate(() => ({ collapsed: getSelection().isCollapsed, text: getSelection().toString(), ghost: !!document.querySelector('.ml-drag-ghost') }));
+      assert(sel.collapsed === false && sel.text.length > 0 && !sel.ghost, '在文字上拖动应选中文字而不是拖动节点：' + JSON.stringify(sel));
       // 6) 折叠按钮本身仍可点：点一下折叠、再点展开
       const epdCenter = await p.evaluate(() => {
         const t = [...document.querySelectorAll('#map .me-tpc')].find((e) => e.nodeObj?.id === 'ia');
@@ -3919,7 +3918,7 @@ async function main() {
       await p.mouse.click(epdCenter2.x, epdCenter2.y); await sleep(500);
       const expandedOk = await p.evaluate(() => [...document.querySelectorAll('#map .me-tpc')].some((e) => e.nodeObj?.id === 'ia1'));
       assert(expandedOk, '再点折叠按钮未展开子节点');
-      return `白底卡片 ✓ · 点文字/右缘都一次选中（重复点仍选中）· 折叠按钮在节点右缘外 ${epd.dx}px（中心偏移 ${epd.dy}px）且可折叠/展开 · 连线起于节点右侧中点 · 拖到节点上成为子节点 · 上沿插到前面 · Alt 拖选「${sel.text}」`;
+      return `白底卡片 ✓ · 点文字/右缘都一次选中（重复点仍选中）· 折叠按钮在节点右缘外 ${epd.dx}px（中心偏移 ${epd.dy}px）且可折叠/展开 · 连线起于节点右侧中点 · 卡片边缘拖到节点上成为子节点 · 上沿插到前面 · 文字上拖动选字「${sel.text}」（不拖节点）`;
     } finally {
       await p.close().catch(() => {});
       await mutApi('/api/maps/' + created.id, { method: 'DELETE' }).catch(() => {});
@@ -7318,6 +7317,381 @@ async function main() {
       assert(Boolean(s2?.image?.url), '撤销文字后图片资源丢失：' + JSON.stringify(s2));
       assert(perr.length === 0, '文字撤销测试页报错：' + perr.slice(0, 2).join(' | '));
       return 'Ctrl+Z 撤销打错字并落盘 ✓ · Ctrl+Y / Ctrl+Shift+Z 重做 ✓ · 清空全部文字 Ctrl+Z 恢复 ✓ · 撤销文字不丢图片 / 资源 ✓';
+    } finally {
+      await p.close().catch(() => {});
+      await mutApi('/api/maps/' + created.id, { method: 'DELETE' }).catch(() => {});
+    }
+  });
+
+  await step('C67', '选中节点文字右键创建行内跳转链接：拖动选字 → 右键「创建跳转链接…」→ 选库内节点或输入网页地址 → 文字加实线下划线 + 末尾链接图标 → 单击跳转 / 外链浏览器打开 / 右键移除链接同步清', async () => {
+    const created = await mutApi('/api/maps', jsonOpt('POST', { title: '行内链接测试', folder: '' }));
+    await mutApi('/api/maps/' + created.id, jsonOpt('PUT', {
+      title: '行内链接测试',
+      data: { nodeData: { id: 'lroot', topic: '行内链接测试', children: [
+        { id: 'l1', topic: '参考资料：动画基础知识 与 曲线图编辑器 都在这段文字里，后面还有普通文字。' },
+        { id: 'lt', topic: '动画基础知识（目标节点）' },
+        { id: 'lt2', topic: '曲线图编辑器（目标节点）' },
+      ] }, direction: 1 },
+      links: {},
+    }));
+    const p = await browser.newPage();
+    const perr = [];
+    p.on('pageerror', (e) => perr.push(String(e.message || e)));
+    try {
+      await p.goto(`${mutBase}/?mapId=${created.id}`, { waitUntil: 'domcontentloaded' });
+      await p.evaluate(() => { try { localStorage.clear(); sessionStorage.clear(); } catch { /* ignore */ } });
+      await p.reload({ waitUntil: 'domcontentloaded' });
+      await p.waitForFunction(() => window.MindLinkHost && document.querySelectorAll('#map .me-tpc').length === 4, { timeout: 15000, polling: 100 });
+      await sleep(600);
+      const nodeRecord = async (id) => {
+        const rec = await apiMap(mutApi, created.id);
+        const find = (n) => { if (n.id === id) return n; for (const c of n.children || []) { const r = find(c); if (r) return r; } return null; };
+        return { rec, node: find(rec.data.nodeData) };
+      };
+      // 在节点文字上按住拖动选中一段（不需要 Alt）
+      const dragSelect = async (nodeId, phrase) => {
+        const r = await p.evaluate(({ nodeId, phrase }) => {
+          const el = [...document.querySelectorAll('#map .me-tpc')].find((x) => x.nodeObj?.id === nodeId);
+          const t = el.querySelector(':scope > .text');
+          const w = document.createTreeWalker(t, NodeFilter.SHOW_TEXT);
+          let n; let hit = null;
+          while ((n = w.nextNode())) {
+            const i = (n.nodeValue || '').indexOf(phrase);
+            if (i >= 0) { hit = { n, i }; break; }
+          }
+          if (!hit) return null;
+          const range = document.createRange();
+          range.setStart(hit.n, hit.i); range.setEnd(hit.n, hit.i + phrase.length);
+          const rect = range.getBoundingClientRect();
+          return { x1: rect.left + 1, x2: rect.right - 1, y: rect.top + rect.height / 2 };
+        }, { nodeId, phrase });
+        assert(r, '找不到要选中的文字：' + phrase);
+        await p.mouse.move(r.x1, r.y); await p.mouse.down();
+        await p.mouse.move((r.x1 + r.x2) / 2, r.y, { steps: 3 });
+        await p.mouse.move(r.x2, r.y, { steps: 6 }); await p.mouse.up();
+        await sleep(240);
+        const sel = await p.evaluate(() => window.getSelection().toString());
+        assert(sel === phrase, `拖选文字不对：期望「${phrase}」实际「${sel}」`);
+        await p.mouse.click(r.x2 - 2, r.y, { button: 'right' });
+        await p.waitForFunction(() => !document.getElementById('richMenu').classList.contains('hidden'), { timeout: 4000, polling: 100 });
+        return r;
+      };
+      const richMenuInfo = await p.evaluate(() => ({
+        link: document.getElementById('rmLink')?.textContent || '',
+        hasLinkIcon: !!document.querySelector('#rmLink .wi-link'),
+        items: document.getElementById('richMenu')?.innerText || '',
+      }));
+      assert(/创建跳转链接/.test(richMenuInfo.link) && richMenuInfo.hasLinkIcon, '右键富文本菜单缺少「创建跳转链接…」：' + JSON.stringify(richMenuInfo));
+
+      // 1) 库内节点链接：选中「动画基础知识」→ 右键 → 创建跳转链接… → 搜索并选择目标节点
+      await dragSelect('l1', '动画基础知识');
+      await p.click('#rmLink');
+      await p.waitForFunction(() => !document.getElementById('linkPicker').classList.contains('hidden'), { timeout: 3000, polling: 100 });
+      const ph = await p.evaluate(() => document.getElementById('pickerInput')?.placeholder || '');
+      assert(/网页地址/.test(ph), '链接选择器未提示可直接输入网页地址：' + ph);
+      await p.type('#pickerInput', '动画基础知识（目标节点）');
+      await p.waitForFunction(() => [...document.querySelectorAll('#pickerResults .picker-item')].some((e) => (e.querySelector('.pi-topic')?.textContent || '').includes('目标节点')), { timeout: 8000, polling: 100 });
+      await p.evaluate(() => {
+        const hit = [...document.querySelectorAll('#pickerResults .picker-item')].find((e) => (e.querySelector('.pi-topic')?.textContent || '').includes('动画基础知识（目标节点）'));
+        hit.click();
+      });
+      await p.waitForFunction(() => {
+        const el = [...document.querySelectorAll('#map .me-tpc')].find((x) => x.nodeObj?.id === 'l1');
+        return !!el?.querySelector('.text .ml-ilink');
+      }, { timeout: 10000, polling: 100 });
+      // addInlineLink 是「先保存富文本 → 再 POST /api/links 建双向链接 → 刷新 links」：等出链也落盘再断言
+      let rec1 = null;
+      for (let i = 0; i < 50; i++) {
+        rec1 = await nodeRecord('l1');
+        if ((rec1.rec.links?.l1 || []).some((l) => l.to === `${created.id}:lt`)) break;
+        await sleep(150);
+      }
+      const linkRun = (rec1.node.rich || []).find((r) => r.l === `mindlink://${created.id}:lt`);
+      assert(linkRun && linkRun.t === '动画基础知识', '行内链接未写入节点 rich：' + JSON.stringify(rec1.node.rich));
+      const linkEntry = (rec1.rec.links?.l1 || []).some((l) => l.to === `${created.id}:lt`);
+      assert(linkEntry, '行内链接未登记到节点出链 links：' + JSON.stringify(rec1.rec.links));
+      const dom1 = await p.evaluate(() => {
+        const el = [...document.querySelectorAll('#map .me-tpc')].find((x) => x.nodeObj?.id === 'l1');
+        const a = el.querySelector('.text .ml-ilink');
+        const cs = getComputedStyle(a);
+        const af = getComputedStyle(a, '::after');
+        const r = a.getBoundingClientRect();
+        return {
+          text: a.textContent, cls: a.className, href: a.dataset.mlLink,
+          deco: cs.textDecorationLine, style: cs.textDecorationStyle, thickness: cs.textDecorationThickness,
+          afterBg: af.backgroundImage, afterW: af.width, afterH: af.height,
+          color: cs.color, cursor: cs.cursor, x: r.left + Math.min(12, r.width / 3), y: r.top + r.height / 2,
+        };
+      });
+      assert(dom1.text === '动画基础知识' && dom1.href === `mindlink://${created.id}:lt` && /ml-ilink/.test(dom1.cls), '行内链接 DOM 不对：' + JSON.stringify(dom1));
+      assert(/underline/.test(dom1.deco) && dom1.style === 'solid' && dom1.cursor === 'pointer', '行内链接不是实线下划线可点样式：' + JSON.stringify(dom1));
+      assert(/ui-link\.png/.test(dom1.afterBg) && parseFloat(dom1.afterW) >= 10 && parseFloat(dom1.afterH) >= 10, '行内链接末尾缺少链接图标（::after ui-link.png）：' + JSON.stringify(dom1));
+      // 整段文字文字内容不变（图标是 CSS 伪元素，不进入文字 / 选区 offset）
+      assert((await p.evaluate(() => {
+        const el = [...document.querySelectorAll('#map .me-tpc')].find((x) => x.nodeObj?.id === 'l1');
+        return el.querySelector('.text').textContent;
+      })) === '参考资料：动画基础知识 与 曲线图编辑器 都在这段文字里，后面还有普通文字。', '行内链接图标污染了节点文字内容');
+      // 单击行内链接：当前窗口跳到目标节点并选中（用同一帧 DOM click，避免保存 / 面板刷新后布局微移导致鼠标落空）
+      await p.evaluate(() => {
+        window.getSelection()?.removeAllRanges();
+        const el = [...document.querySelectorAll('#map .me-tpc')].find((x) => x.nodeObj?.id === 'l1');
+        el.querySelector('.text .ml-ilink').click();
+      });
+      await p.waitForFunction(() => document.querySelector('#map .me-tpc.selected')?.nodeObj?.id === 'lt', { timeout: 8000, polling: 100 });
+      assert(await p.evaluate(() => window.MindLinkHost.getContext().nodeId === 'lt'), '单击行内链接未跳到目标节点');
+
+      // 2) 外部网页链接：回到原图，选中「普通文字」→ 右键创建链接 → 直接输入网址 → 置顶「网页链接」选项 → 实线下划线 + 地球/外链图标
+      await p.goto(`${mutBase}/?mapId=${created.id}`, { waitUntil: 'domcontentloaded' });
+      await p.waitForFunction(() => window.MindLinkHost && document.querySelectorAll('#map .me-tpc').length === 4, { timeout: 15000, polling: 100 });
+      await sleep(600);
+      await dragSelect('l1', '普通文字');
+      await p.click('#rmLink');
+      await p.waitForFunction(() => !document.getElementById('linkPicker').classList.contains('hidden'), { timeout: 3000, polling: 100 });
+      await p.type('#pickerInput', 'example.com/guide');
+      await p.waitForSelector('#pickerResults .picker-url-item', { timeout: 6000 });
+      const urlItem = await p.evaluate(() => {
+        const it = document.querySelector('#pickerResults .picker-url-item');
+        return { text: it?.textContent || '', hasGlobe: !!it?.querySelector('.wi-globe') };
+      });
+      assert(urlItem.text.includes('https://example.com/guide') && urlItem.hasGlobe, '输入网址未出现「网页链接」选项：' + JSON.stringify(urlItem));
+      await p.evaluate(() => document.querySelector('#pickerResults .picker-url-item').click());
+      await p.waitForFunction(() => {
+        const el = [...document.querySelectorAll('#map .me-tpc')].find((x) => x.nodeObj?.id === 'l1');
+        return !!el?.querySelector('.text .ml-ilink-ext');
+      }, { timeout: 10000, polling: 100 });
+      let rec2 = null;
+      for (let i = 0; i < 50; i++) {
+        rec2 = await nodeRecord('l1');
+        const hitRun = (rec2.node.rich || []).some((r) => r.l === 'https://example.com/guide' && r.t === '普通文字');
+        const hitLink = (rec2.rec.links?.l1 || []).some((l) => l.url === 'https://example.com/guide');
+        if (hitRun && hitLink) break;
+        await sleep(150);
+      }
+      const extRun = (rec2.node.rich || []).find((r) => r.l === 'https://example.com/guide');
+      assert(extRun && extRun.t === '普通文字', '外部网页行内链接未落盘：' + JSON.stringify(rec2.node.rich));
+      const extEntry = (rec2.rec.links?.l1 || []).find((l) => l.url === 'https://example.com/guide');
+      assert(extEntry && extEntry.label === '普通文字', '外部网页行内链接未登记到出链：' + JSON.stringify(rec2.rec.links));
+      const dom2 = await p.evaluate(() => {
+        const el = [...document.querySelectorAll('#map .me-tpc')].find((x) => x.nodeObj?.id === 'l1');
+        const a = el.querySelector('.text .ml-ilink-ext');
+        const cs = getComputedStyle(a); const af = getComputedStyle(a, '::after');
+        return { text: a.textContent, href: a.dataset.mlLink, deco: cs.textDecorationLine, style: cs.textDecorationStyle, afterBg: af.backgroundImage };
+      });
+      assert(dom2.text === '普通文字' && dom2.href === 'https://example.com/guide' && /underline/.test(dom2.deco) && dom2.style === 'solid', '外部网页行内链接 DOM 不对：' + JSON.stringify(dom2));
+      assert(/ui-external\.png/.test(dom2.afterBg), '外部网页链接末尾应显示外链图标：' + JSON.stringify(dom2));
+
+      // 3) 右键「移除链接」：行内标记、下划线图标与出链一起清掉，文字保留
+      await dragSelect('l1', '普通文字');
+      await p.click('#rmUnlink');
+      await p.waitForFunction(() => {
+        const el = [...document.querySelectorAll('#map .me-tpc')].find((x) => x.nodeObj?.id === 'l1');
+        return !el?.querySelector('.text .ml-ilink-ext');
+      }, { timeout: 8000, polling: 100 });
+      let rec3 = null;
+      for (let i = 0; i < 50; i++) {
+        rec3 = await nodeRecord('l1');
+        if (!(rec3.node.rich || []).some((r) => r.l === 'https://example.com/guide') && !(rec3.rec.links?.l1 || []).some((l) => l.url === 'https://example.com/guide')) break;
+        await sleep(150);
+      }
+      assert(!(rec3.node.rich || []).some((r) => r.l === 'https://example.com/guide'), '移除链接后 rich 仍残留外链标记：' + JSON.stringify(rec3.node.rich));
+      assert(!(rec3.rec.links?.l1 || []).some((l) => l.url === 'https://example.com/guide'), '移除链接后出链仍残留外部网页：' + JSON.stringify(rec3.rec.links));
+      assert((rec3.node.rich || []).some((r) => r.l === `mindlink://${created.id}:lt`), '移除外链时误删了另一条行内链接');
+      assert(await p.evaluate(() => (() => {
+        const el = [...document.querySelectorAll('#map .me-tpc')].find((x) => x.nodeObj?.id === 'l1');
+        return el.querySelector('.text').textContent === '参考资料：动画基础知识 与 曲线图编辑器 都在这段文字里，后面还有普通文字。';
+      })()), '移除链接后文字被改动');
+      assert(perr.length === 0, '行内链接测试页报错：' + perr.slice(0, 2).join(' | '));
+      return '拖选文字 ✓ · 右键「创建跳转链接…」含链接图标 ✓ · 内链搜索节点 / 外链输入网址置顶选项 ✓ · 实线下划线 + 末尾链接图标（内链 ui-link / 外链 ui-external，::after 不污染文字）✓ · 单击内链跳转选中目标 ✓ · 出链登记 ✓ · 右键移除链接清标记与出链且保留文字 ✓';
+    } finally {
+      await p.close().catch(() => {});
+      await mutApi('/api/maps/' + created.id, { method: 'DELETE' }).catch(() => {});
+    }
+  });
+
+  await step('C68', '文字内挂载资源（文档 / 文件夹位置 / 网页链接 / 视频链接 / 音频）：右键「挂载资源到文字…」→ 已有资源转文字挂载 / 挂新文档 → 实线下划线 + 资源图标、节点不再重复显示卡片、右侧标「文字中挂载」→ 单击按资源类型打开 → 右键移除链接恢复附件卡片', async () => {
+    const mdUpload = await uploadFixture(mutBase, MD, 'text/markdown', '规范文档.md');
+    const created = await mutApi('/api/maps', jsonOpt('POST', { title: '行内挂载资源测试', folder: '' }));
+    await mutApi('/api/maps/' + created.id, jsonOpt('PUT', {
+      title: '行内挂载资源测试',
+      data: { nodeData: { id: 'mroot', topic: '行内挂载资源测试', children: [
+        {
+          id: 'm1',
+          topic: '请先阅读规范文档，再打开资料文件夹，最后看在线示例网页。',
+          media: [
+            { kind: 'folder', url: 'E:/_知识库', name: '资料文件夹' },
+            { kind: 'link', url: 'https://example.com/inline', name: '在线示例网页' },
+          ],
+        },
+      ] }, direction: 1 },
+      links: {},
+    }));
+    const p = await browser.newPage();
+    const perr = [];
+    p.on('pageerror', (e) => perr.push(String(e.message || e)));
+    try {
+      await p.goto(`${mutBase}/?mapId=${created.id}`, { waitUntil: 'domcontentloaded' });
+      await p.evaluate(() => { try { localStorage.clear(); sessionStorage.clear(); } catch { /* ignore */ } });
+      await p.reload({ waitUntil: 'domcontentloaded' });
+      await p.waitForFunction(() => window.MindLinkHost && document.querySelectorAll('#map .me-tpc').length === 2, { timeout: 15000, polling: 100 });
+      await sleep(600);
+      const nodeRec = async (id) => {
+        const rec = await apiMap(mutApi, created.id);
+        const find = (n) => { if (n.id === id) return n; for (const c of n.children || []) { const r = find(c); if (r) return r; } return null; };
+        return { rec, node: find(rec.data.nodeData) };
+      };
+      const dragSelect = async (phrase) => {
+        const r = await p.evaluate(({ phrase }) => {
+          const el = [...document.querySelectorAll('#map .me-tpc')].find((x) => x.nodeObj?.id === 'm1');
+          const t = el.querySelector(':scope > .text');
+          const w = document.createTreeWalker(t, NodeFilter.SHOW_TEXT);
+          let hit = null;
+          while (w.nextNode()) {
+            const n = w.currentNode;
+            const i = (n.nodeValue || '').indexOf(phrase);
+            if (i >= 0) { hit = { n, i }; break; }
+          }
+          if (!hit) return null;
+          const range = document.createRange();
+          range.setStart(hit.n, hit.i); range.setEnd(hit.n, hit.i + phrase.length);
+          const rect = range.getBoundingClientRect();
+          return { x1: rect.left + 1, x2: rect.right - 1, y: rect.top + rect.height / 2 };
+        }, { phrase });
+        assert(r, '找不到要选中的文字：' + phrase);
+        await p.mouse.move(r.x1, r.y); await p.mouse.down();
+        await p.mouse.move((r.x1 + r.x2) / 2, r.y, { steps: 3 });
+        await p.mouse.move(r.x2, r.y, { steps: 6 }); await p.mouse.up();
+        await sleep(240);
+        const sel = await p.evaluate(() => window.getSelection().toString());
+        assert(sel === phrase, `拖选文字不对：期望「${phrase}」实际「${sel}」`);
+        await p.mouse.click(r.x2 - 2, r.y, { button: 'right' });
+        await p.waitForFunction(() => !document.getElementById('richMenu').classList.contains('hidden'), { timeout: 4000, polling: 100 });
+      };
+      const openMountModal = async (phrase) => {
+        await dragSelect(phrase);
+        const has = await p.evaluate(() => {
+          const b = document.getElementById('rmMountRes');
+          return !!b && /挂载资源到文字/.test(b.textContent || '') && !!b.querySelector('.wi-doc');
+        });
+        assert(has, '右键菜单缺少「挂载资源到文字…」');
+        await p.click('#rmMountRes');
+        await p.waitForFunction(() => !document.getElementById('mountResModal').classList.contains('hidden'), { timeout: 4000, polling: 100 });
+        return p.evaluate(() => ({
+          preview: document.getElementById('mountResPreview')?.textContent || '',
+          items: [...document.querySelectorAll('#mountResExisting .mount-res-item')].map((e) => e.textContent || ''),
+          addButtons: ['mountResAddDoc', 'mountResAddFolder', 'mountResAddLink', 'mountResAddUrl'].map((id) => document.getElementById(id)?.textContent || ''),
+        }));
+      };
+      const rlinkInfo = (phrase) => p.evaluate((phrase) => {
+        const el = [...document.querySelectorAll('#map .me-tpc')].find((x) => x.nodeObj?.id === 'm1');
+        const a = [...el.querySelectorAll('.text .ml-rlink')].find((x) => x.textContent === phrase);
+        if (!a) return null;
+        const cs = getComputedStyle(a); const af = getComputedStyle(a, '::after');
+        const r = a.getBoundingClientRect();
+        return {
+          cls: a.className, res: a.dataset.mlRes, kind: a.dataset.mlResKind, deco: cs.textDecorationLine, style: cs.textDecorationStyle,
+          afterBg: af.backgroundImage, afterW: af.width, x: r.left + 8, y: r.top + r.height / 2,
+        };
+      }, phrase);
+
+      // 1) 已有网页链接 → 挂载到选中「在线示例网页」
+      let modal = await openMountModal('在线示例网页');
+      assert(/选中文字：在线示例网页/.test(modal.preview), '挂载弹窗未显示选中文字：' + JSON.stringify(modal));
+      assert(modal.items.some((t) => t.includes('资料文件夹')) && modal.items.some((t) => t.includes('在线示例网页')), '挂载弹窗未列出节点已有可挂载资源：' + JSON.stringify(modal));
+      assert(modal.addButtons.every((t) => t.trim().length > 0), '挂载弹窗缺少添加新资源按钮：' + JSON.stringify(modal));
+      await p.evaluate(() => [...document.querySelectorAll('#mountResExisting .mount-res-item')].find((e) => e.textContent.includes('在线示例网页')).click());
+      await p.waitForFunction(() => {
+        const el = [...document.querySelectorAll('#map .me-tpc')].find((x) => x.nodeObj?.id === 'm1');
+        return !!el?.querySelector('.text .ml-rlink');
+      }, { timeout: 8000, polling: 100 });
+      let saved = await nodeRec('m1');
+      const linkItem = saved.node.media.find((m) => m.kind === 'link');
+      assert(linkItem && linkItem.id && linkItem.inline === true, '网页链接未转为 inline 挂载：' + JSON.stringify(saved.node.media));
+      const linkRun = (saved.node.rich || []).find((r) => r.t === '在线示例网页' && r.r === linkItem.id);
+      assert(linkRun, '选中文字未挂载资源引用 r：' + JSON.stringify(saved.node.rich));
+      const linkDom = await rlinkInfo('在线示例网页');
+      assert(linkDom && /ml-rlink/.test(linkDom.cls) && /underline/.test(linkDom.deco) && linkDom.style === 'solid' && /ui-globe\.png/.test(linkDom.afterBg), '行内网页链接样式 / 图标不对：' + JSON.stringify(linkDom));
+      assert(await p.evaluate(() => ![...document.querySelectorAll('#map .me-tpc')].find((x) => x.nodeObj?.id === 'm1')?.querySelector('.ml-web-card')), '已挂载到文字的网页链接不应再显示节点卡片');
+      await p.waitForFunction(() => [...document.querySelectorAll('#mediaList .media-row')].some((r) => /网页链接/.test(r.querySelector('.mr-meta')?.textContent || '') && /文字中挂载/.test(r.querySelector('.mr-meta')?.textContent || '')), { timeout: 6000, polling: 100 });
+      // 单击行内网页链接 → 系统浏览器打开（stub window.open 记录）
+      await p.evaluate(() => {
+        window.__opened = []; window.open = (u) => { window.__opened.push(String(u)); return null; };
+        window.getSelection()?.removeAllRanges();
+        [...document.querySelectorAll('#map .text .ml-rlink')].find((a) => a.textContent === '在线示例网页')?.click();
+      });
+      await p.waitForFunction(() => (window.__opened || []).length > 0, { timeout: 5000, polling: 100 });
+      assert((await p.evaluate(() => window.__opened)).includes('https://example.com/inline'), '单击行内网页链接未用浏览器打开：' + JSON.stringify(await p.evaluate(() => window.__opened)));
+
+      // 2) 已有文件夹 → 挂载到选中「资料文件夹」→ 单击用资源管理器打开（stub 桌面 IPC）
+      modal = await openMountModal('资料文件夹');
+      assert(modal.items.some((t) => /在线示例网页.*已在文字中/.test(t)), '挂载弹窗未体现资源已在文字中：' + JSON.stringify(modal));
+      await p.evaluate(() => [...document.querySelectorAll('#mountResExisting .mount-res-item')].find((e) => e.textContent.includes('资料文件夹')).click());
+      await p.waitForFunction(() => {
+        const el = [...document.querySelectorAll('#map .me-tpc')].find((x) => x.nodeObj?.id === 'm1');
+        return [...(el?.querySelectorAll('.text .ml-rlink') || [])].some((a) => a.textContent === '资料文件夹');
+      }, { timeout: 8000, polling: 100 });
+      saved = await nodeRec('m1');
+      const folderItem = saved.node.media.find((m) => m.kind === 'folder');
+      assert(folderItem && folderItem.id && folderItem.inline === true, '文件夹未转为 inline 挂载：' + JSON.stringify(saved.node.media));
+      assert((saved.node.rich || []).some((r) => r.t === '资料文件夹' && r.r === folderItem.id), '文件夹文字未挂 r 引用');
+      const folderDom = await rlinkInfo('资料文件夹');
+      assert(folderDom && /ui-folder\.png/.test(folderDom.afterBg) && /underline/.test(folderDom.deco), '行内文件夹挂载样式 / 图标不对：' + JSON.stringify(folderDom));
+      assert(await p.evaluate(() => ![...document.querySelectorAll('#map .me-tpc')].find((x) => x.nodeObj?.id === 'm1')?.querySelector('.ml-folder-card')), '已挂载到文字的文件夹不应再显示节点卡片');
+      await p.evaluate(() => {
+        window.__folders = []; window.neuronDesktop = { isDesktop: true, openFolderPath: async (path) => { window.__folders.push(path); return { ok: true, path }; } };
+        window.getSelection()?.removeAllRanges();
+        [...document.querySelectorAll('#map .text .ml-rlink')].find((a) => a.textContent === '资料文件夹')?.click();
+      });
+      await p.waitForFunction(() => (window.__folders || []).length > 0, { timeout: 5000, polling: 100 });
+      assert((await p.evaluate(() => window.__folders)).includes('E:/_知识库'), '单击行内文件夹挂载未打开文件夹：' + JSON.stringify(await p.evaluate(() => window.__folders)));
+
+      // 3) 右键「移除链接」取消挂载文件夹 → 文字保留、资源回到附件卡片（不丢）
+      await dragSelect('资料文件夹');
+      await p.click('#rmUnlink');
+      await p.waitForFunction(() => {
+        const item = [...document.querySelectorAll('#map .me-tpc')].find((x) => x.nodeObj?.id === 'm1')?.nodeObj?.media?.find((m) => m.kind === 'folder');
+        return item && !item.inline;
+      }, { timeout: 8000, polling: 100 });
+      saved = await nodeRec('m1');
+      const folderAfter = saved.node.media.find((m) => m.kind === 'folder');
+      assert(folderAfter && folderAfter.inline === undefined, '取消挂载后文件夹仍为 inline：' + JSON.stringify(folderAfter));
+      assert(!(saved.node.rich || []).some((r) => r.r === folderAfter?.id), '取消挂载后文字仍残留 r 引用：' + JSON.stringify(saved.node.rich));
+      assert(!(await rlinkInfo('资料文件夹')), '取消挂载后文字上不应再是资源链接');
+      assert(await p.evaluate(() => !! [...document.querySelectorAll('#map .me-tpc')].find((x) => x.nodeObj?.id === 'm1')?.querySelector('.ml-folder-card')), '取消挂载后文件夹卡片未恢复');
+      await p.waitForFunction(() => [...document.querySelectorAll('#mediaList .media-row')].some((r) => /文件夹/.test(r.querySelector('.mr-meta')?.textContent || '') && !/文字中挂载/.test(r.querySelector('.mr-meta')?.textContent || '')), { timeout: 6000, polling: 100 });
+
+      // 4) 挂载新文档：选中「规范文档」→ 挂载弹窗 →「文档」按钮 → 文件选择器上传 → 文字变资源链接 + 节点不再显示卡片
+      await openMountModal('规范文档');
+      const chooserP = p.waitForFileChooser({ timeout: 6000 });
+      await p.click('#mountResAddDoc');
+      const chooser = await chooserP;
+      await chooser.accept([MD]);
+      await p.waitForFunction(() => {
+        const el = [...document.querySelectorAll('#map .me-tpc')].find((x) => x.nodeObj?.id === 'm1');
+        return [...(el?.querySelectorAll('.text .ml-rlink') || [])].some((a) => a.textContent === '规范文档');
+      }, { timeout: 12000, polling: 100 });
+      saved = await nodeRec('m1');
+      const docItem = saved.node.media.find((m) => m.kind === 'markdown');
+      assert(docItem && docItem.id && docItem.inline === true && docItem.url === mdUpload.url, '新文档未以内联方式挂载（或未复用上传资源）：' + JSON.stringify(saved.node.media));
+      assert((saved.node.rich || []).some((r) => r.t === '规范文档' && r.r === docItem.id), '新文档文字未挂 r 引用：' + JSON.stringify(saved.node.rich));
+      const docDom = await rlinkInfo('规范文档');
+      assert(docDom && /ui-md\.png/.test(docDom.afterBg), '行内文档挂载图标不对：' + JSON.stringify(docDom));
+      const mediaCardsAfterDoc = await p.evaluate(() => [...document.querySelectorAll('#map .me-tpc')].find((x) => x.nodeObj?.id === 'm1')?.querySelectorAll('.ml-media .ml-doc-chip')?.length ? [...document.querySelectorAll('#map .me-tpc')].find((x) => x.nodeObj?.id === 'm1').querySelectorAll('.ml-media .ml-doc-chip').length && [...document.querySelectorAll('#map .me-tpc')].find((x) => x.nodeObj?.id === 'm1').querySelector('.ml-media').textContent : '');
+      assert(!/规范文档|note\.md/i.test(String(mediaCardsAfterDoc || '')), '已挂载到文字的文档不应再显示节点卡片：' + mediaCardsAfterDoc);
+      // 单击行内文档 → 资料窗口内置阅读（Markdown 预览）
+      await p.evaluate(() => {
+        window.getSelection()?.removeAllRanges();
+        [...document.querySelectorAll('#map .text .ml-rlink')].find((a) => a.textContent === '规范文档')?.click();
+      });
+      await p.waitForFunction(() => !!document.querySelector('.dock-float .docp-doc-stage .docp-iframe, .dock-float .docp-doc-stage .docp-doc-text'), { timeout: 9000, polling: 100 });
+      const docFloat = await p.evaluate(() => ({
+        title: document.querySelector('.dock-float .df-title')?.textContent || '',
+        hasStage: !!document.querySelector('.dock-float .docp-doc-stage'),
+      }));
+      assert(docFloat.hasStage && /规范文档|note|md/i.test(docFloat.title), '单击行内文档未打开资料窗口：' + JSON.stringify(docFloat));
+      await p.evaluate(() => document.querySelector('.dock-float')?.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true })));
+      await sleep(300);
+      assert(perr.length === 0, '行内挂载资源测试页报错：' + perr.slice(0, 2).join(' | '));
+      return '右键「挂载资源到文字…」✓ · 已有网页链接 / 文件夹转文字挂载（实线下划线 + 图标、节点卡片消失、右侧标「文字中挂载」）✓ · 单击网页链接浏览器打开 / 文件夹资源管理器打开 ✓ · 右键移除链接恢复文件夹卡片且不丢资源 ✓ · 新文档上传并挂载到文字 + 单击资料窗口阅读 ✓';
     } finally {
       await p.close().catch(() => {});
       await mutApi('/api/maps/' + created.id, { method: 'DELETE' }).catch(() => {});
