@@ -1190,6 +1190,7 @@ export class Vault {
     this._inIndex = new Map(); // mapId -> Map(sourceMapId -> 链接条目数)
     this._linkVersion = 0;
     this._pairCache = null;
+    this._previewCache = new Map(); // 节点悬停预览缓存（key: mapId:nodeId@updatedAt，LRU 上限 400）
     this._walkCache = new Map(); // mapId -> { root, idx }（节点元信息/行内链接索引，供双链图谱按需复用）
     this._searchCache = new Map();
     this._indexFile = path.join(this.dir, INDEX_FILE);
@@ -5071,6 +5072,244 @@ export class Vault {
     out.nodes = nodes;
     out.totalNodes = nodes.length;
     return out;
+  }
+
+  /**
+   * 节点悬停预览（跨图链接悬停卡）：目标标题、所在文件、备注摘录、首图、标签等。
+   * 只做「原文截取展示」不做 AI 摘要：备注只截前 220 字，正文不参与。
+   */
+  nodePreview(mapIdInput, nodeIdInput) {
+    const mapId = String(mapIdInput || '');
+    const nodeId = String(nodeIdInput || '');
+    const rec = this.maps.get(mapId);
+    if (!rec) return { ok: false, exists: false, mapId, nodeId, error: '目标知识图谱已不存在' };
+    const cacheKey = `${mapId}:${nodeId}@${rec.updatedAt || ''}`;
+    const hit = this._previewCache.get(cacheKey);
+    if (hit) {
+      this._previewCache.delete(cacheKey);
+      this._previewCache.set(cacheKey, hit);
+      return { ...hit };
+    }
+    const node = findNode(rec.data?.nodeData, nodeId);
+    if (!node) return { ok: false, exists: false, mapId, mapTitle: rec.title || '', nodeId, error: '目标节点已不存在' };
+    const flatNote = String(node.note || '').replace(/\s+/g, ' ').trim();
+    const noteText = flatNote.length > 220 ? flatNote.slice(0, 220) + '…' : flatNote;
+    const images = [];
+    if (node.image?.url) images.push(String(node.image.url));
+    if (Array.isArray(node.media)) {
+      for (const m of node.media) {
+        if (m && m.url && (m.kind === 'image' || m.kind === 'gif')) images.push(String(m.url));
+      }
+    }
+    const tags = (Array.isArray(node.tags) ? node.tags : [])
+      .map((t) => (typeof t === 'string' ? t : t?.text || ''))
+      .map((s) => String(s).trim())
+      .filter(Boolean)
+      .slice(0, 6);
+    const preview = {
+      ok: true,
+      exists: true,
+      mapId,
+      mapTitle: rec.title || '',
+      mapFolder: rec.folder || '',
+      nodeId,
+      topic: String(node.topic || '').trim() || '（空主题）',
+      note: noteText,
+      noteTruncated: flatNote.length > noteText.length,
+      image: images[0] || '',
+      imageCount: images.length,
+      tags,
+      childCount: Array.isArray(node.children) ? node.children.length : 0,
+      mediaCount: Array.isArray(node.media) ? node.media.length : 0,
+      marked: typeof node.mark === 'string' && node.mark.trim() ? node.mark.trim() : '',
+    };
+    this._previewCache.set(cacheKey, preview);
+    if (this._previewCache.size > 400) this._previewCache.delete(this._previewCache.keys().next().value);
+    return { ...preview };
+  }
+
+  /**
+   * 失效链接清单（全库）：节点 links 里指向已不存在的图谱 / 节点 + 正文行内 mindlink:// 标记失效的条目。
+   * 正常情况下保存会 prune，这里主要兜底历史遗留 / 手工改过的库；返回按源文件分组所需的全部字段。
+   */
+  organizeDeadLinks() {
+    const idSets = new Map();
+    const mapHasNode = (mid, nid) => {
+      if (!this.maps.has(mid)) return false;
+      let set = idSets.get(mid);
+      if (!set) {
+        set = new Set();
+        walkNodes(this.maps.get(mid).data?.nodeData, (n) => set.add(String(n.id)));
+        idSets.set(mid, set);
+      }
+      return set.has(String(nid));
+    };
+    const items = [];
+    for (const rec of this.maps.values()) {
+      const topics = new Map();
+      const inlineDead = [];
+      const walk = (n) => {
+        if (!n || typeof n !== 'object') return;
+        const id = String(n.id);
+        topics.set(id, String(n.topic || '').trim() || '（空主题）');
+        if (Array.isArray(n.rich)) {
+          for (const r of n.rich) {
+            if (!r || typeof r.l !== 'string' || !r.l.startsWith('mindlink://')) continue;
+            const raw = r.l.slice('mindlink://'.length);
+            const sep = raw.indexOf(':');
+            if (sep <= 0) continue;
+            const tm = raw.slice(0, sep);
+            const tn = raw.slice(sep + 1);
+            if (mapHasNode(tm, tn)) continue;
+            inlineDead.push({ nodeId: id, href: r.l, text: String(r.t || '').slice(0, 40), tm, tn });
+          }
+        }
+        for (const c of n.children || []) walk(c);
+      };
+      walk(rec.data?.nodeData);
+      for (const [nodeId, arr] of Object.entries(rec.links || {})) {
+        if (!Array.isArray(arr)) continue;
+        for (const l of arr) {
+          if (typeof l?.to !== 'string') continue;
+          const sep = l.to.indexOf(':');
+          if (sep <= 0) continue;
+          const tm = l.to.slice(0, sep);
+          const tn = l.to.slice(sep + 1);
+          if (mapHasNode(tm, tn)) continue;
+          const srcExists = topics.has(String(nodeId));
+          items.push({
+            mapId: rec.id,
+            mapTitle: rec.title || '',
+            folder: rec.folder || '',
+            nodeId: String(nodeId),
+            nodeTopic: srcExists ? topics.get(String(nodeId)) : '（源节点已不存在）',
+            srcExists,
+            kind: 'link',
+            href: l.to,
+            text: '',
+            reason: this.maps.has(tm) ? '目标节点不存在' : '目标知识图谱不存在',
+          });
+        }
+      }
+      for (const it of inlineDead) {
+        items.push({
+          mapId: rec.id,
+          mapTitle: rec.title || '',
+          folder: rec.folder || '',
+          nodeId: it.nodeId,
+          nodeTopic: topics.get(it.nodeId) || '（空主题）',
+          srcExists: true,
+          kind: 'inline',
+          href: it.href,
+          text: it.text,
+          reason: this.maps.has(it.tm) ? '目标节点不存在' : '目标知识图谱不存在',
+        });
+      }
+    }
+    items.sort((a, b) => String(a.mapTitle || '').localeCompare(String(b.mapTitle || ''), 'zh-CN')
+      || String(a.nodeTopic || '').localeCompare(String(b.nodeTopic || ''), 'zh-CN'));
+    const mapCount = new Set(items.map((x) => x.mapId)).size;
+    return { total: items.length, mapCount, items };
+  }
+
+  /** 清理失效链接：按条移除（节点 links 条目 / 正文行内链接标记；文字保留） */
+  removeDeadLinks(itemsInput) {
+    const list = Array.isArray(itemsInput) ? itemsInput : [];
+    const dirty = new Map();
+    let removed = 0;
+    for (const it of list) {
+      const rec = this.maps.get(String(it?.mapId || ''));
+      if (!rec) continue;
+      const nodeId = String(it?.nodeId || '');
+      const href = String(it?.href || '');
+      const kind = it?.kind === 'inline' ? 'inline' : 'link';
+      if (kind === 'link') {
+        const arr = rec.links?.[nodeId];
+        if (!Array.isArray(arr)) continue;
+        const kept = arr.filter((l) => !(typeof l?.to === 'string' && l.to === href));
+        if (kept.length === arr.length) continue;
+        removed += arr.length - kept.length;
+        if (kept.length) rec.links[nodeId] = kept;
+        else delete rec.links[nodeId];
+        dirty.set(rec.id, rec);
+      } else {
+        const node = findNode(rec.data?.nodeData, nodeId);
+        if (!node || !Array.isArray(node.rich)) continue;
+        let n = 0;
+        for (const r of node.rich) {
+          if (r && r.l === href) { delete r.l; n += 1; }
+        }
+        if (!n) continue;
+        removed += n;
+        dirty.set(rec.id, rec);
+      }
+    }
+    const now = new Date().toISOString();
+    const changed = [];
+    for (const rec of dirty.values()) {
+      rec.updatedAt = now;
+      this.write(rec);
+      this._invalidateSearchEntry(rec.fileName);
+      changed.push({ id: rec.id, updatedAt: rec.updatedAt, nodeCount: this._nodeCount(rec) });
+    }
+    if (changed.length) {
+      this._linkVersion += 1;
+      this._pairCache = null;
+      this._searchCache.clear();
+      this._rebuildLinkIndex();
+    }
+    return { ok: true, removed, changedMaps: changed };
+  }
+
+  /** 把一条失效链接重新指向有效节点（重建双向链接；行内链接把文字标记一并改指新目标） */
+  retargetDeadLink(input = {}) {
+    const mapId = String(input.mapId || '');
+    const nodeId = String(input.nodeId || '');
+    const kind = input.kind === 'inline' ? 'inline' : 'link';
+    const oldHref = String(input.href || '');
+    const toMapId = String(input.toMapId || '');
+    const toNodeId = String(input.toNodeId || '');
+    const rec = this.maps.get(mapId);
+    if (!rec) return { ok: false, status: 404, error: '源知识图谱不存在' };
+    if (!findNode(rec.data?.nodeData, nodeId)) return { ok: false, status: 404, error: '源节点不存在' };
+    const target = this.maps.get(toMapId);
+    if (!target) return { ok: false, status: 404, error: '目标知识图谱不存在' };
+    const tnode = findNode(target.data?.nodeData, toNodeId);
+    if (!tnode) return { ok: false, status: 404, error: '目标节点不存在' };
+    if (toMapId === mapId && toNodeId === nodeId) return { ok: false, status: 400, error: '不能把链接改到节点自己' };
+    const newHref = `${toMapId}:${toNodeId}`;
+    // 行内链接：先把文字上的旧标记改指新目标（run 位置保留，文字不变）；改完再清旧死链条目
+    let inlineRun = null;
+    if (kind === 'inline') {
+      const srcNode = findNode(rec.data?.nodeData, nodeId);
+      if (srcNode && Array.isArray(srcNode.rich)) {
+        for (const r of srcNode.rich) {
+          if (r && r.l === oldHref) { r.l = `mindlink://${newHref}`; inlineRun = r; break; }
+        }
+      }
+    }
+    const removedRes = this.removeDeadLinks([{ mapId, nodeId, kind, href: oldHref }]);
+    const linkRes = this.linkNodes(mapId, nodeId, toMapId, toNodeId);
+    if (!linkRes.ok) {
+      if (inlineRun) inlineRun.l = oldHref;
+      return linkRes;
+    }
+    const changed = new Set((linkRes.changedMaps || []).map((m) => m.id));
+    for (const m of removedRes.changedMaps || []) changed.add(m.id);
+    if (inlineRun) {
+      const src = this.maps.get(mapId);
+      src.updatedAt = new Date().toISOString();
+      this.write(src);
+      this._invalidateSearchEntry(src.fileName);
+      changed.add(src.id);
+    }
+    const changedMaps = [];
+    for (const id of changed) {
+      const r = this.maps.get(id);
+      if (!r) continue;
+      changedMaps.push({ id: r.id, updatedAt: r.updatedAt, nodeCount: this._nodeCount(r) });
+    }
+    return { ok: true, removed: removedRes.removed, href: newHref, targetTopic: String(tnode.topic || '').trim() || '（空主题）', changedMaps };
   }
 
   importXmindBuffer(buffer, opts = {}) {

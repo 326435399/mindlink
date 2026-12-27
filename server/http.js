@@ -894,6 +894,47 @@ export function createHttpServer(vault, options = {}) {
         }
       }
 
+      // 节点悬停预览（跨图链接悬停卡）：目标标题 / 所在文件 / 备注摘录 / 首图
+      if (method === 'GET' && pathname === '/api/node-preview') {
+        try {
+          return sendJson(res, 200, vault.nodePreview(url.searchParams.get('mapId') || '', url.searchParams.get('nodeId') || ''));
+        } catch (err) {
+          return sendJson(res, err.status || 500, { error: err.message || '读取节点预览失败' });
+        }
+      }
+
+      // 知识整理：失效链接清单（全库）
+      if (method === 'GET' && pathname === '/api/organize/dead-links') {
+        try {
+          return sendJson(res, 200, vault.organizeDeadLinks());
+        } catch (err) {
+          return sendJson(res, err.status || 500, { error: err.message || '读取失效链接失败' });
+        }
+      }
+
+      // 知识整理：清理失效链接（按条移除；文字保留）
+      if (method === 'POST' && pathname === '/api/organize/dead-links/remove') {
+        const body = await readJson(req);
+        const result = vault.removeDeadLinks(body?.items);
+        const source = clientOf(req);
+        for (const m of result.changedMaps || []) {
+          broadcast({ type: 'map-saved', id: m.id, updatedAt: m.updatedAt, nodeCount: m.nodeCount }, source);
+        }
+        return sendJson(res, 200, result);
+      }
+
+      // 知识整理：失效链接重新指向有效节点（重建双向链接）
+      if (method === 'POST' && pathname === '/api/organize/dead-links/retarget') {
+        const body = await readJson(req);
+        const result = vault.retargetDeadLink(body || {});
+        if (!result.ok) return sendJson(res, result.status || 400, { error: result.error });
+        const source = clientOf(req);
+        for (const m of result.changedMaps || []) {
+          broadcast({ type: 'map-saved', id: m.id, updatedAt: m.updatedAt, nodeCount: m.nodeCount }, source);
+        }
+        return sendJson(res, 200, result);
+      }
+
       // 建立双向知识链接：源节点 ↔ 目标节点（两边都写入出链；跨图时两份记录一起更新）
       if (method === 'POST' && pathname === '/api/links') {
         const body = await readJson(req);
