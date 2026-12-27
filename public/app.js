@@ -1905,8 +1905,9 @@ function getNodeMenuLinks(nodeId, nodeObjHint = null) {
           to: `${mapId}:${tid}`,
           mapId,
           nodeId: tid,
-          mapTitle: meta?.title || (sameMap ? '' : '文字中链接'),
+          mapTitle: meta?.title || (sameMap ? (state.title || '') : ''),
           label: (targetNode?.topic || shortText || '（目标节点）'),
+          text: shortText || targetNode?.topic || '',
           exists: sameMap ? Boolean(targetNode) : true,
           inline: true,
         });
@@ -1914,11 +1915,16 @@ function getNodeMenuLinks(nodeId, nodeObjHint = null) {
         const key = `url:${href}`;
         if (seen.has(key)) continue;
         seen.add(key);
-        list.push({ type: 'url', url: href, label: shortText || href, exists: true, inline: true });
+        list.push({ type: 'url', url: href, label: shortText || href, text: shortText || href, exists: true, inline: true });
       }
     }
   }
   return list.filter((l) => l && ((l.type === 'url' && l.url) || (l.type === 'node' && l.mapId && l.nodeId)));
+}
+
+/** 右侧「跳转链接（出链）」：节点链接 + 网页链接 + 正文行内文字链接（不含单向入链） */
+function outgoingLinksOf(nodeId, nodeObjHint = null) {
+  return getNodeMenuLinks(nodeId, nodeObjHint).filter((l) => !l?.incoming);
 }
 
 // 右上角链接角标专用小菜单：右键只显示「跳转链接（N） / 打开链接（独立窗口）（N）」两行，悬停 / 点击展开对应子菜单
@@ -2940,7 +2946,8 @@ async function mountMind(data) {
         pendingMoveCtx = null;
         if (ctx && ctx.mapId === state.currentMapId && ctx.items.length) {
           pushStructUndo({ type: 'moveNodes', mapId: ctx.mapId, items: ctx.items, destinationId: String(op.destination?.id || ''), mode: op.name, label: '移动节点', at: Date.now() });
-          toast('已移动节点（Ctrl+Z 可撤销）', 2200);
+          const movedN = ctx.items.length;
+          toast(movedN > 1 ? `已移动 ${movedN} 个节点（Ctrl+Z 可撤销）` : '已移动节点（Ctrl+Z 可撤销）', 2200);
         }
       } else if (op?.name !== 'beginEdit' && op?.name !== 'finishEdit' && op?.name !== 'reshapeNode') {
         // 其它操作（新增节点 / 粘贴副本等）不配对 before 记录：清掉可能残留的上下文
@@ -2961,6 +2968,8 @@ async function mountMind(data) {
     if (op?.name === 'finishEdit') {
       state.editingNodeId = null;
       const target = op.target;
+      // 先把新文字映射回富文本 runs（保留行内链接 / 资源 / 格式），再记文字撤销快照，撤销 / 重做拿到的 after 才是带链接的
+      if (target) { try { syncRichNodeData(target); } catch { /* ignore */ } }
       const pend = pendingTextEdit && target && pendingTextEdit.nodeId === target.id ? pendingTextEdit : null;
       pendingTextEdit = null;
       if (target?.id && String(target.topic ?? '') !== String(op.origin ?? '')) {
@@ -8873,25 +8882,35 @@ function renderLinkEmpty(container, text) {
 }
 
 function renderOutLinks(nodeId) {
-  const list = state.resolvedLinks?.[nodeId] || [];
+  // 出链 = 服务端 links（节点 / 网页）+ 正文里的行内文字链接（老数据 / 纯富文本链接没有 links 条目，也要显示在这里）
+  const nodeObj = findNodeElement(nodeId)?.nodeObj || null;
+  const list = outgoingLinksOf(nodeId, nodeObj);
   els.outLinks.innerHTML = '';
   if (!list.length) return renderLinkEmpty(els.outLinks, '还没有跳转链接');
   for (const link of list) {
-    const row = make('div', 'link-row' + (link.type === 'node' && !link.exists ? ' dead' : ''));
+    const row = make('div', 'link-row' + (link.type === 'node' && !link.exists ? ' dead' : '') + (link.inline ? ' link-inline' : ''));
+    if (link.inline) row.dataset.inline = '1';
     const labelBox = make('div', 'lr-label');
-    labelBox.appendChild(make('div', 'lr-name', link.label || '（空）'));
-    labelBox.appendChild(make('div', 'lr-map', link.type === 'node' ? (link.mapTitle || '') : '外部网页'));
+    // 行内文字链接：主文字显示正文里的链接文字（和节点上看到的一致），副文字标注来源与所在文件
+    const nameText = link.inline ? (link.text || link.label || '（空）') : (link.label || '（空）');
+    labelBox.appendChild(make('div', 'lr-name', nameText));
+    const mapText = link.type === 'node'
+      ? (link.inline
+        ? ['正文文字链接', link.mapTitle || ''].filter(Boolean).join(' · ')
+        : [link.mapTitle || '', link.exists ? '' : '目标已失效'].filter(Boolean).join(' · '))
+      : (link.inline ? '正文文字链接 · 网页' : '外部网页');
+    labelBox.appendChild(make('div', 'lr-map', mapText));
     row.appendChild(labelBox);
     const remove = make('button', 'lr-x', '×');
     remove.type = 'button';
-    remove.title = '移除这条链接';
+    remove.title = link.inline ? '移除这条正文文字链接（文字保留，Ctrl+Z 可撤销）' : '移除这条链接';
     remove.addEventListener('click', (e) => {
       e.stopPropagation();
       removeLink(nodeId, link);
     });
     row.appendChild(remove);
     row.title = link.type === 'node'
-      ? '点击在当前窗口跳转 · Shift+点击在新窗口打开 · Alt+点击在指定窗口显示 · 右键：更多'
+      ? (link.inline ? '正文文字链接 · ' : '') + '点击在当前窗口跳转 · Shift+点击在新窗口打开 · Alt+点击在指定窗口显示 · 右键：更多'
       : '点击打开网页';
     row.addEventListener('click', (e) => {
       if (link.type === 'url') window.open(link.url, '_blank', 'noopener');
@@ -8907,7 +8926,7 @@ function renderOutLinks(nodeId) {
       row.addEventListener('contextmenu', (e) => {
         e.preventDefault();
         e.stopPropagation();
-        openLinkTargetMenu({ mapId: link.mapId, nodeId: link.nodeId, label: link.label || '' }, e.clientX, e.clientY);
+        openLinkTargetMenu({ mapId: link.mapId, nodeId: link.nodeId, label: link.label || '', text: link.text || '' }, e.clientX, e.clientY);
       });
     }
     els.outLinks.appendChild(row);
@@ -9167,12 +9186,38 @@ async function linkSelectedNodeToPeer() {
 
 async function removeLink(nodeId, link, opts = {}) {
   const mapId = state.currentMapId;
+  const el0 = findNodeElement(nodeId);
   const richBefore = (() => {
-    const node = findNodeElement(nodeId)?.nodeObj;
+    const node = el0?.nodeObj;
     return Array.isArray(node?.rich) ? JSON.parse(JSON.stringify(node.rich)) : null;
   })();
+  const hasServerLink = (state.links?.[nodeId] || []).some((l) => link?.type === 'node' && link.mapId && link.nodeId
+    ? l?.to === `${link.mapId}:${link.nodeId}`
+    : (link?.type === 'url' && link.url ? l?.url === link.url : false));
+  // 只存在于正文文字里的行内链接（服务端 links 没有条目：老数据 / 纯富文本链接）：本地清掉链接标记即可，文字与其它样式保留
+  const stripInlineOnly = async (href, doneText) => {
+    const el = findNodeElement(nodeId);
+    if (!el?.nodeObj) return false;
+    const next = stripLinks(getNodeRuns(el.nodeObj), href);
+    if (hasRichFormat(next)) el.nodeObj.rich = next;
+    else delete el.nodeObj.rich;
+    try { applyHyperLinks(nodeId); } catch { /* ignore */ }
+    try { applyNodeEnhancements(); } catch { /* ignore */ }
+    scheduleApply();
+    await saveNow();
+    try { renderInspector(); } catch { /* ignore */ }
+    if (!structReversing) {
+      pushStructUndo({ type: 'unlink', sub: 'inline', mapId, nodeId, href, richBefore, label: '移除链接', at: Date.now() });
+      toast(doneText + '（Ctrl+Z 可撤销）');
+    } else if (!opts.silent) {
+      toast(doneText);
+    }
+    return true;
+  };
   if (link?.type === 'node' && link.mapId && link.nodeId) {
     if (!mapId) return false;
+    const href = `mindlink://${link.mapId}:${link.nodeId}`;
+    if (!hasServerLink) return stripInlineOnly(href, '已移除正文文字链接，文字保留');
     try {
       await flushSave();
       await api('/api/links/remove', jsonOptions('POST', {
@@ -9192,34 +9237,43 @@ async function removeLink(nodeId, link, opts = {}) {
       }
       return true;
     } catch (err) {
+      // 目标节点 / 图已不存在（失效链接）：服务端 unlink 会 404，退回本地清掉正文链接标记（文字保留）
+      if (link.inline || Array.isArray(richBefore)) {
+        return stripInlineOnly(href, '已移除正文文字链接，文字保留');
+      }
       toast('移除链接失败：' + err.message);
       return false;
     }
   }
-  const list = state.links[nodeId] || [];
+  const list = Array.isArray(state.links[nodeId]) ? state.links[nodeId] : [];
   const idx = list.findIndex((l) => (link.type === 'url' ? l.url === link.url : l.to === link.to));
-  if (idx < 0) return false;
-  const entry = list[idx];
-  list.splice(idx, 1);
-  if (!list.length) delete state.links[nodeId];
-  // 同步清掉节点文字里同一条行内链接的标记（文字保留）
   const el = findNodeElement(nodeId);
-  if (el?.nodeObj && Array.isArray(el.nodeObj.rich)) {
-    const href = entry.url ? entry.url : `mindlink://${entry.to}`;
-    const next = stripLinks(el.nodeObj.rich, href);
+  const href = link.type === 'url' ? String(link.url || '') : `mindlink://${link.to}`;
+  const hasRichLink = Boolean(el?.nodeObj && href && Array.isArray(el.nodeObj.rich) && el.nodeObj.rich.some((r) => r?.l === href));
+  if (idx < 0 && !hasRichLink) return false;
+  const entry = idx >= 0 ? list[idx] : null;
+  if (idx >= 0) {
+    list.splice(idx, 1);
+    if (!list.length) delete state.links[nodeId];
+  }
+  // 同步清掉节点文字里同一条行内链接的标记（文字保留）
+  if (el?.nodeObj) {
+    const next = stripLinks(getNodeRuns(el.nodeObj), href);
     if (hasRichFormat(next)) el.nodeObj.rich = next;
     else delete el.nodeObj.rich;
   }
   applyHyperLinks(nodeId);
   scheduleApply();
   await saveNow();
+  try { applyNodeEnhancements(); } catch { /* ignore */ }
   renderInspector();
   if (!structReversing) {
     pushStructUndo({
       type: 'unlink', sub: 'entry', mapId, nodeId,
-      entry: JSON.parse(JSON.stringify(entry)), richBefore, label: '移除链接', at: Date.now(),
+      entry: entry ? JSON.parse(JSON.stringify(entry)) : null,
+      richBefore, href, inline: Boolean(link.inline), label: '移除链接', at: Date.now(),
     });
-    toast('已移除链接（Ctrl+Z 可撤销）');
+    toast('已移除链接' + (link.inline ? '，文字保留' : '') + '（Ctrl+Z 可撤销）');
   } else if (!opts.silent) {
     toast('已移除链接');
   }
@@ -13745,6 +13799,7 @@ async function applyUnlinkUndo(entry) {
   if (entry.richBefore) node.rich = JSON.parse(JSON.stringify(entry.richBefore));
   else delete node.rich;
   try { applyHyperLinks(entry.nodeId); } catch { /* ignore */ }
+  try { applyNodeEnhancements(); } catch { /* ignore */ }
   scheduleApply();
   await saveNow();
   return true;
@@ -13773,9 +13828,22 @@ function redoMoveNodes(entry) {
   return ok;
 }
 async function redoUnlinkEntry(entry) {
+  if (entry.sub === 'inline') {
+    const el = findNodeElement(entry.nodeId);
+    if (!el?.nodeObj || !entry.href) return false;
+    const next = stripLinks(getNodeRuns(el.nodeObj), entry.href);
+    if (hasRichFormat(next)) el.nodeObj.rich = next;
+    else delete el.nodeObj.rich;
+    try { applyHyperLinks(entry.nodeId); } catch { /* ignore */ }
+    try { applyNodeEnhancements(); } catch { /* ignore */ }
+    scheduleApply();
+    await saveNow();
+    try { renderInspector(); } catch { /* ignore */ }
+    return true;
+  }
   const spec = entry.sub === 'node'
     ? { type: 'node', mapId: entry.link.mapId, nodeId: entry.link.nodeId, label: entry.link.label || '' }
-    : { type: 'url', url: entry.entry?.url || '' };
+    : { type: 'url', url: entry.href || entry.entry?.url || '', inline: Boolean(entry.inline) };
   return (await removeLink(entry.nodeId, spec, { silent: true })) === true;
 }
 function undoStructEdit() {
@@ -15630,6 +15698,7 @@ function onNodePointerDownCapture(e) {
   // 只比较 state 会导致"点很多次都不动"；每次都幂等 selectTpc 即可保证一次点中。
   const rawT = e.target instanceof Element ? e.target : null;
   const anyTpc = rawT?.closest('.me-tpc');
+  let multiHeld = false; // 按在已多选的节点上：先保持多选（按住拖动 = 整组移动）；松开没拖动才收成单选
   if (anyTpc && anyTpc.nodeObj && els.map.contains(anyTpc)
       && e.button === 0 && e.pointerType !== 'touch'
       && !document.getElementById('input-box')) {
@@ -15643,7 +15712,10 @@ function onNodePointerDownCapture(e) {
       return;
     }
     if (!e.altKey && !e.ctrlKey && !e.metaKey && !e.shiftKey) {
-      if (state.selectedNodeId !== anyTpc.nodeObj.id || !anyTpc.classList.contains('selected')) selectTpc(anyTpc);
+      const multiNow = multiSelectedElems();
+      multiHeld = multiNow.length > 1 && multiNow.includes(anyTpc);
+      // 多选成员被按下时不能先 selectTpc（会把多选清成单个，之后拖动只剩鼠标下这一个节点）
+      if (!multiHeld && (state.selectedNodeId !== anyTpc.nodeObj.id || !anyTpc.classList.contains('selected'))) selectTpc(anyTpc);
     }
   }
   const hit = xmindNodeDragAllowed(e);
@@ -15651,12 +15723,19 @@ function onNodePointerDownCapture(e) {
   const { tpc, selectOnly } = hit;
   // 自己接管本次按下：不再让 MindElixir 的 pointerdown 拖拽 / 平移 / 框选逻辑重复处理
   e.stopImmediatePropagation();
-  if (state.selectedNodeId !== tpc.nodeObj.id || !tpc.classList.contains('selected')) selectTpc(tpc);
-  if (selectOnly) return;
-  if (!tpc.nodeObj.parent) return; // 根节点不可拖动
+  if (selectOnly) {
+    // 点在文字 / 图片 / 媒体控件上：选中不拖动；多选中点文字 / 图片收成单选（方便拖选文字 / 看大图）
+    if (multiHeld || state.selectedNodeId !== tpc.nodeObj.id || !tpc.classList.contains('selected')) selectTpc(tpc);
+    return;
+  }
+  if (!tpc.nodeObj.parent) {
+    if (multiHeld || state.selectedNodeId !== tpc.nodeObj.id || !tpc.classList.contains('selected')) selectTpc(tpc);
+    return; // 根节点不可拖动
+  }
   nodeDragState = {
     tpc, nodeId: tpc.nodeObj.id, startX: e.clientX, startY: e.clientY, pointerId: e.pointerId,
     dragging: false, ghost: null, srcWrap: null, dropEl: null, dropMode: '', candidates: [],
+    multiHeld, // 按住的是多选成员：拖动 = 整组一起移动到落点；只点不拖 = 收成单选这个节点
   };
 }
 
@@ -15667,16 +15746,21 @@ function beginNodeDrag(st, e) {
   // 源节点半透明
   const wrap = st.tpc.closest('.me-parent')?.parentElement;
   if (wrap) { wrap.classList.add('ml-drag-src'); st.srcWrap = wrap; }
+  // 多选拖动：整组选中的节点一起移动（候选落点排除组内成员）
+  const group = st.multiHeld ? multiSelectedElems() : [];
+  const groupIds = group.length > 1 ? new Set(group.map((el) => String(el.nodeObj?.id || ''))) : null;
+  st.groupCount = groupIds ? group.length : 1;
   // 幽灵卡片
   const ghost = document.createElement('div');
   ghost.className = 'ml-drag-ghost';
   const topic = String(st.tpc.nodeObj?.topic || '').replace(/\s+/g, ' ').trim() || '（空主题）';
-  ghost.textContent = topic.length > 26 ? topic.slice(0, 26) + '…' : topic;
+  ghost.textContent = (st.groupCount > 1 ? `${st.groupCount} 个节点：` : '') + (topic.length > 26 ? topic.slice(0, 26) + '…' : topic);
   document.body.appendChild(ghost);
   st.ghost = ghost;
-  // 候选落点：所有可见节点，排除自己与自己的后代（不能拖进自己的子树）
+  // 候选落点：所有可见节点，排除组内成员（拖动组不能落在自己组内节点上）
   st.candidates = [...els.map.querySelectorAll('.me-tpc')]
-    .filter((el) => el !== st.tpc && !st.tpc.contains(el) && el.nodeObj)
+    .filter((el) => el !== st.tpc && el.nodeObj)
+    .filter((el) => !groupIds || !groupIds.has(String(el.nodeObj?.id || '')))
     .map((el) => ({ el, rect: el.getBoundingClientRect() }));
   updateNodeDrag(st, e);
 }
@@ -15712,21 +15796,31 @@ function finishNodeDrag(e, cancelled = false) {
   const targetEl = st.dropEl;
   const mode = st.dropMode;
   nodeDragCleanupVisuals(st);
-  if (!wasDragging) return; // 只是一次点击：选中已在 pointerdown 完成
+  if (!wasDragging) {
+    // 只是一次点击：多选成员被单击 → 收成单选这个节点（pointerdown 时为保留拖动没改选择）
+    if (st.multiHeld) { try { selectTpc(st.tpc); } catch { /* ignore */ } }
+    return;
+  }
   if (cancelled || !targetEl || !mode || !mind) return;
+  // 多选成员拖动：整组一起移动（父子同选只移父，子随父走；不能移到组内节点 / 自己的子树）
+  const primary = st.tpc;
+  const selectedNow = st.multiHeld ? multiSelectedElems() : [];
+  const groupSource = selectedNow.length > 1 && selectedNow.includes(primary) ? selectedNow : [primary];
+  const moveEls = planBatchMoveEls(groupSource, targetEl);
+  if (!moveEls.length) { toast('不能把节点移到它自己或它的子树下面', 2600); return; }
   const targetTopic = String(targetEl.nodeObj?.topic || '节点').replace(/\s+/g, ' ').slice(0, 20);
   let ok = false;
   try {
-    if (mode === 'in') ok = mind.moveNodesIn([st.tpc], targetEl);
-    else if (mode === 'before') ok = mind.moveNodesBefore([st.tpc], targetEl);
-    else ok = mind.moveNodesAfter([st.tpc], targetEl);
+    if (mode === 'in') ok = mind.moveNodesIn(moveEls, targetEl);
+    else if (mode === 'before') ok = mind.moveNodesBefore(moveEls, targetEl);
+    else ok = mind.moveNodesAfter(moveEls, targetEl);
   } catch (err) {
     console.warn('[weave] 移动节点失败', err);
   }
   if (!ok) return; // 例如拖到自己的后代上：库会拒绝，保持原样
   // 移动后保持节点选中，刷新面板；库的 moveNodes* 已触发 operation → 自动保存与重绘
   try {
-    const el = findNodeElement(st.nodeId) || st.tpc;
+    const el = findNodeElement(st.nodeId) || primary;
     state.selectedNodeId = st.nodeId;
     selectTpc(el);
     el.classList.add('pulse');
@@ -15735,8 +15829,7 @@ function finishNodeDrag(e, cancelled = false) {
   } catch { /* ignore */ }
   scheduleSave();
   scheduleApply();
-  if (mode === 'in') toast(`已移动到「${targetTopic}」下`, 1900);
-  else toast(mode === 'before' ? `已移动到「${targetTopic}」之前` : `已移动到「${targetTopic}」之后`, 1900);
+  // 移动成功提示统一由 operation 监听（已移动 N 个节点 / 已移动节点，Ctrl+Z 可撤销）发出
 }
 
 function bindNodePointerInteraction() {
@@ -17283,84 +17376,26 @@ function syncMultiSelectBar() {
   if (!show) return;
   const cnt = bar.querySelector('.mb-count');
   if (cnt) cnt.textContent = `已选 ${list.length} 个节点`;
-  const linkBtn = bar.querySelector('[data-mb="link"]');
-  if (linkBtn) {
-    const targets = peerLinkTargets();
-    const t = targets[0];
-    linkBtn.title = t
-      ? `把这 ${list.length} 个节点都链接到${t.label}选中的「${shortTopic(t.topic, 14)}」（双向链接）`
-      : '先在另一个窗口（参考窗口 / 参考板 / 主窗口）选中目标节点，再回来点这里批量建链接';
-    linkBtn.classList.toggle('mb-hint', !t);
-  }
-}
-async function batchAddTagToSelected() {
-  const list = multiSelectedElems();
-  if (list.length < 2) return;
-  const input = await libAskText({
-    title: `给 ${list.length} 个选中节点加标签`,
-    label: '要添加的标签（多个用逗号 / 分号分隔）',
-    value: '',
-    placeholder: '例如：重点, 待复习',
-    hint: '只追加不删除原有标签；已有相同标签会自动去重。标签可用于搜索 tag: 和左栏「知识整理」。',
-    okText: '添加标签',
-  });
-  if (!input) return;
-  const tags = cleanLabelInput(input);
-  if (!tags.length) { toast('没有有效标签', 2000); return; }
-  let changed = 0;
-  for (const el of list) {
-    const node = el.nodeObj;
-    if (!node) continue;
-    const cur = readLabelList(node, 'tags');
-    const seen = new Set(cur.map((t) => t.toLowerCase()));
-    const next = cur.slice();
-    for (const t of tags) {
-      const k = t.toLowerCase();
-      if (!seen.has(k)) { seen.add(k); next.push(t); }
-    }
-    if (next.length !== cur.length) { node.tags = next; changed += 1; }
-  }
-  if (!changed) { toast('选中的节点都已经有这些标签了', 2200); return; }
-  try { applyNodeEnhancements(); } catch { /* ignore */ }
-  try { await saveNow(); } catch { /* ignore */ }
-  renderInspector();
-  toast(`已给 ${changed} 个节点加上标签：${tags.join('、')}`, 2600);
-}
-async function batchLinkSelectedToTarget() {
-  const list = multiSelectedElems();
-  if (list.length < 2) return;
-  const target = peerLinkTargets()[0];
-  if (!target?.mapId || !target?.nodeId) {
-    toast('先在另一个窗口（参考窗口 / 参考板 / 主窗口）选中要链接到的目标节点，再回来点这里；单个建链也可用右侧「链接到另一窗口选中的节点」', 4200);
-    return;
-  }
-  try {
-    await flushSave();
-    const mapId = state.currentMapId;
-    let linked = 0;
-    let existed = 0;
-    for (const el of list) {
-      const nid = String(el.nodeObj?.id || '');
-      if (!nid) continue;
-      if (target.mapId === mapId && target.nodeId === nid) continue;
-      const res = await api('/api/links', jsonOptions('POST', { from: { mapId, nodeId: nid }, to: { mapId: target.mapId, nodeId: target.nodeId } }));
-      if (res?.created) linked += 1; else existed += 1;
-    }
-    await refreshCurrentLinksFromServer();
-    for (const el of list) {
-      const nid = String(el.nodeObj?.id || '');
-      if (nid) { try { applyHyperLinks(nid); } catch { /* ignore */ } }
-    }
-    scheduleApply();
-    renderInspector();
-    toast(`已把 ${linked} 个节点链接到${target.label}选中的「${shortTopic(target.topic, 14)}」` + (existed ? `（${existed} 个原来就链过）` : '') + '（双向链接）', 3000);
-  } catch (err) {
-    toast('批量建链失败：' + (err?.message || err), 3200);
-  }
+  const moveBtn = bar.querySelector('[data-mb="move"]');
+  if (moveBtn) moveBtn.title = `把选中的 ${list.length} 个节点移到另一个节点下面（也可直接按住某个选中节点拖到目标节点上，整组一起移动）`;
 }
 function closeMovePickModal() {
   clearTimeout(movePickTimer);
   document.getElementById('movePickModal')?.remove();
+}
+function nodeHasAncestorId(node, ancestorId) {
+  let p = node?.parent || null;
+  while (p) {
+    if (String(p.id) === String(ancestorId)) return true;
+    p = p.parent || null;
+  }
+  return false;
+}
+/** 多选移动时实际要移动的节点：父子同选只移父（子随父走）、排除目标自身与目标在其子树里的节点 */
+function planBatchMoveEls(sourceEls, targetEl) {
+  const list = (Array.isArray(sourceEls) ? sourceEls : []).filter((el) => el?.nodeObj && el.isConnected);
+  const top = list.filter((el) => !list.some((other) => other !== el && nodeHasAncestorId(el.nodeObj, other.nodeObj?.id)));
+  return top.filter((el) => el !== targetEl && !nodeHasAncestorId(targetEl?.nodeObj, el.nodeObj?.id));
 }
 function openMoveTargetPicker() {
   closeMovePickModal();
@@ -17417,8 +17452,9 @@ function openMoveTargetPicker() {
         if (r.mapId !== state.currentMapId || !r.nodeId) continue;
         if (movingIds.has(String(r.nodeId))) continue;
         const el = findNodeElement(r.nodeId);
-        if (!el) continue; // 折叠分支里不可见：先展开
-        if (moving.some((m) => m !== el && (m.contains(el) || el.contains(m)))) continue; // 不能互相移进子树
+        if (!el?.nodeObj) continue; // 折叠分支里不可见：先展开
+        // 目标不能是任一被移动节点的后代（否则把节点移进自己的子树）
+        if (moving.some((m) => nodeHasAncestorId(el.nodeObj, m.nodeObj?.id))) continue;
         if (targets.some((x) => x.nodeId === r.nodeId)) continue;
         targets.push({ r, el });
         if (targets.length >= 15) break;
@@ -17438,16 +17474,18 @@ function openMoveTargetPicker() {
         row.appendChild(make('span', 'dead-pick-go', '移到这里'));
         row.addEventListener('click', async () => {
           const targetEl = findNodeElement(r.nodeId);
+          const existing = [...movingIds].map((id) => findNodeElement(id)).filter((el) => el?.nodeObj);
           closeMovePickModal();
-          if (!targetEl) { toast('目标节点已不在画布上', 2400); return; }
-          const elsNow = multiSelectedElems();
-          if (elsNow.length < 2) { toast('多选已取消', 2200); return; }
+          if (!targetEl?.nodeObj) { toast('目标节点已不在画布上', 2400); return; }
+          // 用打开选择器时记下的节点集合：真实鼠标点击面板按钮可能先把画布多选收成单选，这里不依赖当前选择
+          if (existing.length < 2) { toast('选中的节点有变化，请重新多选后再移动', 2800); return; }
+          const elsNow = planBatchMoveEls(existing, targetEl);
+          if (!elsNow.length) { toast('不能把节点移到它自己或它的子树下面', 2800); return; }
           let ok = false;
           try { ok = Boolean(mind.moveNodesIn(elsNow, targetEl)); } catch { ok = false; }
           if (!ok) { toast('移动失败（不能移到被移动节点自己的子树里）', 2800); return; }
           try { mind.clearSelection(); } catch { /* ignore */ }
           syncMultiSelectBar();
-          toast(`已把 ${elsNow.length} 个节点移到「${shortTopic(r.topic, 14)}」下面（Ctrl+Z 可撤销）`, 2800);
         });
         list.appendChild(row);
       }
@@ -17462,13 +17500,6 @@ function openMoveTargetPicker() {
   });
   setTimeout(() => input.focus(), 0);
 }
-async function batchDeleteSelected() {
-  const list = multiSelectedElems();
-  if (list.length < 2) return;
-  try { await mind.removeNodes(list); } catch (err) { toast('批量删除失败：' + (err?.message || err), 2800); return; }
-  try { mind.clearSelection(); } catch { /* ignore */ }
-  syncMultiSelectBar();
-}
 function setupMultiSelectUI() {
   const bar = document.getElementById('multiBar');
   if (!bar) return;
@@ -17478,10 +17509,7 @@ function setupMultiSelectUI() {
     const btn = e.target.closest?.('[data-mb]');
     if (!btn) return;
     const act = btn.dataset.mb;
-    if (act === 'tag') batchAddTagToSelected().catch(() => {});
-    else if (act === 'link') batchLinkSelectedToTarget().catch(() => {});
-    else if (act === 'move') openMoveTargetPicker();
-    else if (act === 'delete') batchDeleteSelected().catch(() => {});
+    if (act === 'move') openMoveTargetPicker();
     else if (act === 'clear') {
       try { mind?.clearSelection?.(); } catch { /* ignore */ }
       state.selectedNodeId = null;

@@ -10059,18 +10059,51 @@ async function main() {
     }
   });
 
-  await step('C87', '框选 / Ctrl+单击多选后批量操作：浮动工具条显示已选数量；批量加标签、批量移到目标节点下、批量删除（Ctrl+Z 可撤销）、批量链接到另一窗口选中节点（双向）', async () => {
-    const m = await mutApi('/api/maps', jsonOpt('POST', { title: '多选批量测试图', folder: '' }));
+  // 编辑节点文字的通用 helper：模拟用户选中节点 → F2 → 编辑框改成新文字（含换行）→ Enter 提交
+  const e2eEditNodeText = async (page, mapId, nodeId, newText) => {
+    await page.bringToFront();
+    await page.evaluate(([mid, nid]) => window.__mindlink.jumpTo(mid, nid), [mapId, nodeId]);
+    await page.waitForFunction((nid) => window.__mindlink?.state?.selectedNodeId === nid, { timeout: 6000, polling: 100 }, nodeId);
+    await sleep(220);
+    // 像真实用户一样点一下节点卡片左侧内边距（让焦点进入画布；不能点文字中心——文字可能是行内链接，单击会跳转到别的节点）
+    const pt = await page.evaluate((nid) => {
+      const el = [...document.querySelectorAll('#map .me-tpc')].find((x) => x.nodeObj?.id === nid);
+      if (!el) return null;
+      const r = el.getBoundingClientRect();
+      return { x: r.left + 5, y: r.top + r.height / 2 };
+    }, nodeId);
+    if (pt) { await page.mouse.click(pt.x, pt.y); await sleep(260); }
+    await page.keyboard.press('F2');
+    await page.waitForFunction(() => !!document.getElementById('input-box'), { timeout: 4000, polling: 80 });
+    await sleep(100);
+    // 像真实用户一样：全选原文字 → 逐行输入（换行用 Shift+Enter，直接 Enter 会提交）→ Enter 提交
+    await page.keyboard.down('Control'); await page.keyboard.press('KeyA'); await page.keyboard.up('Control');
+    const lines = String(newText).split('\n');
+    for (let i = 0; i < lines.length; i++) {
+      if (i > 0) { await page.keyboard.down('Shift'); await page.keyboard.press('Enter'); await page.keyboard.up('Shift'); }
+      if (lines[i]) await page.keyboard.type(lines[i]);
+    }
+    await sleep(100);
+    await page.keyboard.press('Enter');
+    await page.waitForFunction(() => !document.getElementById('input-box'), { timeout: 5000, polling: 80 });
+    await sleep(1600); // 等自动保存落盘
+  };
+
+  await step('C87', '多选移动：Ctrl+单击 / 框选多选（工具条只保留「移到…」）；弹窗选目标（真实鼠标点击）/ 按住任一选中节点拖动都可整组移动，父子同选只移父，Ctrl+Z 可撤销', async () => {
+    const m = await mutApi('/api/maps', jsonOpt('POST', { title: '多选移动测试图', folder: '' }));
     const mapId = m.id;
-    let p = null, ref = null;
+    let p = null;
     try {
       await mutApi('/api/maps/' + mapId, jsonOpt('PUT', {
-        title: '多选批量测试图',
+        title: '多选移动测试图',
         data: { nodeData: { id: 'mr', topic: '多选根', expanded: true, children: [
           { id: 'm1', topic: '多选甲' },
           { id: 'm2', topic: '多选乙' },
           { id: 'm3', topic: '多选丙' },
-          { id: 'm4', topic: '多选移动目标' },
+          { id: 'm4', topic: '移动目标一' },
+          { id: 'm5', topic: '移动目标二' },
+          { id: 'mp', topic: '多选父节点', expanded: true, children: [{ id: 'mp1', topic: '父节点子' }] },
+          { id: 'mq', topic: '移动目标三' },
         ] }, direction: 1 },
         links: {},
       }));
@@ -10081,7 +10114,7 @@ async function main() {
       await p.goto(`${mutBase}/?mapId=${mapId}`, { waitUntil: 'domcontentloaded' });
       await p.evaluate(() => { try { localStorage.removeItem('weave.readPositions.v1'); } catch { /* ignore */ } });
       await p.reload({ waitUntil: 'domcontentloaded' });
-      await waitUntilReady(p, 5);
+      await waitUntilReady(p, 9);
       const boxOfId = (id) => p.evaluate((nid) => {
         const el = [...document.querySelectorAll('#map .me-tpc')].find((x) => x.nodeObj?.id === nid);
         if (!el) return null;
@@ -10093,6 +10126,7 @@ async function main() {
         return {
           hidden: !bar || bar.classList.contains('hidden'),
           count: bar?.querySelector('.mb-count')?.textContent || '',
+          acts: bar ? [...bar.querySelectorAll('[data-mb]')].map((b) => b.dataset.mb) : [],
           nodes: (window.__mindlink?.mind?.currentNodes || []).map((el) => el?.nodeObj?.id || '').sort(),
         };
       });
@@ -10106,7 +10140,7 @@ async function main() {
         };
         return walk(root, null);
       };
-      // 先测 Ctrl+单击多选（选 m1 / m2 / m3）：每次点击前重新取节点坐标，避免选中后右栏 / 布局变化导致坐标过期
+      const toastText = () => p.evaluate(() => document.getElementById('toast')?.textContent || '');
       const clickNodeNow = async (id, ctrl = false) => {
         const bb = await boxOfId(id);
         assert(bb, '找不到节点 ' + id);
@@ -10115,114 +10149,328 @@ async function main() {
         if (ctrl) await p.keyboard.up('Control');
         await sleep(230);
       };
+      // 1) Ctrl+单击多选 3 个：工具条显示已选数量，且只保留「移到…」+ 取消（其余批量操作已按用户要求去掉）
       await p.bringToFront();
       await clickNodeNow('m1');
       await clickNodeNow('m2', true);
       await clickNodeNow('m3', true);
-      await sleep(120);
+      await sleep(150);
       let bi = await barInfo();
       assert(bi.nodes.length === 3 && !bi.hidden && bi.count === '已选 3 个节点', 'Ctrl+单击应多选 3 个节点并显示工具条：' + JSON.stringify(bi));
-      // 1) 批量加标签
-      await p.evaluate(() => document.querySelector('#multiBar [data-mb="tag"]')?.click());
-      await p.waitForFunction(() => !document.getElementById('libModal').classList.contains('hidden'), { timeout: 3000, polling: 100 });
-      const modalTitle = await p.evaluate(() => document.getElementById('libModalTitle')?.textContent || '');
-      assert(/3 个选中节点/.test(modalTitle), '批量加标签弹窗应说明是 3 个节点：' + modalTitle);
-      await p.evaluate(() => {
-        const i = document.querySelector('#libModalBody input');
-        i.value = '批量标签A, 批量标签B';
-        i.dispatchEvent(new Event('input', { bubbles: true }));
-        document.getElementById('libModalOk')?.click();
+      assert(JSON.stringify(bi.acts) === JSON.stringify(['move', 'clear']), '多选工具条只应保留「移到…」和取消：' + JSON.stringify(bi.acts));
+      // 2) 工具条「移到…」→ 搜目标 → 真实鼠标点击结果行 → 三个都移到 m4 下面
+      const moveBtn = await p.evaluate(() => {
+        const r = document.querySelector('#multiBar [data-mb="move"]')?.getBoundingClientRect();
+        return r ? { x: r.left + r.width / 2, y: r.top + r.height / 2 } : null;
       });
-      await p.waitForFunction(() => /已给 3 个节点加上标签/.test(document.getElementById('toast')?.textContent || ''), { timeout: 6000, polling: 100 });
-      await sleep(900);
-      let rec = await mutApi('/api/maps/' + mapId);
-      const childById = (root, id) => { const st = [root]; while (st.length) { const n = st.pop(); if (n.id === id) return n; for (const c of n.children || []) st.push(c); } return null; };
-      for (const id of ['m1', 'm2', 'm3']) {
-        const n = childById(rec.data.nodeData, id);
-        assert(Array.isArray(n.tags) && n.tags.includes('批量标签A') && n.tags.includes('批量标签B'), id + ' 应已加上两个批量标签：' + JSON.stringify(n.tags));
-      }
-      const m4n = childById(rec.data.nodeData, 'm4');
-      assert(!Array.isArray(m4n.tags) || !m4n.tags.includes('批量标签A'), '未选中的 m4 不应被加标签：' + JSON.stringify(m4n.tags));
-      // 工具条应仍显示（多选保留）
-      bi = await barInfo();
-      assert(!bi.hidden && bi.nodes.length === 3, '加标签后多选应保持：' + JSON.stringify(bi));
-      // 2) 批量移到目标节点 m4 下面
-      await p.evaluate(() => document.querySelector('#multiBar [data-mb="move"]')?.click());
+      assert(moveBtn, '找不到工具条里的移到按钮');
+      await p.mouse.click(moveBtn.x, moveBtn.y);
       await p.waitForFunction(() => !!document.getElementById('movePickModal'), { timeout: 3000, polling: 100 });
       await p.evaluate(() => {
         const i = document.querySelector('#movePickModal .dead-pick-input');
         i.focus();
-        i.value = '多选移动目标';
+        i.value = '移动目标一';
         i.dispatchEvent(new Event('input', { bubbles: true }));
       });
-      await p.waitForFunction(() => [...document.querySelectorAll('#movePickModal .dead-pick-row')].some((x) => /多选移动目标/.test(x.textContent)), { timeout: 6000, polling: 100 });
-      await p.evaluate(() => document.querySelector('#movePickModal .dead-pick-row')?.click());
+      await p.waitForFunction(() => [...document.querySelectorAll('#movePickModal .dead-pick-row')].some((x) => /移动目标一/.test(x.textContent)), { timeout: 6000, polling: 100 });
+      const rowPt = await p.evaluate(() => {
+        const r = [...document.querySelectorAll('#movePickModal .dead-pick-row')].find((x) => /移动目标一/.test(x.textContent))?.getBoundingClientRect();
+        return r ? { x: r.left + r.width / 2, y: r.top + r.height / 2 } : null;
+      });
+      assert(rowPt, '找不到移动目标结果行');
+      await p.mouse.click(rowPt.x, rowPt.y); // 真实鼠标点击：覆盖 pointerdown 等全局事件把多选收成单选的场景
       await p.waitForFunction(() => !document.getElementById('movePickModal'), { timeout: 3000, polling: 100 });
-      await sleep(600);
+      await sleep(800);
       for (const id of ['m1', 'm2', 'm3']) assert((await parentOf(id)) === 'm4', id + ' 应已移到 m4 下面：' + (await parentOf(id)));
-      assert((await barInfo()).hidden, '批量移动后应清空多选、隐藏工具条');
-      // 3) 批量删除（Ctrl+Z 可撤销多选删除）
+      assert((await barInfo()).hidden, '批量移动后应清空多选并收起工具条');
+      assert(/已移动 3 个节点（Ctrl\+Z 可撤销）/.test(await toastText()), '批量移动提示不对：' + (await toastText()));
+      await sleep(800);
+      let rec = await mutApi('/api/maps/' + mapId);
+      const nodeById = (root, id) => { const st = [root]; while (st.length) { const n = st.pop(); if (n.id === id) return n; for (const c of n.children || []) st.push(c); } return null; };
+      const m4n = nodeById(rec.data.nodeData, 'm4');
+      assert(['m1', 'm2', 'm3'].every((id) => (m4n?.children || []).some((c) => c.id === id)), '批量移动应已保存到服务端（m1/m2/m3 均在 m4 下）：' + JSON.stringify(m4n?.children?.map((c) => c.id)));
+      // 3) 按住多选中的任一节点拖动 = 整组移动（拖 m2 卡片左内边距到 m5）
       await clickNodeNow('m1');
       await clickNodeNow('m2', true);
-      await sleep(120);
+      await sleep(150);
       bi = await barInfo();
-      assert(!bi.hidden && bi.nodes.join(',') === 'm1,m2', '应重新多选 m1、m2：' + JSON.stringify(bi));
-      await p.evaluate(() => document.querySelector('#multiBar [data-mb="delete"]')?.click());
-      await p.waitForFunction(() => ![...document.querySelectorAll('#map .me-tpc')].some((x) => x.nodeObj?.id === 'm1') && ![...document.querySelectorAll('#map .me-tpc')].some((x) => x.nodeObj?.id === 'm2'), { timeout: 6000, polling: 100 });
+      assert(!bi.hidden && bi.nodes.join(',') === 'm1,m2', '应多选 m1、m2：' + JSON.stringify(bi));
+      const b2 = await boxOfId('m2');
+      const b5 = await boxOfId('m5');
+      assert(b2 && b5, '找不到 m2 / m5');
+      await p.mouse.move(b2.x + 3, b2.cy);
+      await p.mouse.down();
+      await p.mouse.move(b5.cx, b5.cy, { steps: 12 });
+      await sleep(160);
+      await p.mouse.up();
       await sleep(900);
-      rec = await mutApi('/api/maps/' + mapId);
-      assert(!childById(rec.data.nodeData, 'm1') && !childById(rec.data.nodeData, 'm2') && !!childById(rec.data.nodeData, 'm3'), '批量删除应从服务端移除 m1/m2 并保留 m3：' + JSON.stringify(childById(rec.data.nodeData, 'm4')?.children?.map((c) => c.id)));
+      assert((await parentOf('m1')) === 'm5' && (await parentOf('m2')) === 'm5', '多选拖动应把整组 m1/m2 都移到 m5 下面（不能只移动鼠标下的节点）：' + JSON.stringify([await parentOf('m1'), await parentOf('m2')]));
+      assert(/已移动 2 个节点（Ctrl\+Z 可撤销）/.test(await toastText()), '多选拖动提示不对：' + (await toastText()));
+      assert((await barInfo()).hidden, '多选移动后应收起工具条');
       await p.keyboard.down('Control'); await p.keyboard.press('z'); await p.keyboard.up('Control');
-      await p.waitForFunction(() => [...document.querySelectorAll('#map .me-tpc')].some((x) => x.nodeObj?.id === 'm1') && [...document.querySelectorAll('#map .me-tpc')].some((x) => x.nodeObj?.id === 'm2'), { timeout: 10000, polling: 100 });
-      await sleep(900);
-      assert((await parentOf('m1')) === 'm4' && (await parentOf('m2')) === 'm4', '撤销批量删除后 m1/m2 应回到 m4 下面：' + JSON.stringify([await parentOf('m1'), await parentOf('m2')]));
-      // 4) 批量链接到另一窗口选中节点：参考窗口选中 m3；本窗口多选 m1/m2 → 批量建链（双向）
-      ref = await browser.newPage();
-      await ref.setViewport({ width: 1200, height: 860 });
-      await ref.goto(`${mutBase}/?ref=1&mapId=${mapId}&nodeId=m3`, { waitUntil: 'domcontentloaded' });
-      await waitUntilReady(ref, 5);
-      await p.waitForFunction(() => window.__mindlink.getSwapPeers().filter((x) => x.role === 'ref').length >= 1, { timeout: 8000, polling: 100 });
-      await p.bringToFront();
-      await sleep(400);
-      await clickNodeNow('m1');
-      await clickNodeNow('m2', true);
-      await sleep(120);
+      await sleep(1000);
+      assert((await parentOf('m1')) === 'm4' && (await parentOf('m2')) === 'm4', 'Ctrl+Z 撤销移动后 m1/m2 应回到 m4 下面：' + JSON.stringify([await parentOf('m1'), await parentOf('m2')]));
+      // 4) 父子同选：拖动父节点 mp → 只移父节点，子节点 mp1 跟着父走（仍是 mp 的子节点）
+      await p.evaluate((mid) => window.__mindlink.jumpTo(mid, 'mp'), mapId);
+      await sleep(650);
+      await clickNodeNow('mp');
+      await clickNodeNow('mp1', true);
+      await sleep(150);
       bi = await barInfo();
-      assert(!bi.hidden && bi.nodes.join(',') === 'm1,m2', '应多选 m1、m2 准备批量建链：' + JSON.stringify(bi));
-      await p.evaluate(() => document.querySelector('#multiBar [data-mb="link"]')?.click());
-      await p.waitForFunction((mid) => {
-        const lk = window.__mindlink.state.links || {};
-        return (lk.m1 || []).some((l) => l.to === `${mid}:m3`) && (lk.m2 || []).some((l) => l.to === `${mid}:m3`);
-      }, { timeout: 10000, polling: 100 }, mapId);
+      assert(!bi.hidden && bi.nodes.includes('mp') && bi.nodes.includes('mp1'), '应多选父子 mp、mp1：' + JSON.stringify(bi));
+      const bmp = await boxOfId('mp');
+      const bmq = await boxOfId('mq');
+      assert(bmp && bmq, '找不到 mp / mq');
+      await p.mouse.move(bmp.x + 3, bmp.cy);
+      await p.mouse.down();
+      await p.mouse.move(bmq.cx, bmq.cy, { steps: 12 });
+      await sleep(160);
+      await p.mouse.up();
       await sleep(900);
-      rec = await mutApi('/api/maps/' + mapId);
-      const lk = rec.links || {};
-      assert((lk.m1 || []).some((l) => l.to === `${mapId}:m3`) && (lk.m2 || []).some((l) => l.to === `${mapId}:m3`), '批量建链应写入 m1/m2 → m3：' + JSON.stringify(lk));
-      assert((lk.m3 || []).some((l) => l.to === `${mapId}:m1`) && (lk.m3 || []).some((l) => l.to === `${mapId}:m2`), '批量建链应建立 m3 的反向链接：' + JSON.stringify(lk.m3));
-      // 5) 框选多选（左键在空白处拖出包围 m1/m2 的框）→ 工具条出现
+      assert((await parentOf('mp')) === 'mq', '父子同选拖动应把父节点 mp 移到 mq 下面：' + (await parentOf('mp')));
+      assert((await parentOf('mp1')) === 'mp', '子节点 mp1 应跟随父节点 mp（不能被单独移到 mq）：' + (await parentOf('mp1')));
+      await p.keyboard.down('Control'); await p.keyboard.press('z'); await p.keyboard.up('Control');
+      await sleep(1000);
+      assert((await parentOf('mp')) === 'mr' && (await parentOf('mp1')) === 'mp', 'Ctrl+Z 撤销后 mp 应回到根下、mp1 仍在 mp 下：' + JSON.stringify([await parentOf('mp'), await parentOf('mp1')]));
+      // 5) 空白处拖框框选 m1 / m2 → 工具条出现（仍只显示移到）
+      await p.evaluate((mid) => window.__mindlink.jumpTo(mid, 'm1'), mapId);
+      await sleep(650);
       await p.evaluate(() => { try { window.__mindlink.mind.clearSelection(); } catch { /* ignore */ } });
       await sleep(300);
       const p1 = await boxOfId('m1');
       const p2 = await boxOfId('m2');
-      if (p1 && p2) {
-        const left = Math.min(p1.x, p2.x) - 26;
-        const top = Math.min(p1.y, p2.y) - 14;
-        const right = Math.max(p1.x + p1.w, p2.x + p2.w) + 18;
-        const bottom = Math.max(p1.y + p1.h, p2.y + p2.h) + 14;
-        const startX = Math.max(4, left), startY = Math.max(110, top);
-        await p.mouse.move(startX, startY);
-        await p.mouse.down();
-        await p.mouse.move(right, bottom, { steps: 12 });
-        await sleep(120);
-        await p.mouse.up();
-        await sleep(450);
-        const boxSel = await barInfo();
-        assert(!boxSel.hidden && boxSel.nodes.length >= 2 && boxSel.nodes.includes('m1') && boxSel.nodes.includes('m2'), '框选应选中 m1、m2 并显示工具条：' + JSON.stringify(boxSel));
-      }
-      assert(perr.length === 0, '多选批量测试页报错：' + perr.slice(0, 2).join(' | '));
-      return 'Ctrl+单击多选 3 个 → 工具条「已选 3 个节点」✓ · 批量加标签（3 节点各加两个标签，m4 不加）✓ · 批量移到「多选移动目标」下面 ✓ · 批量删除（m1/m2 移除、Ctrl+Z 恢复回 m4 下）✓ · 批量建链到参考窗口选中的 m3（含反向）✓';
+      assert(p1 && p2, '找不到 m1 / m2');
+      const left = Math.min(p1.x, p2.x) - 26;
+      const top = Math.min(p1.y, p2.y) - 14;
+      const right = Math.max(p1.x + p1.w, p2.x + p2.w) + 18;
+      const bottom = Math.max(p1.y + p1.h, p2.y + p2.h) + 14;
+      const startX = Math.max(6, left), startY = Math.max(114, top);
+      await p.mouse.move(startX, startY);
+      await p.mouse.down();
+      await p.mouse.move(Math.min(1430, right), Math.min(890, bottom), { steps: 12 });
+      await sleep(120);
+      await p.mouse.up();
+      await sleep(450);
+      const boxSel = await barInfo();
+      assert(!boxSel.hidden && boxSel.nodes.length >= 2 && boxSel.nodes.includes('m1') && boxSel.nodes.includes('m2'), '框选应选中 m1、m2 并显示工具条：' + JSON.stringify(boxSel));
+      assert(JSON.stringify(boxSel.acts) === JSON.stringify(['move', 'clear']), '框选多选后工具条也只应保留移到 / 取消：' + JSON.stringify(boxSel.acts));
+      assert(perr.length === 0, '多选移动测试页报错：' + perr.slice(0, 2).join(' | '));
+      return 'Ctrl+单击多选 3 个 ✓ · 工具条只保留「移到…」✓ · 弹窗搜目标真实鼠标点击后 3 个节点整组移到 m4 下（落盘）✓ · 按住 m2 拖动把 m1/m2 整组移到 m5 下 + Ctrl+Z 撤销 ✓ · 父子同选只移父（mp1 跟随）✓ · 空白框选 m1/m2 工具条 ✓';
     } finally {
-      await ref?.close().catch(() => {});
+      await p?.evaluate(() => { try { localStorage.removeItem('weave.readPositions.v1'); } catch { /* ignore */ } }).catch(() => {});
+      await p?.close().catch(() => {});
+      await mutApi('/api/maps/' + mapId, { method: 'DELETE' }).catch(() => {});
+    }
+  });
+
+  await step('C88', '右侧出链列表显示正文文字链接（历史纯富文本链接，服务端 links 无条目）：可点击跳转、逐条移除（文字与其它样式保留，Ctrl+Z 撤销恢复）；删除文字链接不影响节点与原文字', async () => {
+    const m = await mutApi('/api/maps', jsonOpt('POST', { title: '出链文字链接测试图', folder: '' }));
+    const mapId = m.id;
+    let p = null;
+    try {
+      const linkA = `mindlink://${mapId}:nb`;
+      const urlDoc = 'https://example.com/doc';
+      const topicA = '请看 动画选项 说明\n详见 官方文档（网页）';
+      const richA = [
+        { t: '请看 ' },
+        { t: '动画选项', l: linkA },
+        { t: ' 说明' },
+        { t: '\n' },
+        { t: '详见 ' },
+        { t: '官方文档', l: urlDoc, b: true },
+        { t: '（网页）' },
+      ];
+      await mutApi('/api/maps/' + mapId, jsonOpt('PUT', {
+        title: '出链文字链接测试图',
+        data: { nodeData: { id: 'nr', topic: '出链根', expanded: true, children: [
+          { id: 'na', topic: topicA, rich: richA },
+          { id: 'nb', topic: '动画选项' },
+        ] }, direction: 1 },
+        links: {}, // 服务端没有链接条目：模拟只在正文 rich 里存在的历史文字链接
+      }));
+      p = await browser.newPage();
+      const perr = [];
+      p.on('pageerror', (e) => perr.push(String(e.message || e)));
+      await p.setViewport({ width: 1440, height: 900 });
+      await p.goto(`${mutBase}/?mapId=${mapId}`, { waitUntil: 'domcontentloaded' });
+      await p.evaluate(() => { try { localStorage.removeItem('weave.readPositions.v1'); } catch { /* ignore */ } });
+      await p.reload({ waitUntil: 'domcontentloaded' });
+      await waitUntilReady(p, 3);
+      const jump = async (nid) => {
+        await p.evaluate(([mid, id]) => window.__mindlink.jumpTo(mid, id), [mapId, nid]);
+        await p.waitForFunction((id) => window.__mindlink?.state?.selectedNodeId === id, { timeout: 6000, polling: 100 }, nid);
+        await sleep(400);
+      };
+      const outRows = () => p.evaluate(() => [...document.querySelectorAll('#outLinks .link-row')].map((r) => ({
+        inline: r.dataset.inline === '1',
+        name: r.querySelector('.lr-name')?.textContent || '',
+        map: r.querySelector('.lr-map')?.textContent || '',
+        mapId: r.dataset.mapId || '',
+        nodeId: r.dataset.nodeId || '',
+      })));
+      const nodeOf = async (id) => {
+        const rec = await mutApi('/api/maps/' + mapId);
+        const st = [rec.data.nodeData];
+        while (st.length) { const n = st.pop(); if (n.id === id) return n; for (const c of n.children || []) st.push(c); }
+        return null;
+      };
+      const textOfRuns = (rich) => (rich || []).map((r) => r.t).join('');
+      await jump('na');
+      await p.waitForFunction(() => document.querySelectorAll('#outLinks .link-row').length >= 2, { timeout: 5000, polling: 100 });
+      // 1) 出链显示 2 条正文文字链接（节点文字链接 + 网页文字链接）
+      let rows = await outRows();
+      assert(rows.length === 2 && rows.every((r) => r.inline), '出链应显示 2 条正文文字链接：' + JSON.stringify(rows));
+      assert(rows.some((r) => /动画选项/.test(r.name) && /正文文字链接/.test(r.map) && r.nodeId === 'nb'), '节点文字链接行不对：' + JSON.stringify(rows));
+      assert(rows.some((r) => /官方文档/.test(r.name) && /正文文字链接/.test(r.map) && /网页/.test(r.map)), '网页文字链接行不对：' + JSON.stringify(rows));
+      // 2) 点击文字链接行可跳转到目标节点
+      await p.evaluate(() => document.querySelector('#outLinks .link-row[data-node-id="nb"]')?.click());
+      await p.waitForFunction(() => window.__mindlink?.state?.selectedNodeId === 'nb', { timeout: 5000, polling: 100 });
+      await jump('na');
+      // 3) 移除网页文字链接：文字保留且加粗样式保留；Ctrl+Z 撤销恢复链接
+      await p.evaluate(() => {
+        const row = [...document.querySelectorAll('#outLinks .link-row')].find((r) => /官方文档/.test(r.querySelector('.lr-name')?.textContent || ''));
+        row?.querySelector('.lr-x')?.click();
+      });
+      await p.waitForFunction(() => document.querySelectorAll('#outLinks .link-row').length === 1, { timeout: 6000, polling: 100 });
+      await sleep(1200);
+      let na = await nodeOf('na');
+      assert(na && !(na.rich || []).some((r) => r.l === urlDoc), '移除网页文字链接后 rich 不应再有该链接：' + JSON.stringify(na?.rich));
+      assert((na.rich || []).some((r) => /官方文档/.test(r.t) && r.b === true), '移除网页文字链接应保留文字与加粗样式：' + JSON.stringify(na?.rich));
+      assert(textOfRuns(na.rich) === topicA, '移除网页文字链接不应改动正文文字：' + JSON.stringify(textOfRuns(na?.rich)));
+      assert(/可撤销/.test(await p.evaluate(() => document.getElementById('toast')?.textContent || '')), '移除文字链接后应提示可撤销');
+      await p.keyboard.down('Control'); await p.keyboard.press('z'); await p.keyboard.up('Control');
+      await p.waitForFunction(() => document.querySelectorAll('#outLinks .link-row').length === 2, { timeout: 8000, polling: 100 });
+      await sleep(1200);
+      na = await nodeOf('na');
+      assert((na.rich || []).some((r) => r.l === urlDoc), 'Ctrl+Z 应恢复网页文字链接：' + JSON.stringify(na?.rich));
+      // 4) 移除节点文字链接（服务端 links 无条目）：rich 清标记、文字保留、出链行消失、目标节点不受影响；Ctrl+Z 恢复
+      await p.evaluate(() => document.querySelector('#outLinks .link-row[data-node-id="nb"] .lr-x')?.click());
+      await p.waitForFunction(() => ![...document.querySelectorAll('#outLinks .link-row')].some((r) => r.dataset.nodeId === 'nb'), { timeout: 6000, polling: 100 });
+      await sleep(1200);
+      na = await nodeOf('na');
+      assert(na && !(na.rich || []).some((r) => r.l === linkA), '移除节点文字链接后 rich 不应再有该链接：' + JSON.stringify(na?.rich));
+      assert(textOfRuns(na.rich) === topicA, '移除节点文字链接应保留全部文字：' + JSON.stringify(textOfRuns(na?.rich)));
+      assert((await nodeOf('nb'))?.topic === '动画选项', '移除文字链接不应删除目标节点');
+      await p.keyboard.down('Control'); await p.keyboard.press('z'); await p.keyboard.up('Control');
+      await p.waitForFunction(() => [...document.querySelectorAll('#outLinks .link-row')].some((r) => r.dataset.nodeId === 'nb'), { timeout: 8000, polling: 100 });
+      await sleep(1200);
+      na = await nodeOf('na');
+      assert((na.rich || []).some((r) => r.l === linkA), 'Ctrl+Z 应恢复节点文字链接：' + JSON.stringify(na?.rich));
+      // 5) 刷新后仍显示（数据落盘）
+      await p.reload({ waitUntil: 'domcontentloaded' });
+      await waitUntilReady(p, 3);
+      await jump('na');
+      await p.waitForFunction(() => document.querySelectorAll('#outLinks .link-row').length === 2, { timeout: 5000, polling: 100 });
+      assert(perr.length === 0, '出链文字链接测试页报错：' + perr.slice(0, 2).join(' | '));
+      return '正文文字链接出现在右侧出链（2 条，含节点 / 网页）✓ · 点击跳转 ✓ · 移除网页链接保留文字与加粗 + Ctrl+Z 恢复 ✓ · 移除节点文字链接保留文字、目标节点不受影响 + Ctrl+Z 恢复 ✓ · 刷新保留 ✓';
+    } finally {
+      await p?.evaluate(() => { try { localStorage.removeItem('weave.readPositions.v1'); } catch { /* ignore */ } }).catch(() => {});
+      await p?.close().catch(() => {});
+      await mutApi('/api/maps/' + mapId, { method: 'DELETE' }).catch(() => {});
+    }
+  });
+
+  await step('C89', 'F2 编辑带文字链接 / 行内资源的节点文字：改其它文字、改链接文字本身（整行重写）都保留原链接与行内资源标记及样式；Ctrl+Z 文字撤销仍带链接', async () => {
+    const m = await mutApi('/api/maps', jsonOpt('POST', { title: '编辑保留链接测试图', folder: '' }));
+    const mapId = m.id;
+    let p = null;
+    try {
+      const l1 = `mindlink://${mapId}:eb`;
+      const l2 = `mindlink://${mapId}:eb2`;
+      const l3 = `mindlink://${mapId}:eb3`;
+      const line1 = 'Time Slider设置:控制播放帧率';
+      const line2 = 'Playback设置:控制播放速率';
+      const line3 = 'Playspeed模式:控制实际渲染帧率';
+      const topicEa = [line1, line2, line3].join('\n');
+      const richEa = [
+        { t: line1, l: l1 }, { t: '\n' },
+        { t: line2, l: l2 }, { t: '\n' },
+        { t: line3, l: l3 },
+      ];
+      const topicEc = '参考 规范文档.pdf 的说明';
+      const richEc = [{ t: '参考 ' }, { t: '规范文档.pdf', r: 'res1', b: true }, { t: ' 的说明' }];
+      await mutApi('/api/maps/' + mapId, jsonOpt('PUT', {
+        title: '编辑保留链接测试图',
+        data: { nodeData: { id: 'er', topic: '编辑根', expanded: true, children: [
+          { id: 'ea', topic: topicEa, rich: richEa },
+          { id: 'eb', topic: '控制播放帧率' },
+          { id: 'eb2', topic: '控制播放速率' },
+          { id: 'eb3', topic: '控制实际渲染帧率' },
+          { id: 'ec', topic: topicEc, rich: richEc, media: [{ id: 'res1', kind: 'link', url: 'https://example.com/spec', name: '规范文档', inline: true }] },
+        ] }, direction: 1 },
+        links: {},
+      }));
+      p = await browser.newPage();
+      const perr = [];
+      p.on('pageerror', (e) => perr.push(String(e.message || e)));
+      await p.setViewport({ width: 1440, height: 900 });
+      await p.goto(`${mutBase}/?mapId=${mapId}`, { waitUntil: 'domcontentloaded' });
+      await p.evaluate(() => { try { localStorage.removeItem('weave.readPositions.v1'); } catch { /* ignore */ } });
+      await p.reload({ waitUntil: 'domcontentloaded' });
+      await waitUntilReady(p, 6);
+      const nodeOf = async (id) => {
+        const rec = await mutApi('/api/maps/' + mapId);
+        const st = [rec.data.nodeData];
+        while (st.length) { const n = st.pop(); if (n.id === id) return n; for (const c of n.children || []) st.push(c); }
+        return null;
+      };
+      const runsOf = (n) => (n?.rich || []).filter((r) => r && typeof r.t === 'string');
+      const linkRuns = (n) => runsOf(n).filter((r) => r.l).map((r) => ({ t: r.t, l: r.l }));
+      // 1) 初始：节点正文 3 个行内链接、右侧出链 3 条文字链接
+      await p.evaluate(([mid]) => window.__mindlink.jumpTo(mid, 'ea'), [mapId]);
+      await p.waitForFunction(() => window.__mindlink?.state?.selectedNodeId === 'ea', { timeout: 6000, polling: 100 });
+      await p.waitForFunction(() => document.querySelectorAll('#outLinks .link-row').length === 3 && document.querySelectorAll('#map .me-tpc .ml-ilink[data-ml-link]').length >= 3, { timeout: 6000, polling: 100 });
+      // 2) 改第一行文字（整行改写成完全不同的话）：三行链接都保留
+      const newLine1 = '时间滑块:管理关键帧';
+      await e2eEditNodeText(p, mapId, 'ea', [newLine1, line2, line3].join('\n'));
+      let ea = await nodeOf('ea');
+      assert(ea.topic === [newLine1, line2, line3].join('\n'), '服务端 topic 应为编辑后的文字：' + JSON.stringify(ea.topic));
+      let lr = linkRuns(ea);
+      assert(lr.length === 3, '改第一行文字后应保留 3 个行内链接：' + JSON.stringify(ea.rich));
+      assert(lr[0].l === l1 && lr[0].t === newLine1, '第一行链接应保留原链接目标且文字跟随改写：' + JSON.stringify(lr[0]));
+      assert(lr[1].l === l2 && lr[1].t === line2 && lr[2].l === l3 && lr[2].t === line3, '其它两行链接不应受影响：' + JSON.stringify(lr));
+      // 3) 改第三行里的个别字（「控制实际渲染帧率」→「控制帧率」）：第三行链接仍在
+      const newLine3 = 'Playspeed模式:控制帧率';
+      await e2eEditNodeText(p, mapId, 'ea', [newLine1, line2, newLine3].join('\n'));
+      ea = await nodeOf('ea');
+      lr = linkRuns(ea);
+      assert(lr.length === 3 && lr[2].l === l3 && lr[2].t === newLine3, '改链接文字里的部分字应保留链接：' + JSON.stringify(lr));
+      assert(lr[0].l === l1 && lr[1].l === l2, '前两行链接应保持：' + JSON.stringify(lr));
+      // 4) 把第二行整行改成完全不同的文字（「回放:调节播放速度」）：第二行链接仍保留
+      const newLine2 = '回放:调节播放速度';
+      await e2eEditNodeText(p, mapId, 'ea', [newLine1, newLine2, newLine3].join('\n'));
+      ea = await nodeOf('ea');
+      lr = linkRuns(ea);
+      assert(lr.length === 3 && lr[1].l === l2 && lr[1].t === newLine2, '整行重写链接文字应保留原链接：' + JSON.stringify(lr));
+      assert(lr[0].l === l1 && lr[2].l === l3, '其它行链接应保持：' + JSON.stringify(lr));
+      // 页面节点文字渲染仍有 3 个可点击文字链接、出链仍 3 条且显示新文字
+      const domInfo = await p.evaluate(() => {
+        const el = [...document.querySelectorAll('#map .me-tpc')].find((x) => x.nodeObj?.id === 'ea');
+        return {
+          links: [...(el?.querySelectorAll('.ml-ilink[data-ml-link]') || [])].map((a) => a.dataset.mlLink),
+          out: [...document.querySelectorAll('#outLinks .link-row .lr-name')].map((x) => x.textContent),
+        };
+      });
+      assert(domInfo.links.length === 3 && domInfo.links[0] === l1 && domInfo.links[1] === l2 && domInfo.links[2] === l3, '编辑后节点正文渲染应仍为 3 个文字链接：' + JSON.stringify(domInfo));
+      assert(domInfo.out.length === 3 && domInfo.out.some((t) => t.includes(newLine2)), '出链列表应显示改写后的文字链接：' + JSON.stringify(domInfo.out));
+      // 5) 行内资源（r 标记 + 加粗）：在文字里加字、并把资源文字本身改掉，资源标记与加粗都保留
+      await e2eEditNodeText(p, mapId, 'ec', '参考 规范文档.pdf 的详细说明');
+      let ec = await nodeOf('ec');
+      let resRun = runsOf(ec).find((r) => r.r === 'res1');
+      assert(resRun && resRun.t === '规范文档.pdf' && resRun.b === true, '加字后行内资源标记与加粗应保留：' + JSON.stringify(ec.rich));
+      await e2eEditNodeText(p, mapId, 'ec', '参考 设计规范.pdf 的详细说明');
+      ec = await nodeOf('ec');
+      resRun = runsOf(ec).find((r) => r.r === 'res1');
+      assert(resRun && resRun.b === true, '改写资源文字后资源标记与加粗应保留：' + JSON.stringify(ec.rich));
+      assert(ec.topic === '参考 设计规范.pdf 的详细说明' && resRun.t === '设计规范.pdf', '资源文字应随编辑更新：' + JSON.stringify({ topic: ec.topic, runs: ec.rich }));
+      // 6) 文字撤销仍带资源：撤销最后一次编辑 → ec 回到上一版文字且资源标记仍在
+      await p.keyboard.down('Control'); await p.keyboard.press('z'); await p.keyboard.up('Control');
+      await sleep(1300);
+      ec = await nodeOf('ec');
+      assert(ec.topic === '参考 规范文档.pdf 的详细说明' && runsOf(ec).some((r) => r.r === 'res1'), 'Ctrl+Z 撤销后应回到上一版文字且资源标记保留：' + JSON.stringify(ec));
+      assert(perr.length === 0, '编辑保留链接测试页报错：' + perr.slice(0, 2).join(' | '));
+      return `改第一行文字保留 3 个链接 ✓ · 改链接内个别字保留链接 ✓ · 整行重写链接文字保留链接 ✓ · 正文渲染 / 出链显示新文字 ✓ · 行内资源加字 / 改资源文字保留 r + 加粗 ✓ · Ctrl+Z 撤销仍带资源 ✓`;
+    } finally {
       await p?.evaluate(() => { try { localStorage.removeItem('weave.readPositions.v1'); } catch { /* ignore */ } }).catch(() => {});
       await p?.close().catch(() => {});
       await mutApi('/api/maps/' + mapId, { method: 'DELETE' }).catch(() => {});
