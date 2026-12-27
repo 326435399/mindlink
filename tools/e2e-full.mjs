@@ -9626,6 +9626,176 @@ async function main() {
     }
   });
 
+  await step('C84', '结构编辑撤销：删除节点 / 拖动换父节点 / 移除链接（节点链接含双向与 URL 链接）都能 Ctrl+Z 撤销、Ctrl+Y 重做；删除节点撤销后子树、原顺序与相关链接恢复', async () => {
+    const m = await mutApi('/api/maps', jsonOpt('POST', { title: '结构撤销测试图', folder: '' }));
+    const mapId = m.id;
+    let p = null;
+    try {
+      const putData = (extraLinks = {}) => mutApi('/api/maps/' + mapId, jsonOpt('PUT', {
+        title: '结构撤销测试图',
+        data: { nodeData: { id: 'ur', topic: '结构根', expanded: true, children: [
+          { id: 'ua', topic: '结构 A 节点' },
+          { id: 'ub', topic: '结构 B 节点', expanded: true, children: [{ id: 'ub1', topic: '结构 B 子节点' }] },
+          { id: 'uc', topic: '结构 C 节点' },
+        ] }, direction: 1 },
+        links: { ua: [{ to: `${mapId}:ub1` }, { url: 'https://example.org', label: '示例网页' }], ub1: [{ to: `${mapId}:ua` }], ...extraLinks },
+      }));
+      await putData();
+      p = await browser.newPage();
+      const perr = [];
+      p.on('pageerror', (e) => perr.push(String(e.message || e)));
+      await p.setViewport({ width: 1440, height: 900 });
+      await p.goto(`${mutBase}/?mapId=${mapId}`, { waitUntil: 'domcontentloaded' });
+      await p.evaluate(() => { try { localStorage.removeItem('weave.readPositions.v1'); } catch { /* ignore */ } });
+      await p.reload({ waitUntil: 'domcontentloaded' });
+      await waitUntilReady(p, 5);
+      const boxOfId = (id) => p.evaluate((nid) => {
+        const el = [...document.querySelectorAll('#map .me-tpc')].find((x) => x.nodeObj?.id === nid);
+        if (!el) return null;
+        const r = el.getBoundingClientRect();
+        return { x: r.left, y: r.top, w: r.width, h: r.height, cx: r.left + r.width / 2, cy: r.top + r.height / 2 };
+      }, id);
+      const hasDom = (id) => p.evaluate((nid) => [...document.querySelectorAll('#map .me-tpc')].some((x) => x.nodeObj?.id === nid), id);
+      const tree = () => p.evaluate(() => window.__mindlink.mind.getData().nodeData);
+      const parentOf = async (id) => {
+        const root = await tree();
+        const walk = (n, par) => {
+          if (String(n.id) === id) return par ? String(par.id) : '';
+          for (const c of n.children || []) { const r = walk(c, n); if (r !== undefined) return r; }
+          return undefined;
+        };
+        return walk(root, null);
+      };
+      const rootKids = async () => (await tree()).children.map((c) => c.id);
+      const pressUndo = async () => { await p.keyboard.down('Control'); await p.keyboard.press('z'); await p.keyboard.up('Control'); };
+      const pressRedo = async () => { await p.keyboard.down('Control'); await p.keyboard.press('y'); await p.keyboard.up('Control'); };
+      const toastText = () => p.evaluate(() => document.getElementById('toast')?.textContent || '');
+      const getLinks = async () => (await mutApi('/api/maps/' + mapId)).links || {};
+
+      // 1) 删除节点 → Ctrl+Z 恢复（原顺序 / 选中）→ Ctrl+Y 重做 → Ctrl+Z 再恢复
+      const uc = await boxOfId('uc');
+      assert(uc, '找不到 uc 节点');
+      await p.mouse.click(uc.cx, uc.cy);
+      await sleep(280);
+      await p.keyboard.press('Delete');
+      await p.waitForFunction(() => ![...document.querySelectorAll('#map .me-tpc')].some((x) => x.nodeObj?.id === 'uc'), { timeout: 5000, polling: 100 });
+      await sleep(350);
+      assert(/已删除节点（Ctrl\+Z 可撤销）/.test(await toastText()), '删除节点后应提示可撤销：' + (await toastText()));
+      await pressUndo();
+      await p.waitForFunction(() => [...document.querySelectorAll('#map .me-tpc')].some((x) => x.nodeObj?.id === 'uc'), { timeout: 8000, polling: 100 });
+      await sleep(500);
+      assert(/已撤销：删除节点/.test(await toastText()), '撤销删除应提示：' + (await toastText()));
+      const kidsAfterUndo = await rootKids();
+      assert(JSON.stringify(kidsAfterUndo) === JSON.stringify(['ua', 'ub', 'uc']), '撤销删除后节点应回到原位置（顺序不变）：' + JSON.stringify(kidsAfterUndo));
+      assert((await p.evaluate(() => window.__mindlink.state.selectedNodeId)) === 'uc', '撤销恢复后应选中恢复的节点：' + (await p.evaluate(() => window.__mindlink.state.selectedNodeId)));
+      await sleep(900);
+      let rec = await mutApi('/api/maps/' + mapId);
+      assert(JSON.stringify(rec.data.nodeData.children.map((c) => c.id)) === JSON.stringify(['ua', 'ub', 'uc']), '撤销恢复应已保存到服务端：' + JSON.stringify(rec.data.nodeData.children.map((c) => c.id)));
+      await pressRedo();
+      await p.waitForFunction(() => ![...document.querySelectorAll('#map .me-tpc')].some((x) => x.nodeObj?.id === 'uc'), { timeout: 8000, polling: 100 });
+      await sleep(400);
+      assert(/已重做：删除节点/.test(await toastText()), '重做删除应提示：' + (await toastText()));
+      await sleep(800);
+      rec = await mutApi('/api/maps/' + mapId);
+      assert(!rec.data.nodeData.children.some((c) => c.id === 'uc'), '重做删除应再次删除节点并保存：' + JSON.stringify(rec.data.nodeData.children.map((c) => c.id)));
+      await pressUndo();
+      await p.waitForFunction(() => [...document.querySelectorAll('#map .me-tpc')].some((x) => x.nodeObj?.id === 'uc'), { timeout: 8000, polling: 100 });
+      await sleep(1100);
+
+      // 2) 删除带子树与链接的节点 ub → 撤销后子树、顺序、双向链接（同图 / 跨图入链）恢复
+      const ub = await boxOfId('ub');
+      await p.mouse.click(ub.cx, ub.cy);
+      await sleep(280);
+      await p.keyboard.press('Delete');
+      await p.waitForFunction(() => ![...document.querySelectorAll('#map .me-tpc')].some((x) => x.nodeObj?.id === 'ub'), { timeout: 5000, polling: 100 });
+      await sleep(1300); // 等保存（服务端 pruneIncoming 会清掉其它节点指向被删子树的链接）
+      let linksBefore = await getLinks();
+      assert(!(linksBefore['ua'] || []).some((l) => l.to === `${mapId}:ub1`), '删除 ub 保存后服务端应清掉指向 ub1 的链接：' + JSON.stringify(linksBefore['ua']));
+      await pressUndo();
+      await p.waitForFunction(() => [...document.querySelectorAll('#map .me-tpc')].some((x) => x.nodeObj?.id === 'ub') && [...document.querySelectorAll('#map .me-tpc')].some((x) => x.nodeObj?.id === 'ub1'), { timeout: 12000, polling: 100 });
+      await p.waitForFunction((mid) => {
+        const lk = window.__mindlink.state.links || {};
+        return (lk.ua || []).some((l) => l.to === `${mid}:ub1`);
+      }, { timeout: 8000, polling: 100 }, mapId);
+      await sleep(1600); // 等撤销里的 API / saveNow 完成
+      const kidsAfterUb = await rootKids();
+      assert(JSON.stringify(kidsAfterUb) === JSON.stringify(['ua', 'ub', 'uc']), '撤销删除 ub 后应回原位置：' + JSON.stringify(kidsAfterUb));
+      const ubNode = (await tree()).children.find((c) => c.id === 'ub');
+      assert(ubNode?.children?.[0]?.id === 'ub1', '撤销后 ub 的子树应一起恢复：' + JSON.stringify(ubNode?.children?.map((c) => c.id)));
+      linksBefore = await getLinks();
+      assert((linksBefore['ua'] || []).some((l) => l.to === `${mapId}:ub1`), '撤销删除应恢复 ua → ub1 的链接：' + JSON.stringify(linksBefore['ua']));
+      assert((linksBefore['ub1'] || []).some((l) => l.to === `${mapId}:ua`), '撤销删除应恢复 ub1 → ua 的反向链接：' + JSON.stringify(linksBefore['ub1']));
+      assert((linksBefore['ua'] || []).some((l) => l.url === 'https://example.org'), '撤销删除不应丢失 ua 的 URL 链接：' + JSON.stringify(linksBefore['ua']));
+
+      // 3) 拖动换父节点 → Ctrl+Z 回原父子与顺序 → Ctrl+Y 重做
+      await p.evaluate((mid) => window.__mindlink.jumpTo(mid, 'ua'), mapId);
+      await sleep(550);
+      const aBox = await boxOfId('ua');
+      const bBox = await boxOfId('ub');
+      await p.mouse.move(aBox.x + 3, aBox.cy);
+      await p.mouse.down();
+      await p.mouse.move(bBox.cx, bBox.cy, { steps: 10 });
+      await sleep(140);
+      await p.mouse.up();
+      await sleep(700);
+      assert((await parentOf('ua')) === 'ub', '拖动后 ua 应成为 ub 的子节点：' + (await parentOf('ua')));
+      assert(/已移动节点（Ctrl\+Z 可撤销）/.test(await toastText()), '拖动移动后应提示可撤销：' + (await toastText()));
+      await pressUndo();
+      await sleep(900);
+      assert((await parentOf('ua')) === 'ur', '撤销移动后 ua 应回到根下：' + (await parentOf('ua')));
+      assert(JSON.stringify(await rootKids()) === JSON.stringify(['ua', 'ub', 'uc']), '撤销移动后顺序应恢复：' + JSON.stringify(await rootKids()));
+      assert(/已撤销：移动节点/.test(await toastText()), '撤销移动应提示：' + (await toastText()));
+      await pressRedo();
+      await sleep(700);
+      assert((await parentOf('ua')) === 'ub', '重做移动后 ua 应再次成为 ub 的子节点：' + (await parentOf('ua')));
+      await pressUndo();
+      await sleep(800);
+      assert((await parentOf('ua')) === 'ur', '再次撤销移动后 ua 应回到根下：' + (await parentOf('ua')));
+      await sleep(600);
+
+      // 4) 移除链接（节点链接）→ Ctrl+Z 恢复双向；移除 URL 链接 → Ctrl+Z 恢复
+      await p.evaluate((mid) => window.__mindlink.jumpTo(mid, 'ua'), mapId);
+      await p.waitForFunction(() => window.__mindlink?.state?.selectedNodeId === 'ua', { timeout: 5000, polling: 100 });
+      await p.waitForFunction(() => [...document.querySelectorAll('#outLinks .link-row')].length >= 2, { timeout: 5000, polling: 100 });
+      await sleep(300);
+      // 节点链接行（结构 B 子节点）→ 点 ×
+      await p.evaluate(() => {
+        const row = [...document.querySelectorAll('#outLinks .link-row')].find((r) => /结构 B 子节点/.test(r.querySelector('.lr-name')?.textContent || ''));
+        row?.querySelector('.lr-x')?.click();
+      });
+      await p.waitForFunction((mid) => !((window.__mindlink.state.links || {}).ua || []).some((l) => l.to === `${mid}:ub1`), { timeout: 8000, polling: 100 }, mapId);
+      await sleep(500);
+      assert(/Ctrl\+Z 可撤销/.test(await toastText()), '移除链接后应提示可撤销：' + (await toastText()));
+      let lks = await getLinks();
+      assert(!(lks['ua'] || []).some((l) => l.to === `${mapId}:ub1`), '移除节点链接后服务端不应再有该链接：' + JSON.stringify(lks['ua']));
+      await pressUndo();
+      await p.waitForFunction((mid) => ((window.__mindlink.state.links || {}).ua || []).some((l) => l.to === `${mid}:ub1`), { timeout: 10000, polling: 100 }, mapId);
+      await sleep(1300);
+      assert(/已撤销：移除链接/.test(await toastText()), '撤销移除链接应提示：' + (await toastText()));
+      lks = await getLinks();
+      assert((lks['ua'] || []).some((l) => l.to === `${mapId}:ub1`) && (lks['ub1'] || []).some((l) => l.to === `${mapId}:ua`), '撤销移除链接应恢复双向链接：' + JSON.stringify({ ua: lks['ua'], ub1: lks['ub1'] }));
+      // URL 链接行（示例网页）→ 点 ×
+      await p.waitForFunction(() => [...document.querySelectorAll('#outLinks .link-row')].some((r) => /示例网页/.test(r.querySelector('.lr-name')?.textContent || '')), { timeout: 5000, polling: 100 });
+      await p.evaluate(() => {
+        const row = [...document.querySelectorAll('#outLinks .link-row')].find((r) => /示例网页/.test(r.querySelector('.lr-name')?.textContent || ''));
+        row?.querySelector('.lr-x')?.click();
+      });
+      await p.waitForFunction(() => !((window.__mindlink.state.links || {}).ua || []).some((l) => l.url === 'https://example.org'), { timeout: 6000, polling: 100 });
+      await sleep(300);
+      await pressUndo();
+      await p.waitForFunction(() => ((window.__mindlink.state.links || {}).ua || []).some((l) => l.url === 'https://example.org'), { timeout: 6000, polling: 100 });
+      await sleep(900);
+      lks = await getLinks();
+      assert((lks['ua'] || []).some((l) => l.url === 'https://example.org'), '撤销移除 URL 链接应恢复并保存：' + JSON.stringify(lks['ua']));
+      assert(perr.length === 0, '结构撤销测试页报错：' + perr.slice(0, 2).join(' | '));
+      return '删除节点撤销（原顺序/选中恢复）✓ · 重做删除 ✓ · 删除带子树+链接节点撤销（子树/同图与反向链接/URL 保留）✓ · 拖动移动撤销并重做 ✓ · 移除节点链接 / URL 链接撤销恢复 ✓';
+    } finally {
+      await p?.evaluate(() => { try { localStorage.removeItem('weave.readPositions.v1'); } catch { /* ignore */ } }).catch(() => {});
+      await p?.close().catch(() => {});
+      await mutApi('/api/maps/' + mapId, { method: 'DELETE' }).catch(() => {});
+    }
+  });
+
   beginGroup('D. 真实库只读：Maya汇总 媒体卡片与文档预览（浏览器）');
   await step('D1', '真实 Maya汇总：文档单元格 / 视频卡片 / 图片节点渲染', async () => {
     const mediaMapMeta = pick('', 'Maya汇总');

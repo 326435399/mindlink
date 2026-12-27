@@ -2903,11 +2903,43 @@ async function mountMind(data) {
     scaleMax: 2.4,
     overflowHidden: false,
     // 关掉库内置的「整图快照」撤销：它会连同直接改 nodeObj 的资源 / 标签一起回滚，而且每次操作都克隆整图。
-    // 节点文字的撤销 / 重做由应用自己维护轻量文字栈（Ctrl+Z / Ctrl+Y）。
+    // 节点文字的撤销 / 重做由应用自己维护轻量文字栈（Ctrl+Z / Ctrl+Y）；
+    // 结构编辑（删除节点 / 拖动换父节点 / 移除链接）由轻量结构撤销栈维护（见 undoStructEdit）。
     allowUndo: false,
+    before: {
+      removeNodes(tpcs) { recordBeforeRemove(tpcs); return true; },
+      moveNodesIn(from) { recordBeforeMove(from); return true; },
+      moveNodesBefore(from) { recordBeforeMove(from); return true; },
+      moveNodesAfter(from) { recordBeforeMove(from); return true; },
+    },
   });
   installCanvasView();
   mind.bus.addListener('operation', (op) => {
+    // 结构编辑（删除节点 / 拖动换父节点）：记入结构撤销栈，Ctrl+Z / Ctrl+Y 可撤销 / 重做（撤销 / 重做执行期间不再记录）
+    if (!structReversing) {
+      if (op?.name === 'removeNodes') {
+        const ctx = pendingRemoveCtx;
+        pendingRemoveCtx = null;
+        if (ctx && ctx.mapId === state.currentMapId && ctx.items.length) {
+          const entry = { type: 'removeNodes', mapId: ctx.mapId, items: ctx.items, label: '删除节点', at: Date.now() };
+          entry.links = collectSubtreeLinks(entry.items);
+          entry.urlLinks = collectSubtreeUrlLinks(entry.items);
+          pushStructUndo(entry);
+          toast('已删除节点（Ctrl+Z 可撤销）', 2200);
+        }
+      } else if (op?.name === 'moveNodesIn' || op?.name === 'moveNodesBefore' || op?.name === 'moveNodesAfter') {
+        const ctx = pendingMoveCtx;
+        pendingMoveCtx = null;
+        if (ctx && ctx.mapId === state.currentMapId && ctx.items.length) {
+          pushStructUndo({ type: 'moveNodes', mapId: ctx.mapId, items: ctx.items, destinationId: String(op.destination?.id || ''), mode: op.name, label: '移动节点', at: Date.now() });
+          toast('已移动节点（Ctrl+Z 可撤销）', 2200);
+        }
+      } else if (op?.name !== 'beginEdit' && op?.name !== 'finishEdit' && op?.name !== 'reshapeNode') {
+        // 其它操作（新增节点 / 粘贴副本等）不配对 before 记录：清掉可能残留的上下文
+        pendingRemoveCtx = null;
+        pendingMoveCtx = null;
+      }
+    }
     // 正在编辑节点文字时，先别用富文本渲染覆盖编辑器
     if (op?.name === 'beginEdit') {
       if (op.target?.id) {
@@ -9114,25 +9146,40 @@ async function linkSelectedNodeToPeer() {
   if (res?.ok) applyHyperLinks(nodeId);
 }
 
-async function removeLink(nodeId, link) {
+async function removeLink(nodeId, link, opts = {}) {
+  const mapId = state.currentMapId;
+  const richBefore = (() => {
+    const node = findNodeElement(nodeId)?.nodeObj;
+    return Array.isArray(node?.rich) ? JSON.parse(JSON.stringify(node.rich)) : null;
+  })();
   if (link?.type === 'node' && link.mapId && link.nodeId) {
-    if (!state.currentMapId) return;
+    if (!mapId) return false;
     try {
       await flushSave();
       await api('/api/links/remove', jsonOptions('POST', {
-        from: { mapId: state.currentMapId, nodeId },
+        from: { mapId, nodeId },
         to: { mapId: link.mapId, nodeId: link.nodeId },
       }));
-      await reloadCurrentMapFromServer(state.currentMapId, { preserveView: true });
-      toast('已移除链接（含双向条目与行内链接标记）');
+      await reloadCurrentMapFromServer(mapId, { preserveView: true });
+      if (!structReversing) {
+        pushStructUndo({
+          type: 'unlink', sub: 'node', mapId, nodeId,
+          link: { type: 'node', mapId: link.mapId, nodeId: link.nodeId, label: link.label || '' },
+          richBefore, label: '移除链接', at: Date.now(),
+        });
+        toast('已移除链接（含双向条目与行内链接标记；Ctrl+Z 可撤销）');
+      } else if (!opts.silent) {
+        toast('已移除链接（含双向条目与行内链接标记）');
+      }
+      return true;
     } catch (err) {
       toast('移除链接失败：' + err.message);
+      return false;
     }
-    return;
   }
   const list = state.links[nodeId] || [];
   const idx = list.findIndex((l) => (link.type === 'url' ? l.url === link.url : l.to === link.to));
-  if (idx < 0) return;
+  if (idx < 0) return false;
   const entry = list[idx];
   list.splice(idx, 1);
   if (!list.length) delete state.links[nodeId];
@@ -9148,7 +9195,16 @@ async function removeLink(nodeId, link) {
   scheduleApply();
   await saveNow();
   renderInspector();
-  toast('已移除链接');
+  if (!structReversing) {
+    pushStructUndo({
+      type: 'unlink', sub: 'entry', mapId, nodeId,
+      entry: JSON.parse(JSON.stringify(entry)), richBefore, label: '移除链接', at: Date.now(),
+    });
+    toast('已移除链接（Ctrl+Z 可撤销）');
+  } else if (!opts.silent) {
+    toast('已移除链接');
+  }
+  return true;
 }
 
 // ---------------- 全局搜索下拉 ----------------
@@ -13409,6 +13465,11 @@ function clearTextUndoHistory() {
   textUndoStack = [];
   textRedoStack = [];
   pendingTextEdit = null;
+  // 结构撤销栈跟文字栈一样按知识图谱隔离：切图后清空
+  structUndoStack = [];
+  structRedoStack = [];
+  pendingRemoveCtx = null;
+  pendingMoveCtx = null;
 }
 function pushTextUndo(entry) {
   if (!entry || sameNodeText(entry.before, entry.after)) return;
@@ -13439,6 +13500,330 @@ function restoreNodeTextSnapshot(nodeId, snap) {
   syncImageResizer();
   if (state.selectedNodeId === nodeId) renderInspector();
   scheduleSave();
+  return true;
+}
+// ---------------- 结构编辑撤销 / 重做（删除节点 / 拖动换父节点 / 移除链接；Ctrl+Z / Ctrl+Y） ----------------
+// 文字撤销优先；没有文字可撤销时撤销结构编辑；都没有才回退历史跳转。
+// 与文字栈一样：切换知识图谱时清空；撤销失败（节点 / 位置已变化）不会误改，可回退历史版本。
+const STRUCT_UNDO_LIMIT = 20;
+let structUndoStack = [];
+let structRedoStack = [];
+let structReversing = false;
+let pendingRemoveCtx = null;
+let pendingMoveCtx = null;
+
+function cloneNodeForUndo(node) {
+  return JSON.parse(JSON.stringify(node, (k, v) => (k === 'parent' ? undefined : v)));
+}
+function collectTreeIds(node, out = []) {
+  if (!node) return out;
+  out.push(String(node.id));
+  for (const c of node.children || []) collectTreeIds(c, out);
+  return out;
+}
+function recordBeforeRemove(tpcs) {
+  if (structReversing) return true;
+  pendingRemoveCtx = null;
+  const list = Array.isArray(tpcs) ? tpcs : [];
+  const listIds = new Set(list.map((el) => (el?.nodeObj?.id != null ? String(el.nodeObj.id) : '')).filter(Boolean));
+  const items = [];
+  for (const el of list) {
+    const node = el?.nodeObj;
+    if (!node) continue;
+    const parent = node.parent;
+    if (!parent) continue;
+    // 父子同时在删除列表：父节点的克隆已含整棵子树，跳过子节点避免重复恢复
+    let anc = parent;
+    let parentInList = false;
+    while (anc) {
+      if (listIds.has(String(anc.id))) { parentInList = true; break; }
+      anc = anc.parent;
+    }
+    if (parentInList) continue;
+    const index = Array.isArray(parent.children) ? parent.children.indexOf(node) : -1;
+    items.push({ data: cloneNodeForUndo(node), parentId: String(parent.id), index: index >= 0 ? index : 0 });
+  }
+  pendingRemoveCtx = items.length ? { mapId: state.currentMapId, items } : null;
+  return true;
+}
+function recordBeforeMove(fromEls) {
+  if (structReversing) return true;
+  pendingMoveCtx = null;
+  const items = [];
+  for (const el of Array.isArray(fromEls) ? fromEls : []) {
+    const node = el?.nodeObj;
+    const parent = node?.parent;
+    if (!node || !parent) continue;
+    const index = Array.isArray(parent.children) ? parent.children.indexOf(node) : -1;
+    items.push({ id: String(node.id), parentId: String(parent.id), index: index >= 0 ? index : 0 });
+  }
+  pendingMoveCtx = items.length ? { mapId: state.currentMapId, items } : null;
+  return true;
+}
+function pushStructUndo(entry) {
+  if (!entry || structReversing) return;
+  structUndoStack.push(entry);
+  if (structUndoStack.length > STRUCT_UNDO_LIMIT) structUndoStack.shift();
+  structRedoStack = [];
+}
+function collectSubtreeLinks(items) {
+  const mapId = state.currentMapId;
+  const ids = new Set();
+  for (const it of items) for (const id of collectTreeIds(it.data)) ids.add(id);
+  const links = [];
+  const seen = new Set();
+  const add = (fromMapId, fromNodeId, toMapId, toNodeId) => {
+    if (!fromMapId || !fromNodeId || !toMapId || !toNodeId) return;
+    if (fromMapId === toMapId && fromNodeId === toNodeId) return;
+    const key = `${fromMapId}:${fromNodeId}>${toMapId}:${toNodeId}`;
+    if (seen.has(key)) return;
+    seen.add(key);
+    links.push({ fromMapId, fromNodeId, toMapId, toNodeId });
+  };
+  for (const src of ids) {
+    for (const l of state.links?.[src] || []) {
+      if (typeof l?.to !== 'string') continue;
+      const sep = l.to.indexOf(':');
+      if (sep <= 0) continue;
+      add(mapId, src, l.to.slice(0, sep), l.to.slice(sep + 1));
+    }
+  }
+  for (const [src, arr] of Object.entries(state.links || {})) {
+    if (ids.has(src) || !Array.isArray(arr)) continue;
+    for (const l of arr) {
+      if (typeof l?.to !== 'string') continue;
+      const sep = l.to.indexOf(':');
+      if (sep <= 0) continue;
+      const tm = l.to.slice(0, sep);
+      const tn = l.to.slice(sep + 1);
+      if (tm === mapId && ids.has(tn)) add(mapId, src, mapId, tn);
+    }
+  }
+  for (const tid of ids) {
+    const inc = state.incomingLinks?.[tid];
+    if (!Array.isArray(inc)) continue;
+    for (const b of inc) {
+      if (!b?.mapId || !b?.nodeId) continue;
+      add(String(b.mapId), String(b.nodeId), mapId, tid);
+    }
+  }
+  return links;
+}
+function collectSubtreeUrlLinks(items) {
+  const out = [];
+  for (const it of items) {
+    for (const id of collectTreeIds(it.data)) {
+      for (const l of state.links?.[id] || []) {
+        if (typeof l?.url === 'string' && l.url) out.push({ source: id, entry: JSON.parse(JSON.stringify(l)) });
+      }
+    }
+  }
+  return out;
+}
+async function undoRemoveNodes(entry) {
+  const byParent = new Map();
+  for (const it of entry.items) {
+    if (!byParent.has(it.parentId)) byParent.set(it.parentId, []);
+    byParent.get(it.parentId).push(it);
+  }
+  let any = false;
+  let failed = 0;
+  for (const [parentId, list] of byParent) {
+    const parentEl = findNodeElement(parentId);
+    if (!parentEl) { failed += list.length; continue; }
+    if (parentEl.nodeObj && parentEl.nodeObj.expanded === false) {
+      try { mind.expandNode(parentEl, true, { silent: true }); } catch { /* ignore */ }
+    }
+    list.sort((a, b) => b.index - a.index); // 同父内从后往前插回，保持原顺序
+    for (const it of list) {
+      const data = cloneNodeForUndo(it.data);
+      const kids = parentEl.nodeObj?.children || [];
+      let inserted = false;
+      if (it.index < kids.length) {
+        const refEl = findNodeElement(String(kids[it.index].id));
+        if (refEl) {
+          try { mind.insertSibling('before', refEl, data); inserted = true; } catch (err) { console.warn('[weave] 恢复节点插入失败', err); }
+        }
+      }
+      if (!inserted) {
+        try { mind.addChild(parentEl, data); inserted = true; } catch (err) { console.warn('[weave] 恢复节点追加失败', err); }
+      }
+      if (inserted) any = true; else failed += 1;
+    }
+  }
+  if (!any) return false;
+  // 恢复节点带来的链接（同图 / 跨图 / 双向；URL 链接）
+  const restoredIds = [];
+  for (const it of entry.items) collectTreeIds(it.data, restoredIds);
+  // 先把恢复的节点写盘：服务端 /api/links 要能找到刚恢复的节点，否则重建链接会 404
+  try { await saveNow(); } catch { /* ignore */ }
+  try {
+    for (const l of entry.links || []) {
+      try {
+        await api('/api/links', jsonOptions('POST', { from: { mapId: l.fromMapId, nodeId: l.fromNodeId }, to: { mapId: l.toMapId, nodeId: l.toNodeId } }));
+      } catch { /* 目标可能已被删：跳过 */ }
+    }
+    await refreshCurrentLinksFromServer();
+    for (const u of entry.urlLinks || []) {
+      if (!u?.source || !u?.entry) continue;
+      const arr = Array.isArray(state.links[u.source]) ? state.links[u.source] : [];
+      if (!arr.some((l) => l?.url === u.entry.url)) { arr.push({ ...u.entry }); state.links[u.source] = arr; }
+    }
+    for (const id of restoredIds) { try { applyHyperLinks(id); } catch { /* ignore */ } }
+    await saveNow();
+    try { applyNodeEnhancements(); } catch { /* ignore */ }
+  } catch { /* 链接恢复失败不影响节点恢复 */ }
+  // 选中第一棵恢复的顶层节点并确保在视野内
+  const firstId = String(entry.items[0]?.data?.id || '');
+  const firstEl = firstId ? findNodeElement(firstId) : null;
+  if (firstEl) {
+    try { selectTpc(firstEl); ensureNodeInView(firstEl); } catch { /* ignore */ }
+  }
+  return failed === 0 || any;
+}
+function undoMoveNodes(entry) {
+  const items = entry.items.slice().sort((a, b) => a.index - b.index);
+  let any = false;
+  for (const it of items) {
+    const nodeEl = findNodeElement(it.id);
+    const parentEl = findNodeElement(it.parentId);
+    if (!nodeEl || !parentEl) continue;
+    if (parentEl.nodeObj && parentEl.nodeObj.expanded === false) {
+      try { mind.expandNode(parentEl, true, { silent: true }); } catch { /* ignore */ }
+    }
+    const kids = (parentEl.nodeObj?.children || []).filter((c) => String(c.id) !== String(it.id));
+    let placed = false;
+    if (it.index < kids.length) {
+      const refEl = findNodeElement(String(kids[it.index].id));
+      if (refEl) { try { placed = Boolean(mind.moveNodesBefore([nodeEl], refEl)); } catch { placed = false; } }
+    }
+    if (!placed) { try { mind.moveNodesIn([nodeEl], parentEl); any = true; } catch { /* ignore */ } } else any = true;
+    try { const el = findNodeElement(it.id); if (el) selectTpc(el); } catch { /* ignore */ }
+  }
+  return any;
+}
+async function applyUnlinkUndo(entry) {
+  if (entry.sub === 'node') {
+    try {
+      await api('/api/links', jsonOptions('POST', { from: { mapId: entry.mapId, nodeId: entry.nodeId }, to: { mapId: entry.link.mapId, nodeId: entry.link.nodeId } }));
+    } catch { return false; }
+    await reloadCurrentMapFromServer(entry.mapId, { preserveView: true });
+    const el = findNodeElement(entry.nodeId);
+    if (el?.nodeObj) {
+      if (entry.richBefore) el.nodeObj.rich = JSON.parse(JSON.stringify(entry.richBefore));
+      try { applyHyperLinks(entry.nodeId); } catch { /* ignore */ }
+      scheduleApply();
+      await saveNow();
+    }
+    return true;
+  }
+  const node = findNodeElement(entry.nodeId)?.nodeObj;
+  if (!node) return false;
+  const list = Array.isArray(state.links[entry.nodeId]) ? state.links[entry.nodeId] : [];
+  const dup = list.some((l) => (entry.entry?.url ? l?.url === entry.entry.url : entry.entry?.to && l?.to === entry.entry.to));
+  if (!dup && entry.entry) { list.push(JSON.parse(JSON.stringify(entry.entry))); state.links[entry.nodeId] = list; }
+  if (entry.richBefore) node.rich = JSON.parse(JSON.stringify(entry.richBefore));
+  else delete node.rich;
+  try { applyHyperLinks(entry.nodeId); } catch { /* ignore */ }
+  scheduleApply();
+  await saveNow();
+  return true;
+}
+async function redoRemoveNodes(entry) {
+  const els = [];
+  for (const it of entry.items) {
+    const el = findNodeElement(String(it.data?.id || ''));
+    if (el) els.push(el);
+  }
+  if (!els.length) return false;
+  await mind.removeNodes(els);
+  return true;
+}
+function redoMoveNodes(entry) {
+  const destEl = entry.destinationId ? findNodeElement(entry.destinationId) : null;
+  if (!destEl) return false;
+  const els = entry.items.map((it) => findNodeElement(it.id)).filter(Boolean);
+  if (!els.length) return false;
+  let ok = false;
+  try {
+    if (entry.mode === 'moveNodesIn') ok = Boolean(mind.moveNodesIn(els, destEl));
+    else if (entry.mode === 'moveNodesBefore') ok = Boolean(mind.moveNodesBefore(els, destEl));
+    else if (entry.mode === 'moveNodesAfter') ok = Boolean(mind.moveNodesAfter(els, destEl));
+  } catch { ok = false; }
+  return ok;
+}
+async function redoUnlinkEntry(entry) {
+  const spec = entry.sub === 'node'
+    ? { type: 'node', mapId: entry.link.mapId, nodeId: entry.link.nodeId, label: entry.link.label || '' }
+    : { type: 'url', url: entry.entry?.url || '' };
+  return (await removeLink(entry.nodeId, spec, { silent: true })) === true;
+}
+function undoStructEdit() {
+  const entry = structUndoStack.pop();
+  if (!entry) return false;
+  if (state.currentMapId !== entry.mapId) {
+    structUndoStack.push(entry);
+    toast('上一次结构编辑属于另一张知识图谱（切图后结构撤销已清空）；这里没有可撤销的结构操作', 2600);
+    return true;
+  }
+  structReversing = true;
+  (async () => {
+    let ok = false;
+    try {
+      if (entry.type === 'removeNodes') ok = await undoRemoveNodes(entry);
+      else if (entry.type === 'moveNodes') ok = undoMoveNodes(entry);
+      else if (entry.type === 'unlink') ok = await applyUnlinkUndo(entry);
+    } catch (err) {
+      console.warn('[weave] 结构撤销失败', err);
+      toast('撤销失败：' + (err?.message || err), 3000);
+    } finally {
+      structReversing = false;
+    }
+    if (ok) {
+      structRedoStack.push(entry);
+      if (structRedoStack.length > STRUCT_UNDO_LIMIT) structRedoStack.shift();
+      toast('已撤销：' + (entry.label || '结构编辑') + '（Ctrl+Y 可重做）', 2300);
+      try { renderInspector(); } catch { /* ignore */ }
+      scheduleSave();
+    } else {
+      structUndoStack.push(entry);
+      toast('撤销失败：节点或位置已变化，可回退到历史版本', 2800);
+    }
+  })();
+  return true;
+}
+function redoStructEdit() {
+  const entry = structRedoStack.pop();
+  if (!entry) return false;
+  if (state.currentMapId !== entry.mapId) {
+    structRedoStack.push(entry);
+    toast('上一次结构编辑属于另一张知识图谱（切图后结构重做已清空）', 2400);
+    return true;
+  }
+  structReversing = true;
+  (async () => {
+    let ok = false;
+    try {
+      if (entry.type === 'removeNodes') ok = await redoRemoveNodes(entry);
+      else if (entry.type === 'moveNodes') ok = redoMoveNodes(entry);
+      else if (entry.type === 'unlink') ok = await redoUnlinkEntry(entry);
+    } catch (err) {
+      console.warn('[weave] 结构重做失败', err);
+      toast('重做失败：' + (err?.message || err), 3000);
+    } finally {
+      structReversing = false;
+    }
+    if (ok) {
+      structUndoStack.push(entry);
+      if (structUndoStack.length > STRUCT_UNDO_LIMIT) structUndoStack.shift();
+      toast('已重做：' + (entry.label || '结构编辑'), 2200);
+      try { renderInspector(); } catch { /* ignore */ }
+      scheduleSave();
+    } else {
+      structRedoStack.push(entry);
+      toast('重做失败：节点或位置已变化', 2600);
+    }
+  })();
   return true;
 }
 function applyTextUndo(direction) {
@@ -13476,6 +13861,7 @@ function setupHistoryShortcuts() {
     e.stopImmediatePropagation();
     const forward = key === 'y' || (key === 'z' && e.shiftKey);
     if (applyTextUndo(forward ? 1 : -1)) return;
+    if (forward ? redoStructEdit() : undoStructEdit()) return;
     goHistory(forward ? 1 : -1);
   }, true);
 }
