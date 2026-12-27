@@ -167,12 +167,18 @@ body.docking-drag iframe { pointer-events: none; }
 .prompt-box .prompt-tip { font-size: 11px; color: var(--muted); line-height: 1.6; }
 
 /* ---------- 嵌入模式（面板 iframe 里的参考窗 / 说明 / 星空图谱） ---------- */
-body.embed #topbar { height: 44px; padding: 0 8px; gap: 6px; }
+body.embed { --topbar-h: 67px; }
+body.embed #topbar { height: auto; padding: 0; gap: 0; }
+body.embed #topbar .tb-row { padding: 0 8px; gap: 6px; }
+body.embed #topbar .tb-row-top { height: 36px; }
+body.embed #topbar .tb-row-bottom { height: 30px; }
+body.embed #topbar .tb-row-bottom .quick-bar { display: none; }
 body.embed #topbar .brand { font-size: 13px; }
-body.embed #topbar .btn { padding: 0 7px; font-size: 11.5px; height: 28px; }
+body.embed #topbar .btn { padding: 0 7px; font-size: 11.5px; height: 26px; }
 body.embed #topbar .actions { gap: 5px; }
-body.embed #searchInput { height: 28px; }
+body.embed #searchInput { height: 28px; padding-right: 56px; }
 body.embed .search-wrap { width: min(260px, 34vw); }
+body.embed .search-scope-btn { height: 22px; padding: 0 4px; }
 
 
 /* ---------- 资料窗口内容（图片 / 视频 / 文档 / 外链 / 知识图谱） ---------- */

@@ -1,6 +1,6 @@
 {
   "name": "weave",
-  "version": "0.22.1",
+  "version": "0.23.0",
   "description": "Weave：Windows 桌面版本地优先知识库（知识图谱 / 星空图谱），逻辑图式布局 + 双向链接 + 跨文件全局搜索 + 视频学习工具台",
   "type": "module",
   "private": true,

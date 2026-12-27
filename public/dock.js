@@ -675,7 +675,8 @@ export function createDock({
       break;
     }
     // 2) 拖到工作区边缘 → 整屏分割（左 / 右 / 上 / 下）
-    const EDGE = 92;
+    // 边缘停靠感应带：两排顶栏后画布顶部下移，阈值收窄一点，避免在画布中上部拖动浮窗时误触「停靠到上方」
+    const EDGE = 64;
     let side = null;
     if (cx - rootRect.left < EDGE) side = 'left';
     else if (rootRect.right - cx < EDGE) side = 'right';

@@ -44,6 +44,19 @@ const SEARCH_INDEX_VERSION = 7;
 const SEARCH_CACHE_MAX = 24;
 const SEARCH_HIT_LIMIT = 100;
 const SEARCH_FOLDER_HIT_LIMIT = 20;
+// 搜索范围（Ctrl+K 下方「搜索范围」勾选项）：节点标题/原文、备注、标签、别名、文件夹资源、网页链接、图谱名/分类
+const SEARCH_SCOPE_FIELDS = ['topic', 'note', 'tags', 'aliases', 'folder', 'link', 'map'];
+function normalizeSearchScopes(fields) {
+  if (fields === undefined || fields === null || fields === '') return null;
+  const list = Array.isArray(fields) ? fields : String(fields).split(',');
+  const set = new Set();
+  for (const raw of list) {
+    const k = String(raw || '').trim().toLowerCase();
+    if (SEARCH_SCOPE_FIELDS.includes(k)) set.add(k);
+  }
+  // 全部取消 / 无效字段 → 按全部范围处理（前端也不会允许全部取消）
+  return set.size ? set : null;
+}
 
 /** 快捷访问 / 文件夹卡片路径规范化（绝对路径；去两端引号，支持 file:// 链接） */
 function normalizeQuickPath(raw) {
@@ -1501,13 +1514,16 @@ export class Vault {
     const re = /\/assets\/([a-f0-9]{8,64}\.[a-z0-9]{2,5})/gi;
     let m;
     while ((m = re.exec(text))) seen.add(m[1]);
+    // 已经确认落进这张图 assets/ 的资源记在内存集合里：大图有几千个资源，每次保存都 existsSync 几千次很慢
+    if (!rec._assetLinkedSet) rec._assetLinkedSet = new Set();
     let created = 0;
     for (const name of seen) {
       const target = path.join(dir, name);
-      try { if (fs.existsSync(target)) continue; } catch { continue; }
+      if (rec._assetLinkedSet.has(target)) continue;
+      try { if (fs.existsSync(target)) { rec._assetLinkedSet.add(target); continue; } } catch { continue; }
       const src = this._findOtherAssetPath(name, target);
       if (!src) continue;
-      if (this._linkAssetInto(src, target)) created++;
+      if (this._linkAssetInto(src, target)) { created++; rec._assetLinkedSet.add(target); }
     }
     return created;
   }
@@ -1864,6 +1880,7 @@ export class Vault {
     this._pairCache = null;
     this._walkCache = new Map();
     this._linkVersion++;
+    this._wireCache = new Map();
     const foldersPath = path.join(this.dir, FOLDERS_FILE);
     if (fs.existsSync(foldersPath)) {
       try {
@@ -2448,22 +2465,19 @@ export class Vault {
 
   serialize(rec) {
     this._ensureBookmarks(rec);
+    // 紧凑 JSON：大图（2 万节点）从 46MB 降到 19.5MB，写盘 / 读取 / 历史快照 / 窗口同步都更快（仍为标准 .mind.json）
     return (
-      JSON.stringify(
-        {
-          version: 1,
-          id: rec.id,
-          title: rec.title,
-          folder: rec.folder || '',
-          createdAt: rec.createdAt,
-          updatedAt: rec.updatedAt,
-          data: rec.data,
-          links: rec.links,
-          bookmarks: rec.bookmarks || [],
-        },
-        null,
-        2
-      ) + '\n'
+      JSON.stringify({
+        version: 1,
+        id: rec.id,
+        title: rec.title,
+        folder: rec.folder || '',
+        createdAt: rec.createdAt,
+        updatedAt: rec.updatedAt,
+        data: rec.data,
+        links: rec.links,
+        bookmarks: rec.bookmarks || [],
+      }) + '\n'
     );
   }
 
@@ -2605,6 +2619,14 @@ export class Vault {
     try {
       const id = String(rec?.id || '');
       if (!/^[\w-]+$/.test(id)) return false; // 只接受安全 ID，杜绝路径穿越
+      // 先看快照间隔：不到最小间隔直接跳过，不再每次保存都 readFileSync + JSON.parse 整个大图（白花 ~200ms）
+      const now = this._historyNow();
+      let last = this._historyLast.get(id);
+      if (last == null) {
+        last = this._latestHistoryTs(id);
+        if (last != null) this._historyLast.set(id, last);
+      }
+      if (!force && last != null && now - last < this._historyMinInterval) return true;
       let stat;
       try { stat = fs.statSync(full); } catch { return true; } // 新文件：还没有旧版本可保
       if (!stat.isFile() || stat.size === 0) return true; // 空文件（例如上次写到一半）不值得存
@@ -2617,13 +2639,6 @@ export class Vault {
       if (!parsed?.data?.nodeData) return true;
       if (parsed.id && String(parsed.id) !== id) return true; // 别的图的内容混进这个文件名：不当作本图历史
       if (!this._historyEnsureRepo()) return false;
-      const now = this._historyNow();
-      let last = this._historyLast.get(id);
-      if (last == null) {
-        last = this._latestHistoryTs(id);
-        if (last != null) this._historyLast.set(id, last);
-      }
-      if (!force && last != null && now - last < this._historyMinInterval) return true;
       const metaBuf = Buffer.from(JSON.stringify({
         id,
         title: String(parsed.title || '未命名'),
@@ -2824,18 +2839,32 @@ export class Vault {
     return this.summary(this.createRecord(title, null, { folder }));
   }
 
-  get(id) {
+  get(id, { clone = true, omitData = false } = {}) {
     const rec = this.maps.get(id);
     if (!rec) return null;
-    return {
-      ...this.summary(rec),
-      data: structuredClone(rec.data),
-      links: structuredClone(rec.links),
-      resolvedLinks: this.resolveLinks(rec),
-      // 指向本图各节点的入链（含其它 Weave 的单向引用与双向链接），供节点角标 / 右键菜单使用
-      incomingLinks: this.incomingLinks(rec),
-      bookmarks: structuredClone(this._ensureBookmarks(rec)),
-    };
+    const out = { ...this.summary(rec) };
+    // clone=false 只给“马上 JSON.stringify 发走”的读路径使用（不深拷贝大图，避免每次打开都复制几十 MB）
+    if (!omitData) out.data = clone ? structuredClone(rec.data) : rec.data;
+    out.links = clone ? structuredClone(rec.links) : rec.links;
+    out.resolvedLinks = this.resolveLinks(rec);
+    // 指向本图各节点的入链（含其它 Weave 的单向引用与双向链接），供节点角标 / 右键菜单使用
+    out.incomingLinks = this.incomingLinks(rec);
+    out.bookmarks = clone ? structuredClone(this._ensureBookmarks(rec)) : this._ensureBookmarks(rec);
+    return out;
+  }
+
+  /** HTTP GET /api/maps/:id 用的缓存 JSON：内容没变（updatedAt / 链接索引 / 书签）就直接复用上次序列化结果（含按需 gzip） */
+  getWire(id) {
+    const rec = this.maps.get(id);
+    if (!rec) return null;
+    const key = `${rec.updatedAt || ''}|${this._linkVersion}|${(rec.bookmarks || []).length}`;
+    let hit = this._wireCache?.get(id);
+    if (hit && hit.key === key) return hit;
+    const body = JSON.stringify(this.get(id, { clone: false }));
+    hit = { key, body, bytes: 0, gz: null };
+    if (!this._wireCache) this._wireCache = new Map();
+    this._wireCache.set(id, hit);
+    return hit;
   }
 
   /** 其它节点指向本图节点的引用（按本图节点 ID 聚合；跨图单向引用也能在目标节点上看到 / 跳回） */
@@ -2907,7 +2936,8 @@ export class Vault {
       throw err;
     }
     this.pruneIncoming(rec);
-    return this.get(id);
+    // slim（HTTP PUT ?slim=1）：自动保存只需要链接 / 节点数等元信息，不用把整棵大图再克隆 + 序列化发回客户端
+    return this.get(id, opts?.slim ? { clone: false, omitData: true } : undefined);
   }
 
   /**
@@ -3244,6 +3274,19 @@ export class Vault {
 
   /** 清掉 rich 行内链接里指向已不存在的图/节点的链接标记（保留文字） */
   pruneRichLinks(mapId, data) {
+    // 每个目标地图只建一次「节点 id 集合」：之前每条行内链接都整树 findNode，2 万节点 + 2 万链接 = 数亿次遍历（保存卡 10 秒）
+    const idSets = new Map();
+    const idsOf = (mid) => {
+      if (idSets.has(mid)) return idSets.get(mid);
+      const targetData = mid === mapId ? data : this.maps.get(mid)?.data;
+      let set = null;
+      if (targetData?.nodeData) {
+        set = new Set();
+        walkNodes(targetData.nodeData, (n) => set.add(String(n.id)));
+      }
+      idSets.set(mid, set);
+      return set;
+    };
     walkNodes(data.nodeData, (node) => {
       if (!Array.isArray(node.rich)) return;
       for (const r of node.rich) {
@@ -3256,8 +3299,8 @@ export class Vault {
         }
         const targetMapId = to.slice(0, sep);
         const targetNodeId = to.slice(sep + 1);
-        const targetMap = targetMapId === mapId ? { data } : this.maps.get(targetMapId);
-        if (!targetMap || !findNode(targetMap.data?.nodeData, targetNodeId)) delete r.l;
+        const ids = idsOf(targetMapId);
+        if (!ids || !ids.has(String(targetNodeId))) delete r.l;
       }
     });
     return data;
@@ -4405,7 +4448,69 @@ export class Vault {
     return out;
   }
 
-  _searchByTerms(terms, { loose = false, folderSink = null, linkSink = null } = {}) {
+  _scopeFieldTexts(row) {
+    return {
+      topic: String(row[1] || '').toLowerCase(),
+      note: String(row[3] || '').toLowerCase(),
+      tags: (Array.isArray(row[4]) ? row[4] : []).join(' ').toLowerCase(),
+      aliases: (Array.isArray(row[5]) ? row[5] : []).join(' ').toLowerCase(),
+      folder: String(row[6] || '').toLowerCase(),
+      link: String(row[8] || '').toLowerCase(),
+    };
+  }
+
+  /** 按所选范围拼出这一行的检索文本（scopes=null 表示全部范围，直接用索引第 3 列合并文本） */
+  _rowScopeText(row, scopes) {
+    if (!scopes) return row[2] || '';
+    const parts = [];
+    if (scopes.has('topic')) parts.push(String(row[1] || ''));
+    if (scopes.has('note')) parts.push(String(row[3] || ''));
+    if (scopes.has('tags')) parts.push((Array.isArray(row[4]) ? row[4] : []).join(' '));
+    if (scopes.has('aliases')) parts.push((Array.isArray(row[5]) ? row[5] : []).join(' '));
+    if (scopes.has('folder')) parts.push(String(row[6] || ''));
+    if (scopes.has('link')) parts.push(String(row[8] || ''));
+    return parts.join('\n').toLowerCase();
+  }
+
+  /** 命中字段归类（标题 / 备注 / 标签 / 别名 / 文件夹 / 网页链接 / 图谱范围）；全部范围时保持旧逻辑口径 */
+  _searchFieldFor(row, terms, scopes, matchTerm = null) {
+    const allow = (f) => !scopes || scopes.has(f);
+    const f = this._scopeFieldTexts(row);
+    if (allow('topic') && terms.some((t) => f.topic.includes(t))) return 'topic';
+    if (!scopes) {
+      const base = `${row[3] || ''}\n${(row[4] || []).join(' ')}\n${(row[5] || []).join(' ')}`.toLowerCase();
+      const hitAll = (s) => terms.every((t) => s.includes(t) || (matchTerm && matchTerm(s, t)));
+      if (hitAll(base)) {
+        // 全部范围也细分命中来源，界面徽标才不会把「标签 / 别名命中」误显示成「备注命中」
+        if (f.note && hitAll(f.note)) return 'note';
+        if (f.tags && terms.some((t) => f.tags.includes(t))) return 'tag';
+        if (f.aliases && terms.some((t) => f.aliases.includes(t))) return 'alias';
+        return 'note';
+      }
+      if (String(row[6] || '') && terms.some((t) => f.folder.includes(t))) return 'folder';
+      if (String(row[8] || '') && terms.some((t) => f.link.includes(t))) return 'link';
+      return 'note';
+    }
+    const baseParts = [];
+    if (allow('note')) baseParts.push(f.note);
+    if (allow('tags')) baseParts.push(f.tags);
+    if (allow('aliases')) baseParts.push(f.aliases);
+    const base = baseParts.join('\n');
+    if (base && terms.every((t) => base.includes(t) || (matchTerm && matchTerm(base, t)))) {
+      if (allow('tags') && terms.some((t) => f.tags.includes(t))) return 'tag';
+      if (allow('aliases') && terms.some((t) => f.aliases.includes(t))) return 'alias';
+      return allow('note') ? 'note' : (allow('tags') ? 'tag' : 'alias');
+    }
+    if (allow('folder') && f.folder && terms.some((t) => f.folder.includes(t))) return 'folder';
+    if (allow('link') && f.link && terms.some((t) => f.link.includes(t))) return 'link';
+    if (allow('tags') && f.tags && terms.some((t) => f.tags.includes(t))) return 'tag';
+    if (allow('aliases') && f.aliases && terms.some((t) => f.aliases.includes(t))) return 'alias';
+    if (allow('note') && f.note) return 'note';
+    if (allow('map')) return 'map';
+    return allow('topic') ? 'topic' : (allow('note') ? 'note' : 'topic');
+  }
+
+  _searchByTerms(terms, { loose = false, folderSink = null, linkSink = null, scopes = null } = {}) {
     // 宽松匹配（仅在精确搜索完全无结果时使用）：中文长词允许“按顺序包含每个字”，
     // 例：「插入骨骼」能找到「在两个骨骼中间增加一个插入的骨骼」（插入 … 骨骼，中间隔了“的”）。
     const cjkOrderedMatch = (haystack, term) => {
@@ -4463,39 +4568,31 @@ export class Vault {
       }
     };
     this._ensureSearchIndex();
+    const mapScope = !scopes || scopes.has('map');
     for (const m of this.maps.values()) {
-      // 地图标题 / 文件夹也作为检索上下文：搜「Maya 吸附」时能命中 Maya 专题里的相关节点
-      const mapContext = `${m.title || ''}\n${m.folder || ''}`.toLowerCase();
-      const ctxHit = terms.map((t) => termHit(mapContext, t));
-      const allByCtx = ctxHit.every(Boolean);
+      // 地图标题 / 文件夹也作为检索上下文（仅勾选了「图谱名 / 分类」范围时生效）：搜「Maya 吸附」时能命中 Maya 专题里的相关节点
+      const mapContext = mapScope ? `${m.title || ''}\n${m.folder || ''}`.toLowerCase() : '';
+      const ctxHit = terms.map((t) => mapScope && termHit(mapContext, t));
+      const allByCtx = mapScope && ctxHit.every(Boolean);
       const rows = this._searchIdx.files[m.fileName]?.nodes;
       if (!Array.isArray(rows) || !rows.length) continue;
       for (const row of rows) {
+        // 范围子集：只拼选中的字段；全部范围直接用索引里建好的合并文本（大图 2 万行时省去逐行拼串）
+        const hay = scopes ? this._rowScopeText(row, scopes) : (row[2] || '');
         if (!allByCtx) {
           let ok = true;
           for (let i = 0; i < terms.length; i++) {
             if (ctxHit[i]) continue;
-            if (!termHit(row[2], terms[i])) { ok = false; break; }
+            if (!termHit(hay, terms[i])) { ok = false; break; }
           }
           if (!ok) continue;
         }
         const topic = row[1] || '（空主题）';
-        const topicHit = terms.some((t) => row[1].toLowerCase().includes(t));
-        // 只命中文件夹 / 网页链接资源的名称或路径（标题、备注、标签、别名里都没有）→ field='folder' | 'link'，摘要用对应资源文本
-        let field = topicHit ? 'topic' : 'note';
-        if (!topicHit) {
-          const base = `${row[3] || ''}\n${(row[4] || []).join(' ')}\n${(row[5] || []).join(' ')}`.toLowerCase();
-          const baseHit = terms.every((t) => base.includes(t) || (loose && cjkOrderedMatch(base, t)));
-          if (!baseHit) {
-            const folderText = String(row[6] || '');
-            const folderLower = folderText.toLowerCase();
-            if (folderText && terms.some((t) => termHit(folderLower, t))) field = 'folder';
-            else {
-              const linkText = String(row[8] || '');
-              if (linkText && terms.some((t) => termHit(linkText.toLowerCase(), t))) field = 'link';
-            }
-          }
-        }
+        const topicHit = (!scopes || scopes.has('topic')) && terms.some((t) => row[1].toLowerCase().includes(t));
+        let field;
+        if (topicHit) field = 'topic';
+        else if (scopes && allByCtx && !terms.some((t) => hay.includes(t) || (loose && cjkOrderedMatch(hay, t)))) field = 'map';
+        else field = this._searchFieldFor(row, terms, scopes, (h, t) => (loose && cjkOrderedMatch(h, t)));
         const hit = {
           mapId: m.id,
           mapTitle: m.title,
@@ -4584,8 +4681,8 @@ export class Vault {
     return out;
   }
 
-  search(query) {
-    return this.searchDetailed(query).results;
+  search(query, opts = {}) {
+    return this.searchDetailed(query, opts).results;
   }
 
   /**
@@ -4594,24 +4691,27 @@ export class Vault {
    *   folders：只靠文件夹资源名称 / 路径命中的宿主节点分组（不受 100 条上限挤占，供 Ctrl+K 顶部「文件夹资源」分组展示名称与路径）
    *   links：只靠网页链接资源名称 / 网址命中的宿主节点分组（同样不受上限挤占，供 Ctrl+K「网页链接资源」分组展示）
    */
-  searchDetailed(query) {
+  searchDetailed(query, opts = {}) {
     const raw = String(query ?? '').trim().toLowerCase();
     if (!raw) return { results: [], folders: [], links: [] };
+    const scopes = normalizeSearchScopes(opts?.fields ?? opts?.scopes);
+    const scopeKey = scopes ? [...scopes].sort().join(',') : '';
+    const cacheKey = scopeKey ? `${raw}\u0000${scopeKey}` : raw;
     const copyDetailed = (d) => ({
       results: d.results.map((h) => ({ ...h })),
       folders: d.folders.map((f) => ({ ...f, folders: (f.folders || []).map((x) => ({ ...x })) })),
       links: (d.links || []).map((f) => ({ ...f, links: (f.links || []).map((x) => ({ ...x })) })),
     });
-    const cached = this._searchCache.get(raw);
+    const cached = this._searchCache.get(cacheKey);
     if (cached) {
       // LRU：命中后移到队尾
-      this._searchCache.delete(raw);
-      this._searchCache.set(raw, cached);
+      this._searchCache.delete(cacheKey);
+      this._searchCache.set(cacheKey, cached);
       return copyDetailed(cached);
     }
     const commit = (results, folders, links) => {
       const entry = { results, folders, links };
-      this._searchCache.set(raw, entry);
+      this._searchCache.set(cacheKey, entry);
       if (this._searchCache.size > SEARCH_CACHE_MAX) this._searchCache.delete(this._searchCache.keys().next().value);
       return copyDetailed(entry);
     };
@@ -4620,15 +4720,15 @@ export class Vault {
     if (parsed.advanced) {
       const sink = [];
       const linkSink = [];
-      const advHits = this._searchStructured(parsed, { folderSink: sink, linkSink });
+      const advHits = this._searchStructured(parsed, { folderSink: sink, linkSink, scopes });
       const advTerms = [...new Set((parsed.groups || []).flatMap((g) => [...(g.terms || []), ...(g.tags || [])]))];
       return commit(advHits, this._folderHitsFrom(sink, advTerms), this._linkHitsFrom(linkSink, advTerms));
     }
     const terms = [...new Set(raw.split(/\s+/).filter(Boolean))];
-    const runSimple = (tms, opts = {}) => {
+    const runSimple = (tms, runOpts = {}) => {
       const sink = [];
       const linkSink = [];
-      const results = this._searchByTerms(tms, { ...opts, folderSink: sink, linkSink });
+      const results = this._searchByTerms(tms, { ...runOpts, folderSink: sink, linkSink, scopes });
       return { results, sink, linkSink, terms: tms };
     };
     let attempt = runSimple(terms);
@@ -4649,13 +4749,14 @@ export class Vault {
   }
 
   /** 高级搜索语法执行：组内 AND（普通词 + tag: + in:），组间 OR；先剔除排除词，再按标题优先排序取前 SEARCH_HIT_LIMIT 条 */
-  _searchStructured(parsed, { folderSink = null, linkSink = null } = {}) {
+  _searchStructured(parsed, { folderSink = null, linkSink = null, scopes = null } = {}) {
     const groups = (parsed.groups || []).filter((g) => g.terms.length || g.tags.length);
     if (!groups.length) return [];
     const excludes = parsed.excludes || [];
     this._ensureSearchIndex();
     const hits = [];
     let seq = 0;
+    const allow = (f) => !scopes || scopes.has(f);
     for (const m of this.maps.values()) {
       const ctx = `${m.title || ''}\n${m.folder || ''}`.toLowerCase();
       const applicable = groups.filter((g) => g.ins.every((s) => ctx.includes(s)));
@@ -4663,7 +4764,7 @@ export class Vault {
       const rows = this._searchIdx.files[m.fileName]?.nodes;
       if (!Array.isArray(rows) || !rows.length) continue;
       for (const row of rows) {
-        const text = row[2] || '';
+        const text = this._rowScopeText(row, scopes);
         if (excludes.length && excludes.some((ex) => text.includes(ex))) continue;
         const topicLower = String(row[1] || '').toLowerCase();
         let via = null;
@@ -4677,15 +4778,23 @@ export class Vault {
           break;
         }
         if (!via) continue;
-        const topicHit = via.terms.some((t) => topicLower.includes(t)) || via.tags.some((tg) => topicLower.includes(tg));
-        let field = topicHit ? 'topic' : (via.terms.length ? 'note' : 'tag');
-        if (!topicHit && via.terms.length) {
-          const folderText = String(row[6] || '').toLowerCase();
-          const base = `${row[3] || ''}\n${(row[4] || []).join(' ')}\n${(row[5] || []).join(' ')}`.toLowerCase();
-          if (folderText && via.terms.some((t) => folderText.includes(t)) && !via.terms.every((t) => base.includes(t))) field = 'folder';
-          else {
-            const linkText = String(row[8] || '').toLowerCase();
-            if (linkText && via.terms.some((t) => linkText.includes(t)) && !via.terms.every((t) => base.includes(t))) field = 'link';
+        const topicHit = allow('topic') && (via.terms.some((t) => topicLower.includes(t)) || via.tags.some((tg) => topicLower.includes(tg)));
+        let field;
+        if (topicHit) field = 'topic';
+        else if (scopes) {
+          const viaTerms = via.terms.length ? via.terms : via.tags;
+          field = this._searchFieldFor(row, viaTerms, scopes, null);
+          if (field === 'note' && !via.terms.length) field = 'tag';
+        } else {
+          field = via.terms.length ? 'note' : 'tag';
+          if (via.terms.length) {
+            const folderText = String(row[6] || '').toLowerCase();
+            const base = `${row[3] || ''}\n${(row[4] || []).join(' ')}\n${(row[5] || []).join(' ')}`.toLowerCase();
+            if (folderText && via.terms.some((t) => folderText.includes(t)) && !via.terms.every((t) => base.includes(t))) field = 'folder';
+            else {
+              const linkText = String(row[8] || '').toLowerCase();
+              if (linkText && via.terms.some((t) => linkText.includes(t)) && !via.terms.every((t) => base.includes(t))) field = 'link';
+            }
           }
         }
         const hit = {

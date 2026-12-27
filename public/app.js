@@ -91,6 +91,11 @@ const els = {
   swapModal: $('swapModal'),
   swapList: $('swapList'),
   swapClose: $('swapClose'),
+  refPickModal: $('refPickModal'),
+  refPickList: $('refPickList'),
+  refPickClose: $('refPickClose'),
+  refPickCancel: $('refPickCancel'),
+  refPickNew: $('refPickNew'),
   swapCancel: $('swapCancel'),
   btnTemplate: $('btnTemplate'),
   btnOrganize: $('btnOrganize'),
@@ -107,6 +112,10 @@ const els = {
   mapTitle: $('mapTitle'),
   searchInput: $('searchInput'),
   searchResults: $('searchResults'),
+  searchPop: $('searchPop'),
+  searchScopePop: $('searchScopePop'),
+  searchScopeBtn: $('searchScopeBtn'),
+  searchScopeCount: $('searchScopeCount'),
   saveStatus: $('saveStatus'),
   fileImport: $('fileImport'),
   backupImport: $('backupImport'),
@@ -2187,6 +2196,7 @@ function decorateNodeContextMenu(nodeId) {
     };
     addAction('ml-ctx-stargraph', '✦', '在星空图谱中显示', '↗', '打开星空图谱（独立窗口），定位并选中这个节点（即使它还没有任何链接也会作为孤立节点显示）', () => openNodeInStarGraph(nodeId));
     addAction('ml-ctx-refwin', '🪟', '在参考窗中打开（居中显示）', '⤢', '新开完整参考窗口：打开当前文件并把视野居中、聚焦到这个节点', () => openRefWindow({ mapId: state.currentMapId, nodeId }));
+    addAction('ml-ctx-sendref', '⇄', '在指定窗口显示（不跳转）', '⇥', '把当前节点送到已打开的参考窗口显示（有多个参考窗口时让你选择；没有就新开一个参考窗口），主窗口保持不动', () => showNodeInRefWindow(nodeId));
   }
   {
     const sep = document.createElement('li');
@@ -2838,8 +2848,8 @@ async function mountMind(data) {
       { name: '展开所有次级分支', key: 'Alt + Ctrl + Shift + /', onclick: () => { expandAllSecondary(); closeMindMenu(); } },
     ],
   };
-  const initData = structuredClone(data);
-  initData.direction = 1;
+  // 直接使用传入的数据（openMap 刚解析出的新对象 / 序列化出的新对象）：大图再克隆两次要白花 ~150ms
+  data.direction = 1;
   focusReturnNodeId = null;
   mind = new MindElixir({
     el: els.map,
@@ -2899,7 +2909,7 @@ async function mountMind(data) {
     syncImageResizer();
     broadcastSwapView();
   });
-  const err = await mind.init(structuredClone(initData));
+  const err = await mind.init(data);
   if (err) throw err;
   try {
     // 右键「摘要」用不到：直接移除该菜单项（不显示、不占位）
@@ -2947,7 +2957,8 @@ async function mountMind(data) {
 
 function serializeCurrentData() {
   if (!mind) return { nodeData: { id: 'root', topic: '空' } };
-  const raw = mind.getData();
+  // 直接遍历内存里的活树（focus 模式下用完整备份树），不再调用 mind.getData()（它会 JSON.stringify 整棵树再 parse 回来，大图每次保存白花几百 ms）
+  const rawRoot = mind.isFocusMode ? mind.nodeDataBackup : mind.nodeData;
   const KEEP = ['style', 'tags', 'aliases', 'icons', 'hyperLink', 'expanded', 'image', 'branchColor', 'dangerouslySetInnerHTML', 'note', 'metadata', 'direction', 'rich', 'media', 'mark', 'study', 'priority', 'iconTags'];
   const cleanNode = (node) => {
     const out = { id: String(node.id), topic: String(node.topic ?? '') };
@@ -2959,10 +2970,61 @@ function serializeCurrentData() {
     }
     return out;
   };
-  const data = { nodeData: cleanNode(raw.nodeData), direction: 1 };
-  if (Array.isArray(raw.arrows) && raw.arrows.length) data.arrows = raw.arrows;
-  if (Array.isArray(raw.summaries) && raw.summaries.length) data.summaries = raw.summaries;
+  const data = { nodeData: cleanNode(rawRoot), direction: 1 };
+  if (Array.isArray(mind.arrows) && mind.arrows.length) data.arrows = mind.arrows;
+  if (Array.isArray(mind.summaries) && mind.summaries.length) data.summaries = mind.summaries;
   return data;
+}
+
+/** 在内存活树里找从根到目标节点的路径（返回节点对象数组；找不到返回 null） */
+function findNodePathInData(root, targetId) {
+  if (!root || !targetId) return null;
+  const stack = [];
+  const dfs = (node) => {
+    if (!node) return false;
+    stack.push(node);
+    if (String(node.id) === String(targetId)) return true;
+    for (const c of node.children || []) {
+      if (dfs(c)) return true;
+    }
+    stack.pop();
+    return false;
+  };
+  return dfs(root) ? stack.slice() : null;
+}
+
+/** 同图跳转的快速路径：沿路径逐级展开折叠分支（MindElixir 增量 append 子树），不整图重挂 */
+function revealNodeInPlace(nodeId) {
+  if (!mind?.nodeData || mind.isFocusMode) return null;
+  let el = findNodeElement(nodeId);
+  if (el) return el;
+  const path = findNodePathInData(mind.nodeData, nodeId);
+  if (!path || path.length < 2) return null;
+  const prevSilent = state.silent;
+  state.silent = true;
+  try {
+    for (let i = 0; i < path.length - 1; i++) {
+      const anc = path[i];
+      const ae = findNodeElement(anc.id);
+      if (!ae) return null;
+      // 根节点始终展开（.me-root 包裹、下面直接 .me-main 分支，没有 .me-parent / .me-children 结构）；其余祖先看包裹层里有没有 .me-children
+      const isRootNode = Boolean(ae.closest('.me-root'));
+      if (!isRootNode) {
+        const wrap = ae.closest('.me-parent')?.parentElement;
+        const hasChildrenDom = Boolean(wrap?.querySelector(':scope > .me-children'));
+        if (!hasChildrenDom) {
+          // expandNode 只对 expanded===false 的节点动作；万一数据里 expanded 缺省但 DOM 没渲染子节点，先标 false 让库真正重建
+          if (anc.expanded !== false) anc.expanded = false;
+          try { mind.expandNode(ae, true, { silent: true }); } catch { return null; }
+        }
+      }
+      if (anc.expanded !== true) anc.expanded = true;
+    }
+  } finally {
+    state.silent = prevSilent;
+  }
+  try { applyNodeEnhancements(); } catch { /* ignore */ }
+  return findNodeElement(nodeId);
 }
 
 function walkData(node, fn, depth = 0) {
@@ -3072,6 +3134,56 @@ function expandPath(node, targetId) {
   return found;
 }
 
+// ---------------- 大图读取缓存（文本级） ----------------
+// 频繁在两张图之间来回跳（如「梳理」↔「全览」）：缓存上次拿到的原始 JSON 文本，
+// 再次打开时只需 JSON.parse（几十 ms），不用重新下载 / gzip 解压 20MB 响应；内容一变立即失效。
+const MAP_TEXT_CACHE = new Map(); // mapId -> { updatedAt, text }
+const MAP_TEXT_CACHE_MAX_CHARS = 48_000_000;
+let mapTextCacheChars = 0;
+function mapTextCacheClear() { MAP_TEXT_CACHE.clear(); mapTextCacheChars = 0; }
+function invalidateMapTextCache(mapId) {
+  const hit = MAP_TEXT_CACHE.get(mapId);
+  if (!hit) return;
+  mapTextCacheChars = Math.max(0, mapTextCacheChars - hit.text.length);
+  MAP_TEXT_CACHE.delete(mapId);
+}
+function storeMapTextCache(mapId, rec, text) {
+  if (!rec?.updatedAt || typeof text !== 'string' || text.length > 32_000_000) return;
+  invalidateMapTextCache(mapId);
+  if (mapTextCacheChars + text.length > MAP_TEXT_CACHE_MAX_CHARS) {
+    // 先丢最旧的，直到腾出空间
+    for (const k of [...MAP_TEXT_CACHE.keys()]) {
+      if (mapTextCacheChars + text.length <= MAP_TEXT_CACHE_MAX_CHARS) break;
+      invalidateMapTextCache(k);
+    }
+  }
+  if (mapTextCacheChars + text.length > MAP_TEXT_CACHE_MAX_CHARS) return;
+  MAP_TEXT_CACHE.set(mapId, { updatedAt: rec.updatedAt, text });
+  mapTextCacheChars += text.length;
+}
+async function fetchMapRecord(mapId, { force = false } = {}) {
+  if (!force) {
+    const hit = MAP_TEXT_CACHE.get(mapId);
+    const latest = state.maps?.find?.((m) => m.id === mapId)?.updatedAt || '';
+    if (hit && latest && hit.updatedAt === latest) {
+      try { return JSON.parse(hit.text); } catch { invalidateMapTextCache(mapId); }
+    }
+  }
+  const res = await fetch(`/api/maps/${mapId}`, { headers: { 'X-MindLink-Client': CLIENT_ID }, cache: 'no-store' });
+  if (!res.ok) {
+    let message = `请求失败 (${res.status})`;
+    try { const data = await res.json(); if (data?.error) message = data.error; } catch { /* ignore */ }
+    const error = new Error(message);
+    error.status = res.status;
+    throw error;
+  }
+  const text = await res.text();
+  let rec;
+  try { rec = JSON.parse(text); } catch { throw new Error('读取知识图谱失败：返回内容不是有效 JSON'); }
+  storeMapTextCache(mapId, rec, text);
+  return rec;
+}
+
 // ---------------- 打开 / 跳转 / 历史 ----------------
 async function openMap(mapId, { nodeId = null, pushHistory = true, focus = false, syncLibFolder = true, fromMapId = null } = {}) {
   try {
@@ -3092,7 +3204,7 @@ async function openMap(mapId, { nodeId = null, pushHistory = true, focus = false
     } else {
       state.saveLeaveArmed = false;
     }
-    const rec = await api(`/api/maps/${mapId}`);
+    const rec = await fetchMapRecord(mapId);
     if (state.currentMapId !== rec.id) clearTextUndoHistory();
     state.currentMapId = rec.id;
     state.jumpFrom = fromMapId && fromMapId !== rec.id ? fromMapId : null;
@@ -3113,7 +3225,7 @@ async function openMap(mapId, { nodeId = null, pushHistory = true, focus = false
     if (state.libFilterText) { state.libFilterText = ''; if (els.libFilter) els.libFilter.value = ''; }
     renderMapList();
 
-    const data = structuredClone(rec.data);
+    const data = rec.data;
     if (nodeId) expandPath(data.nodeData, nodeId);
     await mountMind(data);
 
@@ -3207,11 +3319,11 @@ async function jumpTo(mapId, nodeId) {
     const ok = await openMap(mapId, { nodeId, pushHistory: true, focus: true, fromMapId: state.currentMapId });
     return ok !== false;
   }
-  // 同一张图：目标可能在折叠的分支里，先展开路径再定位；DOM 里找不到就带上展开后的数据重新挂载
-  const data = serializeCurrentData();
-  expandPath(data.nodeData, nodeId);
-  let el = findNodeElement(nodeId);
+  // 同一张图：目标可能在折叠的分支里 → 先沿路径增量展开（快，不重建整图）；失败再退回整图重挂
+  let el = revealNodeInPlace(nodeId);
   if (!el) {
+    const data = serializeCurrentData();
+    expandPath(data.nodeData, nodeId);
     try { await mountMind(data); } catch (err) { console.warn('[weave] 展开后重新挂载失败', err); }
     await nextFrame();
     el = findNodeElement(nodeId);
@@ -3448,7 +3560,8 @@ async function doSaveNow(mapId) {
   setSaveStatus('保存中…');
   try {
     const payload = { title: state.title, data: serializeCurrentData(), links: state.links, bookmarks: state.bookmarks || [] };
-    const saved = await api(`/api/maps/${mapId}`, jsonOptions('PUT', payload));
+    // 请求头 X-Weave-Slim：只返回链接 / 节点数等元信息（保持 URL 仍为 /api/maps/:id 不变），服务端不用把整棵大图再克隆 + 序列化发回来（省 20MB 传输与 200ms+）
+    const saved = await api(`/api/maps/${mapId}`, { ...jsonOptions('PUT', payload), headers: { 'Content-Type': 'application/json', 'X-Weave-Slim': '1' } });
     const recovered = state.saveRetryCount > 0 && state.saveRetryMapId === mapId;
     clearSaveRetry();
     state.lastSaveError = null;
@@ -3458,6 +3571,7 @@ async function doSaveNow(mapId) {
       state.resolvedLinks = saved.resolvedLinks || {};
       state.incomingLinks = saved.incomingLinks || {};
     }
+    invalidateMapTextCache(saved.id);
     const summary = {
       id: saved.id, title: saved.title, folder: saved.folder || '', fileName: saved.fileName,
       createdAt: saved.createdAt, updatedAt: saved.updatedAt, nodeCount: saved.nodeCount,
@@ -8719,6 +8833,151 @@ const MAX_RECENT_SEARCHES = 8;
 
 function hideSearchResults() {
   els.searchResults.classList.add('hidden');
+  syncSearchPop();
+}
+
+// ---------- 搜索范围（搜索框下方复选框面板：节点标题与原文 / 备注 / 标签 / 别名 / 文件夹资源 / 网页链接 / 图谱名） ----------
+const SEARCH_SCOPES = [
+  { key: 'topic', label: '节点标题与原文', desc: '节点卡片上的文字（含官方原文全文）' },
+  { key: 'note', label: '备注', desc: '节点备注内容' },
+  { key: 'tags', label: '标签', desc: '节点标签（也支持 tag: 语法）' },
+  { key: 'aliases', label: '别名', desc: '节点别名' },
+  { key: 'folder', label: '文件夹资源', desc: '挂载的文件夹位置名称 / 盘符路径' },
+  { key: 'link', label: '网页链接资源', desc: '网页链接名称 / 网址' },
+  { key: 'map', label: '图谱名与分类', desc: '知识图谱标题 / 所在分类文件夹（整张图内命中）' },
+];
+const SEARCH_SCOPE_KEY = 'weave.searchScopes.v1';
+let searchScopes = null;
+function loadSearchScopes() {
+  if (searchScopes) return searchScopes;
+  try {
+    const arr = JSON.parse(localStorage.getItem(SEARCH_SCOPE_KEY) || 'null');
+    if (Array.isArray(arr)) {
+      const set = new Set(arr.filter((k) => SEARCH_SCOPES.some((s) => s.key === k)));
+      if (set.size) { searchScopes = set; return searchScopes; }
+    }
+  } catch { /* ignore */ }
+  searchScopes = new Set(SEARCH_SCOPES.map((s) => s.key));
+  return searchScopes;
+}
+function saveSearchScopes() {
+  try { localStorage.setItem(SEARCH_SCOPE_KEY, JSON.stringify([...loadSearchScopes()])); } catch { /* ignore */ }
+}
+function searchScopeFieldsParam() {
+  const set = loadSearchScopes();
+  if (set.size >= SEARCH_SCOPES.length) return '';
+  return SEARCH_SCOPES.filter((s) => set.has(s.key)).map((s) => s.key).join(',');
+}
+function syncSearchPop() {
+  if (!els.searchPop) return;
+  const show = !els.searchResults.classList.contains('hidden') || (els.searchScopePop && !els.searchScopePop.classList.contains('hidden'));
+  els.searchPop.classList.toggle('hidden', !show);
+}
+function updateSearchScopeButton() {
+  const set = loadSearchScopes();
+  if (els.searchScopeCount) els.searchScopeCount.textContent = set.size >= SEARCH_SCOPES.length ? '全部' : `${set.size}/${SEARCH_SCOPES.length}`;
+  if (els.searchScopeBtn) {
+    els.searchScopeBtn.classList.toggle('active', set.size < SEARCH_SCOPES.length);
+    const names = SEARCH_SCOPES.filter((s) => set.has(s.key)).map((s) => s.label).join('、');
+    els.searchScopeBtn.title = `搜索范围（点开勾选要搜索的内容）：当前 ${names || '全部'}`;
+  }
+}
+function renderSearchScopePop() {
+  const pop = els.searchScopePop;
+  if (!pop) return;
+  const set = loadSearchScopes();
+  pop.innerHTML = '';
+  const head = document.createElement('div');
+  head.className = 'ss-head';
+  const hIcon = document.createElement('span');
+  hIcon.appendChild(wi('list', 'no-mr'));
+  head.appendChild(hIcon);
+  head.appendChild(document.createTextNode('搜索范围（勾选参与搜索的内容）'));
+  const hint = document.createElement('span');
+  hint.className = 'ss-hint';
+  hint.textContent = set.size >= SEARCH_SCOPES.length ? '全部范围' : `已选 ${set.size}/${SEARCH_SCOPES.length} 项`;
+  head.appendChild(hint);
+  pop.appendChild(head);
+  const list = document.createElement('div');
+  list.className = 'ss-list';
+  for (const sc of SEARCH_SCOPES) {
+    const label = document.createElement('label');
+    label.className = 'ss-item';
+    label.title = sc.desc;
+    const cb = document.createElement('input');
+    cb.type = 'checkbox';
+    cb.checked = set.has(sc.key);
+    cb.dataset.scope = sc.key;
+    cb.addEventListener('change', () => {
+      const next = loadSearchScopes();
+      if (cb.checked) next.add(sc.key);
+      else {
+        if (next.size <= 1) {
+          // 至少保留一个搜索范围
+          cb.checked = true;
+          toast('至少保留一个搜索范围', 2000);
+          return;
+        }
+        next.delete(sc.key);
+      }
+      saveSearchScopes();
+      updateSearchScopeButton();
+      renderSearchScopePop();
+      if (els.searchInput.value.trim()) {
+        clearTimeout(searchTimer);
+        runGlobalSearch();
+      }
+    });
+    const txt = document.createElement('span');
+    txt.textContent = sc.label;
+    label.append(cb, txt);
+    list.appendChild(label);
+  }
+  pop.appendChild(list);
+  const actions = document.createElement('div');
+  actions.className = 'ss-actions';
+  const mkBtn = (text, title, fn) => {
+    const b = document.createElement('button');
+    b.type = 'button';
+    b.className = 'ss-mini';
+    b.textContent = text;
+    b.title = title;
+    b.addEventListener('click', (e) => { e.preventDefault(); e.stopPropagation(); fn(); });
+    return b;
+  };
+  actions.appendChild(mkBtn('全选', '勾选全部搜索范围', () => {
+    searchScopes = new Set(SEARCH_SCOPES.map((s) => s.key));
+    saveSearchScopes(); updateSearchScopeButton(); renderSearchScopePop();
+    if (els.searchInput.value.trim()) { clearTimeout(searchTimer); runGlobalSearch(); }
+  }));
+  actions.appendChild(mkBtn('仅标题与原文', '只搜索节点标题 / 原文文字', () => {
+    searchScopes = new Set(['topic']);
+    saveSearchScopes(); updateSearchScopeButton(); renderSearchScopePop();
+    if (els.searchInput.value.trim()) { clearTimeout(searchTimer); runGlobalSearch(); }
+  }));
+  const cnt = document.createElement('span');
+  cnt.className = 'ss-count';
+  cnt.textContent = '支持关键词 / tag: / in: / -排除 / "短语" / OR';
+  actions.appendChild(cnt);
+  pop.appendChild(actions);
+}
+function openSearchScopePop() {
+  if (!els.searchScopePop) return;
+  renderSearchScopePop();
+  els.searchScopePop.classList.remove('hidden');
+  els.searchScopeBtn?.classList.add('open');
+  syncSearchPop();
+}
+function closeSearchScopePop() {
+  if (!els.searchScopePop) return;
+  els.searchScopePop.classList.add('hidden');
+  els.searchScopeBtn?.classList.remove('open');
+  syncSearchPop();
+}
+function toggleSearchScopePop() {
+  if (!els.searchScopePop) return;
+  if (els.searchScopePop.classList.contains('hidden')) openSearchScopePop();
+  else closeSearchScopePop();
 }
 
 function searchTermsOf(q) {
@@ -8830,6 +9089,7 @@ function showRecentSearches() {
     searchEntries.push({ el: item, pick: run });
   });
   els.searchResults.classList.remove('hidden');
+  syncSearchPop();
 }
 
 async function runGlobalSearch() {
@@ -8838,7 +9098,9 @@ async function runGlobalSearch() {
   if (!q) { showRecentSearches(); return; }
   const terms = searchTermsOf(q);
   try {
-    const { results = [], folders = [], links = [] } = await api('/api/search?q=' + encodeURIComponent(q));
+    const fieldsParam = searchScopeFieldsParam();
+    const searchUrl = '/api/search?q=' + encodeURIComponent(q) + (fieldsParam ? '&fields=' + encodeURIComponent(fieldsParam) : '');
+    const { results = [], folders = [], links = [] } = await api(searchUrl);
     if (seq !== searchSeq) return;
     els.searchResults.innerHTML = '';
     resetSearchEntries('results');
@@ -8857,6 +9119,7 @@ async function runGlobalSearch() {
       const pickHit = (r, shiftKey = false) => {
         rememberSearch(q);
         hideSearchResults();
+        closeSearchScopePop();
         els.searchInput.value = '';
         if (shiftKey) openRefWindow({ mapId: r.mapId, nodeId: r.nodeId });
         else jumpTo(r.mapId, r.nodeId);
@@ -8969,7 +9232,9 @@ async function runGlobalSearch() {
         appendHighlighted(topicSpan, r.topic, terms);
         title.appendChild(topicSpan);
         if (r.field === 'tag') title.appendChild(make('span', 'badge note', '标签命中'));
+        else if (r.field === 'alias') title.appendChild(make('span', 'badge note', '别名命中'));
         else if (r.field === 'note') title.appendChild(make('span', 'badge note', '备注命中'));
+        else if (r.field === 'map') title.appendChild(make('span', 'badge map-hit', '图谱范围命中'));
         else title.appendChild(make('span', 'badge', '标题命中'));
         item.appendChild(title);
         item.appendChild(make('div', 'si-meta', r.mapTitle));
@@ -8987,12 +9252,14 @@ async function runGlobalSearch() {
       setSearchActive(0); // 默认高亮第一条，直接按 Enter 即可打开
     }
     els.searchResults.classList.remove('hidden');
+    syncSearchPop();
   } catch (err) {
     if (seq !== searchSeq) return;
     els.searchResults.innerHTML = '';
     resetSearchEntries('');
     els.searchResults.appendChild(make('div', 'search-item search-empty', '搜索失败：' + err.message));
     els.searchResults.classList.remove('hidden');
+    syncSearchPop();
   }
 }
 
@@ -10226,13 +10493,115 @@ async function requestSwapWindow() {
   }
 }
 
+// ---------------- 右键「在指定窗口显示」：把节点送到某个参考窗口，主窗口不跳转 ----------------
+function sendOpenNodeToWindow(clientId, mapId, nodeId, { noFocus = true } = {}) {
+  return new Promise((resolve) => {
+    if (!windowChannel || !clientId) { resolve({ ok: false, error: '窗口不可用' }); return; }
+    const reqId = 'open-' + Date.now().toString(36) + '-' + Math.random().toString(36).slice(2, 8);
+    let done = false;
+    const finish = (res) => {
+      if (done) return;
+      done = true;
+      windowChannel.removeEventListener('message', onMsg);
+      clearTimeout(timer);
+      resolve(res);
+    };
+    const onMsg = (ev) => {
+      const m = ev?.data;
+      if (m && m.type === 'open-node-result' && m.reqId === reqId) finish({ ok: Boolean(m.ok), error: m.error || '' });
+    };
+    windowChannel.addEventListener('message', onMsg);
+    const timer = setTimeout(() => finish({ ok: false, error: '参考窗口没有响应（可能已关闭）' }), 2500);
+    try {
+      windowChannel.postMessage({ type: 'open-node-command', reqId, target: clientId, mapId, nodeId, noFocus });
+    } catch (err) {
+      finish({ ok: false, error: err?.message || '消息发送失败' });
+    }
+  });
+}
+
+function closeRefPickModal() {
+  els.refPickModal?.classList.add('hidden');
+  if (els.refPickList) els.refPickList.innerHTML = '';
+  pendingRefPick = null;
+}
+
+let pendingRefPick = null;
+function openRefPickModal(refs, mapId, nodeId, topic) {
+  if (!els.refPickModal || !els.refPickList) return;
+  pendingRefPick = { mapId, nodeId };
+  els.refPickList.innerHTML = '';
+  refs.forEach((peer, idx) => {
+    const btn = document.createElement('button');
+    btn.type = 'button';
+    btn.className = 'swap-item';
+    btn.dataset.peerId = peer.clientId;
+    const ico = make('span', 'si-icon');
+    ico.appendChild(wi('window'));
+    const main = make('span', 'si-main');
+    main.appendChild(make('div', 'si-name', `参考窗口 ${idx + 1} ·《${peer.view?.mapTitle || '未打开图谱'}》`));
+    main.appendChild(make('div', 'si-meta', peer.view?.nodeTopic ? `当前节点：${peer.view.nodeTopic}` : '当前未选中节点'));
+    const go = make('span', 'si-go', '在这里显示');
+    btn.append(ico, main, go);
+    btn.addEventListener('click', async () => {
+      closeRefPickModal();
+      const res = await sendOpenNodeToWindow(peer.clientId, mapId, nodeId);
+      if (res.ok) toast(`已在参考窗口 ${idx + 1} 显示：${shortTopic(topic, 18)}`, 2400);
+      else toast('参考窗口打开失败：' + (res.error || '窗口可能已关闭'), 3200);
+    });
+    els.refPickList.appendChild(btn);
+  });
+  els.refPickModal.classList.remove('hidden');
+}
+
+async function showNodeInRefWindow(nodeId) {
+  const mapId = state.currentMapId;
+  if (!mapId || !nodeId) return;
+  const node = findNodeElement(nodeId)?.nodeObj;
+  const topic = node?.topic || '';
+  let refs = liveSwapPeers().filter((p) => p.role === 'ref' && p.clientId && p.clientId !== CLIENT_ID);
+  if (!refs.length && windowChannel && isSwapRole()) {
+    // 注册表可能还没收到刚打开的参考窗口：补问一次
+    const asked = await collectSwapPeers(160);
+    refs = asked.filter((p) => p.role === 'ref' && p.clientId && p.clientId !== CLIENT_ID);
+  }
+  if (!refs.length) {
+    const win = openRefWindow({ mapId, nodeId });
+    if (win) toast('没有打开的参考窗口，已新开一个：' + shortTopic(topic, 18), 2600);
+    return;
+  }
+  if (refs.length === 1) {
+    const res = await sendOpenNodeToWindow(refs[0].clientId, mapId, nodeId);
+    if (res.ok) toast(`已在参考窗口显示：${shortTopic(topic, 18)}`, 2400);
+    else toast('参考窗口打开失败：' + (res.error || '窗口可能已关闭'), 3200);
+    return;
+  }
+  openRefPickModal(refs, mapId, nodeId, topic);
+}
+
 function setupSwapWindowUI() {
   startSwapPresence();
   els.btnSwapWin?.addEventListener('click', () => { requestSwapWindow().catch((err) => toast('切换显示失败：' + (err?.message || err), 3000)); });
   els.swapClose?.addEventListener('click', closeSwapChooser);
   els.swapCancel?.addEventListener('click', closeSwapChooser);
   els.swapModal?.addEventListener('click', (e) => { if (e.target === els.swapModal) closeSwapChooser(); });
+  els.refPickClose?.addEventListener('click', closeRefPickModal);
+  els.refPickCancel?.addEventListener('click', closeRefPickModal);
+  els.refPickModal?.addEventListener('click', (e) => { if (e.target === els.refPickModal) closeRefPickModal(); });
+  els.refPickNew?.addEventListener('click', () => {
+    const info = pendingRefPick;
+    closeRefPickModal();
+    if (!info) return;
+    const win = openRefWindow(info);
+    if (win) toast('已新开参考窗口：' + shortTopic(state.title || '', 18), 2400);
+  });
   window.addEventListener('keydown', (e) => {
+    if (e.key === 'Escape' && els.refPickModal && !els.refPickModal.classList.contains('hidden')) {
+      e.preventDefault();
+      e.stopPropagation();
+      closeRefPickModal();
+      return;
+    }
     if (e.key === 'Escape' && els.swapModal && !els.swapModal.classList.contains('hidden')) {
       e.preventDefault();
       e.stopPropagation();
@@ -11768,7 +12137,7 @@ function setupWindowChannel() {
     }
     if (msg.type === 'open-node-command' && msg.target === CLIENT_ID) {
       if (!msg.mapId || !msg.nodeId) return;
-      try { window.focus(); } catch { /* ignore */ }
+      if (!msg.noFocus) { try { window.focus(); } catch { /* ignore */ } }
       jumpTo(msg.mapId, msg.nodeId).then((ok) => {
         try { windowChannel.postMessage({ type: 'open-node-result', reqId: msg.reqId, clientId: CLIENT_ID, ok: ok !== false }); } catch { /* ignore */ }
       }).catch((err) => {
@@ -11779,6 +12148,7 @@ function setupWindowChannel() {
     // 其它窗口保存了这份知识图谱（BroadcastChannel 快速通道；SSE 仍作为兜底）
     if (msg.type === 'map-updated') {
       if (msg.source === CLIENT_ID || !msg.mapId) return;
+      invalidateMapTextCache(msg.mapId);
       syncSidebarSoon();
       if (msg.mapId === state.currentMapId) {
         state.pendingExternalMapId = msg.mapId;
@@ -14119,21 +14489,30 @@ function bindEvents() {
     if (!q) { showRecentSearches(); return; }
     searchTimer = setTimeout(runGlobalSearch, 160);
   });
+  els.searchScopeBtn?.addEventListener('click', (e) => {
+    e.preventDefault();
+    e.stopPropagation();
+    toggleSearchScopePop();
+  });
+  updateSearchScopeButton();
   els.searchInput.addEventListener('focus', () => {
     if (!els.searchInput.value.trim()) { showRecentSearches(); return; }
-    if (els.searchResults.children.length) els.searchResults.classList.remove('hidden');
+    if (els.searchResults.children.length) { els.searchResults.classList.remove('hidden'); syncSearchPop(); }
   });
   // 用 Enter 打开结果后输入框仍保持焦点（值已清空），再点一次输入框不会再触发 focus，这里补上
   els.searchInput.addEventListener('click', () => {
     if (!els.searchInput.value.trim()) showRecentSearches();
   });
   els.searchInput.addEventListener('keydown', (e) => {
-    if (e.key === 'Escape') { hideSearchResults(); els.searchInput.blur(); return; }
+    if (e.key === 'Escape') {
+      if (els.searchScopePop && !els.searchScopePop.classList.contains('hidden')) { closeSearchScopePop(); return; }
+      hideSearchResults(); els.searchInput.blur(); return;
+    }
     if (e.key === 'ArrowDown' || e.key === 'ArrowUp') {
       if (!searchEntries.length) return;
       e.preventDefault();
       clearTimeout(searchTimer);
-      if (els.searchResults.classList.contains('hidden')) els.searchResults.classList.remove('hidden');
+      if (els.searchResults.classList.contains('hidden')) { els.searchResults.classList.remove('hidden'); syncSearchPop(); }
       if (searchActiveIndex < 0) setSearchActive(e.key === 'ArrowDown' ? 0 : searchEntries.length - 1);
       else setSearchActive(searchActiveIndex + (e.key === 'ArrowDown' ? 1 : -1));
       return;
@@ -14149,7 +14528,7 @@ function bindEvents() {
     if (e.key === 'Tab') hideSearchResults();
   });
   document.addEventListener('mousedown', (e) => {
-    if (!e.target.closest('.search-wrap')) hideSearchResults();
+    if (!e.target.closest('.search-wrap')) { hideSearchResults(); closeSearchScopePop(); }
     if (!e.target.closest('#richMenu')) closeRichMenu();
     if (!e.target.closest('#imgMenu')) closeImgMenu();
     if (!e.target.closest('#mediaRowMenu')) closeMediaRowMenu();
@@ -14414,9 +14793,9 @@ function bindEvents() {
     }
     const a = e.target.closest?.('.ml-ilink');
     if (!a) return;
-    // 在链接文字上拖选文字时不触发跳转
+    // 在链接文字上拖选文字时不触发跳转；但 Shift+单击 = 新窗口打开，Shift 会顺手扩选文字，不能因此挡掉跳转
     const selNow = window.getSelection();
-    if (selNow && !selNow.isCollapsed && selNow.toString().trim()) return;
+    if (!e.shiftKey && selNow && !selNow.isCollapsed && selNow.toString().trim()) return;
     e.preventDefault();
     e.stopPropagation();
     const resId = a.dataset.mlRes || '';
@@ -14601,7 +14980,8 @@ function getMapTransformEl() {
 // 另一个窗口保存了当前打开的 Weave：重新读取唯一数据源，保留本窗口的缩放 / 位置 / 选中
 async function reloadCurrentMapFromServer(mapId, { preserveView = true, reason = '' } = {}) {
   captureAllVideoPlayback();
-  const rec = await api(`/api/maps/${mapId}`);
+  invalidateMapTextCache(mapId);
+  const rec = await fetchMapRecord(mapId, { force: true });
   if (state.currentMapId !== mapId) return;
   const transformEl = getMapTransformEl();
   const oldTransform = preserveView && transformEl ? transformEl.style.transform : '';
@@ -14618,7 +14998,7 @@ async function reloadCurrentMapFromServer(mapId, { preserveView = true, reason =
     els.mapTitle.textContent = rec.title;
     try { dock?.setTitle('map', rec.title ? '知识图谱 · ' + rec.title : '知识图谱'); } catch { /* ignore */ }
     renderBookmarks();
-    const data = structuredClone(rec.data);
+    const data = rec.data;
     if (selId) expandPath(data.nodeData, selId);
     await mountMind(data);
     // mountMind 会 scaleFit，把本窗口原来看到的位置 / 缩放还原回去
@@ -14719,6 +15099,7 @@ function setupSync() {
     try { msg = JSON.parse(ev.data); } catch { return; }
     if (!msg || !msg.type) return;
     if (msg.type === 'map-saved') {
+      invalidateMapTextCache(msg.id);
       syncSidebarSoon();
       if (msg.id === state.currentMapId) {
         state.pendingExternalMapId = msg.id;
@@ -14727,8 +15108,10 @@ function setupSync() {
     } else if (msg.type === 'map-created') {
       syncSidebarSoon();
     } else if (msg.type === 'map-deleted') {
+      invalidateMapTextCache(msg.id);
       handleRemoteMapDeleted(msg.id);
     } else if (msg.type === 'maps-reloaded') {
+      mapTextCacheClear();
       syncSidebarSoon();
       if (state.currentMapId) {
         state.pendingExternalMapId = state.currentMapId;
@@ -14856,6 +15239,7 @@ async function boot() {
     openBeginnerGuide,
     addBookmarkAtCurrentView,
     jumpToBookmark,
+    jumpTo,
     renameBookmark,
     updateBookmarkView,
     moveBookmarkToIndex,

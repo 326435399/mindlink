@@ -16,7 +16,7 @@
   --canvas-line: rgba(63, 143, 99, .11);
   --danger: #c9483d;
   --ok: #2f8a58;
-  --topbar-h: 54px;
+  --topbar-h: 85px;
   --sidebar-w: 232px;
   --inspector-w: 300px;
   --bookmark-h: 36px;
@@ -34,15 +34,25 @@ button, input, textarea { font: inherit; color: inherit; }
 
 /* ---------- 顶栏 ---------- */
 #topbar {
-  height: var(--topbar-h);
   flex: none;
+  display: flex;
+  flex-direction: column;
+  align-items: stretch;
+  background: var(--panel);
+  border-bottom: 1px solid var(--border);
+}
+/* 两排顶栏：第一排 = 品牌 / 历史导航 / 标题 / 搜索（含范围）/ 保存；第二排 = 快捷访问（左）+ 功能菜单（右） */
+.tb-row {
   display: flex;
   align-items: center;
   gap: 10px;
   padding: 0 14px;
-  background: var(--panel);
-  border-bottom: 1px solid var(--border);
+  min-width: 0;
 }
+.tb-row-top { height: 46px; }
+.tb-row-bottom { height: 38px; border-top: 1px solid var(--border); background: var(--panel); gap: 8px; }
+.tb-row-bottom .quick-bar { flex: 1 1 auto; min-width: 0; }
+.tb-row-bottom .actions-menu { flex: none; }
 .brand { font-size: 16px; font-weight: 700; color: var(--accent); letter-spacing: .2px; margin-right: 4px; }
 .nav { display: flex; gap: 4px; }
 .icon-btn {
@@ -107,17 +117,49 @@ button, input, textarea { font: inherit; color: inherit; }
 .quick-arrow:disabled { opacity: .28; cursor: default; }
 #quickMenu { min-width: 208px; }
 
-.search-wrap { position: relative; margin-left: auto; width: min(340px, 32vw); }
+.search-wrap { position: relative; margin-left: auto; width: min(430px, 38vw); min-width: 220px; }
+.search-box { position: relative; display: flex; align-items: center; }
 #searchInput {
   width: 100%; height: 34px; border-radius: 9px; border: 1px solid var(--border);
-  background: var(--panel-2); padding: 0 12px; outline: none;
+  background: var(--panel-2); padding: 0 64px 0 12px; outline: none;
 }
 #searchInput:focus { border-color: var(--accent); background: #fff; box-shadow: 0 0 0 3px var(--accent-soft); }
-.search-results {
-  position: absolute; top: 40px; left: 0; right: 0; max-height: 420px; overflow-y: auto;
-  background: var(--panel); border: 1px solid var(--border); border-radius: var(--radius);
-  box-shadow: 0 12px 32px rgba(20, 30, 50, .14); z-index: 50; padding: 6px;
+/* 搜索范围按钮：贴在输入框右侧，显示当前勾选数量；点开下方复选框面板 */
+.search-scope-btn {
+  position: absolute; right: 4px; top: 50%; transform: translateY(-50%);
+  height: 26px; padding: 0 6px; display: inline-flex; align-items: center; gap: 2px;
+  border: 1px solid transparent; border-radius: 6px; background: transparent; color: var(--muted);
+  cursor: pointer; font-size: 11px; line-height: 1;
 }
+.search-scope-btn > .wi { width: 15px; height: 15px; }
+.search-scope-btn:hover { background: var(--bg); border-color: var(--border); color: var(--text); }
+.search-scope-btn.active { background: var(--accent-soft); color: var(--accent); }
+.search-scope-btn.open { background: var(--accent-soft); border-color: var(--accent-border); color: var(--accent); }
+.search-scope-count { font-size: 10.5px; font-weight: 600; padding: 0 1px; }
+.search-pop {
+  position: absolute; top: 38px; left: 0; right: 0; z-index: 60;
+  background: var(--panel); border: 1px solid var(--border); border-radius: var(--radius);
+  box-shadow: 0 12px 32px rgba(20, 30, 50, .14); overflow: hidden;
+}
+.search-results {
+  position: static; max-height: 400px; overflow-y: auto;
+  background: transparent; border: 0; border-radius: 0; box-shadow: none; padding: 6px; z-index: auto;
+}
+/* 搜索范围复选面板（位于搜索框正下方、结果列表上方） */
+.search-scope-pop { padding: 9px 10px 8px; background: var(--panel-2); border-bottom: 1px solid var(--border); }
+.search-pop > .search-scope-pop:last-child { border-bottom: 0; }
+.ss-head { display: flex; align-items: center; gap: 6px; color: #3c5537; font-size: 11.5px; font-weight: 600; }
+.ss-head .ss-hint { margin-left: auto; font-size: 10.5px; font-weight: 400; color: var(--muted); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.ss-list { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 1px 6px; margin-top: 5px; }
+.ss-item { display: flex; align-items: center; gap: 6px; padding: 4px 5px; border-radius: 6px; cursor: pointer; font-size: 12px; color: var(--text); min-width: 0; }
+.ss-item:hover { background: var(--accent-soft); }
+.ss-item input[type="checkbox"] { flex: none; width: 14px; height: 14px; margin: 0; accent-color: var(--accent); cursor: pointer; }
+.ss-item > span { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.ss-item.ss-disabled { opacity: .55; cursor: not-allowed; }
+.ss-actions { display: flex; align-items: center; gap: 6px; margin-top: 6px; }
+.ss-mini { height: 24px; padding: 0 9px; border-radius: 6px; border: 1px solid var(--border); background: var(--panel); color: var(--muted); cursor: pointer; font-size: 11px; }
+.ss-mini:hover { color: var(--accent); border-color: var(--accent); background: var(--accent-soft); }
+.ss-actions .ss-count { margin-left: auto; font-size: 10.5px; color: var(--muted); white-space: nowrap; }
 .search-item { padding: 8px 10px; border-radius: 8px; cursor: pointer; }
 .search-item:hover, .search-item.active { background: var(--accent-soft); }
 .search-item .si-topic { font-weight: 600; margin-bottom: 2px; display: flex; gap: 6px; align-items: center; min-width: 0; }
@@ -155,6 +197,7 @@ button, input, textarea { font: inherit; color: inherit; }
   background: var(--accent-soft); color: var(--accent); flex: none;
 }
 .badge.note { background: #fff3e0; color: #b45309; }
+.badge.map-hit { background: #eef2ff; color: #4338ca; }
 
 .actions { display: flex; align-items: center; gap: 8px; }
 .btn {
@@ -903,7 +946,8 @@ body.fp-dragging { user-select: none; cursor: move; }
 ------------------------------------------------------------ */
 /* 边缘箭头：极简 —— 只有一枚圆润的 clay 折线箭头（无底框 / 无投影），悬停时出现淡淡的薄荷圆角底 */
 .edge-toggle {
-  position: fixed; top: 50%; transform: translateY(-50%); z-index: 48;
+  /* 两排顶栏下画布从顶栏下方开始：箭头重心与画布（内容区）垂直中线对齐 = 50vh + 顶栏高度的一半 */
+  position: fixed; top: calc(50vh + (var(--topbar-h) / 2)); transform: translateY(-50%); z-index: 48;
   width: 24px; height: 44px; padding: 0; margin: 0;
   display: flex; align-items: center; justify-content: center;
   border: 0; border-radius: 12px;
@@ -911,7 +955,8 @@ body.fp-dragging { user-select: none; cursor: move; }
   opacity: .82; transition: background .15s ease, opacity .15s ease, transform .15s ease;
 }
 .edge-toggle.edge-left { left: 0; border-radius: 0 12px 12px 0; }
-.edge-toggle.edge-right { position: absolute; right: 0; border-radius: 12px 0 0 12px; }
+/* 右边缘箭头在 #mapPanel 内绝对定位：top:50% 即主视图面板自己的垂直中线（整页布局 = 画布垂直中线；拼窗分屏时仍在主视图内居中） */
+.edge-toggle.edge-right { position: absolute; right: 0; top: 50%; border-radius: 12px 0 0 12px; }
 .edge-toggle:hover { opacity: 1; background: var(--accent-soft); }
 .edge-toggle.is-collapsed { opacity: 1; background: rgba(227, 242, 232, .75); }
 .edge-toggle.is-collapsed:hover { background: var(--accent-soft); }

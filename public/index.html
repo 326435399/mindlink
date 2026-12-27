@@ -12,35 +12,47 @@
 <body>
   <div id="app">
     <header id="topbar">
-      <div class="brand" id="brand" title="操作约定：单击 = 内置打开 / 跳转；Shift+单击 = 用系统默认程序 / 新窗口打开；右键 = 更多菜单；中键拖动 = 平移画布；F = 聚焦选中节点">Weave</div>
-      <div class="nav">
-        <button id="btnBack" class="icon-btn" title="后退历史跳转（Alt+←）；Ctrl+Z 优先撤销节点文字修改，没有可撤销文字时后退" disabled><span class="wi wi-back"></span></button>
-        <button id="btnForward" class="icon-btn" title="前进历史跳转（Alt+→）；Ctrl+Y / Ctrl+Shift+Z 优先重做节点文字修改，没有可重做文字时前进" disabled><span class="wi wi-forward"></span></button>
+      <div class="tb-row tb-row-top">
+        <div class="brand" id="brand" title="操作约定：单击 = 内置打开 / 跳转；Shift+单击 = 用系统默认程序 / 新窗口打开；右键 = 更多菜单；中键拖动 = 平移画布；F = 聚焦选中节点">Weave</div>
+        <div class="nav">
+          <button id="btnBack" class="icon-btn" title="后退历史跳转（Alt+←）；Ctrl+Z 优先撤销节点文字修改，没有可撤销文字时后退" disabled><span class="wi wi-back"></span></button>
+          <button id="btnForward" class="icon-btn" title="前进历史跳转（Alt+→）；Ctrl+Y / Ctrl+Shift+Z 优先重做节点文字修改，没有可重做文字时前进" disabled><span class="wi wi-forward"></span></button>
+        </div>
+        <div id="mapTitle" class="map-title">未打开知识图谱</div>
+        <div class="search-wrap">
+          <div class="search-box">
+            <input id="searchInput" type="search" placeholder="搜索 Weave  Ctrl+K" title="支持语法：tag:标签（精确标签）· in:图名/文件夹（限定范围）· -词（排除）· &quot;短语&quot; · OR（任一组命中）" autocomplete="off">
+            <button id="searchScopeBtn" class="search-scope-btn" type="button" title="搜索范围：勾选要搜索的内容（节点标题与原文 / 备注 / 标签 / 别名 / 文件夹资源 / 网页链接 / 图谱名）"><span class="wi wi-list no-mr"></span><span id="searchScopeCount" class="search-scope-count"></span></button>
+          </div>
+          <div id="searchPop" class="search-pop hidden">
+            <div id="searchScopePop" class="search-scope-pop hidden" role="group" aria-label="搜索范围"></div>
+            <div id="searchResults" class="search-results hidden"></div>
+          </div>
+        </div>
+        <div class="actions actions-main">
+          <span id="saveStatus" class="save-status"></span>
+          <button id="btnSave" class="btn primary" title="立即保存当前 Weave（Ctrl+S）；平时也会自动保存，这个按钮用于手动确认保存">保存</button>
+          <button id="btnRefLinkHost" class="btn hidden" title="跨窗口建链：本窗口选中文字 → 链到宿主窗口选中的节点；本窗口选中节点 → 链到宿主窗口选中的文字（行内链接）或节点（双向链接）"><span class="wi wi-link"></span>链到宿主窗</button>
+          <button id="btnRefDock" class="btn hidden" title="把这个独立参考窗作为面板拼进主窗口（像 Unity 一样停靠 / 分屏）"><span class="wi wi-copy"></span>拼入主窗</button>
+        </div>
       </div>
-      <div id="mapTitle" class="map-title">未打开知识图谱</div>
-      <!-- 顶栏「快捷访问」：全局文件夹书签（可拖动排序 / 拖出移除 / 超出时左右滚动；只存路径不复制文件） -->
-      <div id="quickBar" class="quick-bar" aria-label="快捷访问">
-        <button id="quickPrev" class="quick-arrow quick-prev hidden" type="button" title="向左滚动快捷访问"><span class="wi wi-back no-mr"></span></button>
-        <div id="quickList" class="quick-list" role="list"></div>
-        <button id="quickNext" class="quick-arrow quick-next hidden" type="button" title="向右滚动快捷访问"><span class="wi wi-forward no-mr"></span></button>
-      </div>
-      <div class="search-wrap">
-        <input id="searchInput" type="search" placeholder="搜索 Weave  Ctrl+K" title="支持语法：tag:标签（精确标签）· in:图名/文件夹（限定范围）· -词（排除）· &quot;短语&quot; · OR（任一组命中）" autocomplete="off">
-        <div id="searchResults" class="search-results hidden"></div>
-      </div>
-      <div class="actions">
-        <span id="saveStatus" class="save-status"></span>
-        <button id="btnSave" class="btn primary" title="立即保存当前 Weave（Ctrl+S）；平时也会自动保存，这个按钮用于手动确认保存">保存</button>
-        <button id="btnFile" class="btn" title="文件：新建 / 打开 / 导入 XMind / 保存 / 另存为 .lcyx">文件 ▾</button>
-        <button id="btnSwapWin" class="btn" type="button" title="和参考窗口交换显示：把本窗口与参考窗口正在看的图谱 / 节点互换（只有一个参考窗口时直接交换；有多个时弹出选择）"><span class="wi wi-swap"></span>切换窗口</button>
-        <button id="btnTemplate" class="btn" title="模板：常用模板快速新建 / 把当前 Weave 保存为自定义模板">模板 ▾</button>
-        <button id="btnOpenWin" class="btn" title="窗口 / 视口：参考窗、星空图谱、资料窗口（单击在新窗口打开；Shift+单击或菜单里「⧉ 拼入」= 直接拼进主窗口作为停靠面板）；以后新增的窗口 / 视口也会出现在这个菜单里">窗口 ▾</button>
-        <button id="btnHelpWin" class="btn" title="帮助：新手指引（所有功能 + 范例知识图谱）/ 使用说明（单击新窗口打开；Shift+单击或行内「⧉ 拼入」= 拼进主窗口作为面板）">帮助 ▾</button>
-        <button id="btnDock" class="btn" title="布局与拼窗（Unity 风格）：拼入星空图谱 / 参考视图 / 资料窗口 / 说明；一键布局模板；保存布局、读取布局、重置布局；拖动标签页可分屏，拖出可浮动或独立窗口">布局 ▾</button>
-        <input id="fileImport" type="file" accept=".xmind" hidden>
-        <input id="backupImport" type="file" accept=".lcyx,.neuron,.mlpack,.zip,application/zip" hidden>
-        <button id="btnRefLinkHost" class="btn hidden" title="跨窗口建链：本窗口选中文字 → 链到宿主窗口选中的节点；本窗口选中节点 → 链到宿主窗口选中的文字（行内链接）或节点（双向链接）"><span class="wi wi-link"></span>链到宿主窗</button>
-        <button id="btnRefDock" class="btn hidden" title="把这个独立参考窗作为面板拼进主窗口（像 Unity 一样停靠 / 分屏）"><span class="wi wi-copy"></span>拼入主窗</button>
+      <div class="tb-row tb-row-bottom">
+        <!-- 第二排左侧「快捷访问」：全局文件夹书签（可拖动排序 / 拖出移除 / 超出时左右滚动；只存路径不复制文件） -->
+        <div id="quickBar" class="quick-bar" aria-label="快捷访问">
+          <button id="quickPrev" class="quick-arrow quick-prev hidden" type="button" title="向左滚动快捷访问"><span class="wi wi-back no-mr"></span></button>
+          <div id="quickList" class="quick-list" role="list"></div>
+          <button id="quickNext" class="quick-arrow quick-next hidden" type="button" title="向右滚动快捷访问"><span class="wi wi-forward no-mr"></span></button>
+        </div>
+        <div class="actions actions-menu">
+          <button id="btnFile" class="btn" title="文件：新建 / 打开 / 导入 XMind / 保存 / 另存为 .lcyx">文件 ▾</button>
+          <button id="btnSwapWin" class="btn" type="button" title="和参考窗口交换显示：把本窗口与参考窗口正在看的图谱 / 节点互换（只有一个参考窗口时直接交换；有多个时弹出选择）"><span class="wi wi-swap"></span>切换窗口</button>
+          <button id="btnTemplate" class="btn" title="模板：常用模板快速新建 / 把当前 Weave 保存为自定义模板">模板 ▾</button>
+          <button id="btnOpenWin" class="btn" title="窗口 / 视口：参考窗、星空图谱、资料窗口（单击在新窗口打开；Shift+单击或菜单里「⧉ 拼入」= 直接拼进主窗口作为停靠面板）；以后新增的窗口 / 视口也会出现在这个菜单里">窗口 ▾</button>
+          <button id="btnHelpWin" class="btn" title="帮助：新手指引（所有功能 + 范例知识图谱）/ 使用说明（单击新窗口打开；Shift+单击或行内「⧉ 拼入」= 拼进主窗口作为面板）">帮助 ▾</button>
+          <button id="btnDock" class="btn" title="布局与拼窗（Unity 风格）：拼入星空图谱 / 参考视图 / 资料窗口 / 说明；一键布局模板；保存布局、读取布局、重置布局；拖动标签页可分屏，拖出可浮动或独立窗口">布局 ▾</button>
+          <input id="fileImport" type="file" accept=".xmind" hidden>
+          <input id="backupImport" type="file" accept=".lcyx,.neuron,.mlpack,.zip,application/zip" hidden>
+        </div>
       </div>
     </header>
     <!-- 最左 / 最右边缘箭头：收起 / 展开 Weave 库（左）与节点面板（右） -->
@@ -384,6 +396,22 @@
         <div id="swapList" class="swap-list"></div>
         <div class="url-actions">
           <button id="swapCancel" class="btn" type="button">取消</button>
+        </div>
+      </div>
+    </div>
+
+    <!-- 右键「在指定窗口显示」：有多个参考窗口时选择送到哪一个 -->
+    <div id="refPickModal" class="modal hidden">
+      <div class="modal-box swap-box">
+        <div class="modal-head">
+          <span>在哪个参考窗口显示这个节点？</span>
+          <button id="refPickClose" class="icon-btn" type="button" title="关闭"><span class="wi wi-close no-mr"></span></button>
+        </div>
+        <div class="swap-hint">只让选中的参考窗口切换到这个节点，主窗口保持不动（不跳转）。</div>
+        <div id="refPickList" class="swap-list"></div>
+        <div class="url-actions">
+          <button id="refPickNew" class="btn" type="button" title="新开一个参考窗口来显示这个节点"><span class="wi wi-plus"></span>新开参考窗口</button>
+          <button id="refPickCancel" class="btn" type="button">取消</button>
         </div>
       </div>
     </div>

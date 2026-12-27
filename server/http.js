@@ -188,6 +188,30 @@ function sendJson(res, status, data) {
   res.end(body);
 }
 
+// 发送已经序列化好的 JSON（vault.getWire 缓存的大图 JSON）：按需 gzip 并缓存压缩结果，避免每次打开大图都重新 stringify + gzip
+function sendWireJson(res, status, wire) {
+  const body = typeof wire === 'string' ? wire : wire.body;
+  const headers = { 'Content-Type': 'application/json; charset=utf-8', 'Cache-Control': 'no-store' };
+  if (!wire.bytes) wire.bytes = Buffer.byteLength(body, 'utf8');
+  let ae = '';
+  try { ae = String(res.req?.headers?.['accept-encoding'] || ''); } catch { ae = ''; }
+  if (wire.bytes > 32768 && ae.includes('gzip')) {
+    try {
+      if (!wire.gz) wire.gz = zlib.gzipSync(body, { level: 4 });
+      if (wire.gz.length < wire.bytes) {
+        headers['Content-Encoding'] = 'gzip';
+        headers['Content-Length'] = wire.gz.length;
+        headers.Vary = 'Accept-Encoding';
+        res.writeHead(status, headers);
+        return res.end(wire.gz);
+      }
+    } catch { /* 回退为不压缩 */ }
+  }
+  headers['Content-Length'] = wire.bytes;
+  res.writeHead(status, headers);
+  res.end(body);
+}
+
 function sendText(res, status, text, type = 'text/plain; charset=utf-8') {
   res.writeHead(status, { 'Content-Type': type, 'Cache-Control': 'no-store' });
   res.end(text);
@@ -685,13 +709,20 @@ export function createHttpServer(vault, options = {}) {
       if (mapMatch) {
         const id = mapMatch[1];
         if (method === 'GET') {
+          if (typeof vault.getWire === 'function') {
+            const wire = vault.getWire(id);
+            if (wire) return sendWireJson(res, 200, wire);
+            return sendJson(res, 404, { error: '知识图谱不存在' });
+          }
           const map = vault.get(id);
           return map ? sendJson(res, 200, map) : sendJson(res, 404, { error: '知识图谱不存在' });
         }
         if (method === 'PUT') {
           try {
             const body = await readJson(req);
-            const saved = vault.save(id, body);
+            // ?slim=1：自动保存只要元信息 / 链接，不用把整棵大图（几十 MB）再发回客户端
+            const slim = url.searchParams.get('slim') === '1' || String(req.headers?.['x-weave-slim'] || '') === '1';
+            const saved = slim ? vault.save(id, body, { slim: true }) : vault.save(id, body);
             if (saved) broadcast({ type: 'map-saved', id, updatedAt: saved.updatedAt, nodeCount: saved.nodeCount }, clientOf(req));
             return saved ? sendJson(res, 200, saved) : sendJson(res, 404, { error: '知识图谱不存在' });
           } catch (err) {
@@ -771,7 +802,9 @@ export function createHttpServer(vault, options = {}) {
 
       if (method === 'GET' && pathname === '/api/search') {
         const q = url.searchParams.get('q') || '';
-        const detailed = typeof vault.searchDetailed === 'function' ? vault.searchDetailed(q) : { results: vault.search(q), folders: [], links: [] };
+        const fields = url.searchParams.get('fields') || '';
+        const opts = fields ? { fields } : undefined;
+        const detailed = typeof vault.searchDetailed === 'function' ? vault.searchDetailed(q, opts) : { results: vault.search(q, opts), folders: [], links: [] };
         return sendJson(res, 200, { query: q, results: detailed.results, folders: detailed.folders || [], links: detailed.links || [] });
       }
 
