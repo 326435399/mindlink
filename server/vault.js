@@ -5106,6 +5106,7 @@ export class Vault {
       .map((s) => String(s).trim())
       .filter(Boolean)
       .slice(0, 6);
+    const fullTopic = String(node.topic || '').trim() || '（空主题）';
     const preview = {
       ok: true,
       exists: true,
@@ -5113,7 +5114,8 @@ export class Vault {
       mapTitle: rec.title || '',
       mapFolder: rec.folder || '',
       nodeId,
-      topic: String(node.topic || '').trim() || '（空主题）',
+      topic: fullTopic.length > 240 ? fullTopic.slice(0, 240) + '…' : fullTopic,
+      topicTruncated: fullTopic.length > 240,
       note: noteText,
       noteTruncated: flatNote.length > noteText.length,
       image: images[0] || '',

@@ -8927,6 +8927,190 @@ async function main() {
     }
   });
 
+  await step('C79', '链接悬停预览卡（约 0.5s 显示标题 / 所在文件 / 备注摘录 / 首图 / 标签）+ 复制链接地址 / 引用（出链行右键、搜索结果右键、行内链接右键、节点右键）+ 粘贴内链自动成为行内链接', async () => {
+    const m = await mutApi('/api/maps', jsonOpt('POST', { title: '预览复制测试图', folder: '测试/预览' }));
+    const mapId = m.id;
+    let p = null;
+    try {
+      await mutApi('/api/maps/' + mapId, jsonOpt('PUT', {
+        title: '预览复制测试图',
+        data: { nodeData: { id: 'pv-root', topic: '预览复制根', expanded: true, children: [
+          { id: 'pv-src', topic: '源节点文字', note: '源节点备注' },
+          { id: 'pv-a', topic: '目标节点甲', note: '目标备注文字：预览用', tags: ['预览标签'], image: { url: '/static/icons/ui-link.png', width: 160 } },
+          { id: 'pv-inline', topic: '带行内链接节点', rich: [{ t: '带行内链接节点', l: `mindlink://${mapId}:pv-src` }] },
+        ] }, direction: 1 },
+        links: { 'pv-src': [{ to: `${mapId}:pv-a` }] },
+      }));
+      p = await browser.newPage();
+      const perr = [];
+      p.on('pageerror', (e) => perr.push(String(e.message || e)));
+      await p.setViewport({ width: 1440, height: 900 });
+      await p.goto(`${mutBase}/?mapId=${mapId}`, { waitUntil: 'domcontentloaded' });
+      await p.evaluate(() => { try { localStorage.removeItem('weave.searchScopes.v1'); localStorage.removeItem('weave.searchMapScope.v1'); } catch { /* ignore */ } });
+      await p.reload({ waitUntil: 'domcontentloaded' });
+      await waitUntilReady(p, 4);
+      // 拦截 clipboard.writeText 记录复制内容
+      await p.evaluate(() => {
+        window.__copied = [];
+        try {
+          const orig = navigator.clipboard.writeText.bind(navigator.clipboard);
+          navigator.clipboard.writeText = async (t) => { window.__copied.push(String(t)); try { await orig(t); } catch { /* ignore */ } };
+        } catch { /* ignore */ }
+      });
+      // 1) 搜索结果悬停 → 预览卡（标题 / 文件 / 备注 / 标签 / 首图）
+      await p.click('#searchInput');
+      await p.evaluate(() => {
+        const i = document.getElementById('searchInput');
+        i.focus();
+        i.value = '目标节点甲';
+        i.dispatchEvent(new Event('input', { bubbles: true }));
+      });
+      await p.waitForFunction(() => [...document.querySelectorAll('#searchResults .search-item')].some((x) => /目标节点甲/.test(x.textContent)), { timeout: 8000, polling: 100 });
+      await sleep(800); // 等 0.5s 悬停延时
+      await p.hover('#searchResults .search-item');
+      await p.waitForFunction(() => {
+        const c = document.getElementById('nodePreviewCard');
+        return c && !c.classList.contains('hidden');
+      }, { timeout: 5000, polling: 100 });
+      await sleep(400);
+      const pv = await p.evaluate(() => {
+        const c = document.getElementById('nodePreviewCard');
+        return {
+          text: c?.textContent || '',
+          img: c?.querySelector('.np-img')?.getAttribute('src') || '',
+          title: c?.querySelector('.np-title')?.textContent || '',
+          file: c?.querySelector('.np-file')?.textContent || '',
+          note: c?.querySelector('.np-note')?.textContent || '',
+          tags: [...(c?.querySelectorAll('.np-tag') || [])].map((x) => x.textContent),
+        };
+      });
+      assert(pv.title === '目标节点甲' && /预览复制测试图/.test(pv.file) && /测试\/预览/.test(pv.file), '悬停预览卡应显示目标标题与所在文件：' + JSON.stringify(pv));
+      assert(/目标备注文字：预览用/.test(pv.note) && pv.tags.includes('#预览标签') && pv.img === '/static/icons/ui-link.png', '悬停预览卡应显示备注摘录 / 标签 / 首图：' + JSON.stringify(pv));
+      // 搜索结果右键 → 复制链接地址 / 复制引用
+      await p.evaluate(() => {
+        const it = [...document.querySelectorAll('#searchResults .search-item')].find((x) => /目标节点甲/.test(x.textContent));
+        const r = it.getBoundingClientRect();
+        it.dispatchEvent(new MouseEvent('contextmenu', { bubbles: true, cancelable: true, clientX: r.left + 30, clientY: r.top + 12 }));
+      });
+      await p.waitForFunction(() => {
+        const m = document.getElementById('linkTargetMenu');
+        return m && m.querySelectorAll('.im-item').length >= 4;
+      }, { timeout: 4000, polling: 100 });
+      const ctxMenu = await p.evaluate(() => [...document.querySelectorAll('#linkTargetMenu .im-item')].map((x) => x.textContent.trim()));
+      assert(ctxMenu.some((t) => /在指定窗口显示/.test(t)) && ctxMenu.some((t) => /复制链接地址（Weave 内链）/.test(t)) && ctxMenu.some((t) => /复制引用（标题 · 文件名）/.test(t)), '链接目标右键菜单应有复制链接地址 / 复制引用：' + JSON.stringify(ctxMenu));
+      await p.evaluate(() => [...document.querySelectorAll('#linkTargetMenu .im-item')].find((x) => /复制链接地址/.test(x.textContent))?.click());
+      await sleep(300);
+      await p.evaluate(() => {
+        const it = [...document.querySelectorAll('#searchResults .search-item')].find((x) => /目标节点甲/.test(x.textContent));
+        const r = it.getBoundingClientRect();
+        it.dispatchEvent(new MouseEvent('contextmenu', { bubbles: true, cancelable: true, clientX: r.left + 30, clientY: r.top + 12 }));
+      });
+      await p.waitForFunction(() => document.querySelectorAll('#linkTargetMenu .im-item').length >= 4, { timeout: 4000, polling: 100 });
+      await p.evaluate(() => [...document.querySelectorAll('#linkTargetMenu .im-item')].find((x) => /复制引用/.test(x.textContent))?.click());
+      await sleep(300);
+      let copied = await p.evaluate(() => window.__copied.slice());
+      assert(copied.includes(`mindlink://${mapId}:pv-a`), '复制链接地址应写入 mindlink:// 内链：' + JSON.stringify(copied));
+      assert(copied.includes('「目标节点甲」 · 预览复制测试图'), '复制引用应为「标题 · 文件名」：' + JSON.stringify(copied));
+      // 关闭搜索，选中源节点（出链行有 → 目标节点甲）
+      await p.evaluate(() => { document.getElementById('searchInput').value = ''; document.getElementById('searchInput').blur(); document.getElementById('searchResults').classList.add('hidden'); });
+      await p.evaluate((mid) => window.__mindlink.jumpTo(mid, 'pv-src'), mapId);
+      await p.waitForFunction(() => document.querySelectorAll('#outLinks .link-row').length > 0, { timeout: 5000, polling: 100 });
+      await sleep(300);
+      await p.hover('#outLinks .link-row');
+      await p.waitForFunction(() => {
+        const c = document.getElementById('nodePreviewCard');
+        return c && !c.classList.contains('hidden') && /目标节点甲/.test(c.textContent);
+      }, { timeout: 5000, polling: 100 });
+      // 出链行右键 → 复制链接地址
+      const rowBox = await p.evaluate(() => { const r = document.querySelector('#outLinks .link-row').getBoundingClientRect(); return { x: r.left + r.width / 2, y: r.top + r.height / 2 }; });
+      await p.mouse.click(rowBox.x, rowBox.y, { button: 'right' });
+      await p.waitForFunction(() => document.querySelectorAll('#linkTargetMenu .im-item').length >= 4, { timeout: 4000, polling: 100 });
+      await p.evaluate(() => [...document.querySelectorAll('#linkTargetMenu .im-item')].find((x) => /复制链接地址/.test(x.textContent))?.click());
+      await sleep(250);
+      copied = await p.evaluate(() => window.__copied.slice());
+      assert(copied.filter((t) => t === `mindlink://${mapId}:pv-a`).length >= 2, '出链行右键复制链接地址应写入内链：' + JSON.stringify(copied));
+      // 2) 行内链接右键 → 富文本菜单「复制链接地址」
+      await p.evaluate((mid) => window.__mindlink.jumpTo(mid, 'pv-inline'), mapId);
+      await p.waitForFunction(() => window.__mindlink?.state?.selectedNodeId === 'pv-inline', { timeout: 5000, polling: 100 });
+      await sleep(350);
+      const ilSel = await p.evaluate(() => {
+        const tpc = [...document.querySelectorAll('#map .me-tpc')].find((x) => x.nodeObj?.id === 'pv-inline');
+        const a = tpc?.querySelector('.ml-ilink[data-ml-link]');
+        if (!a) return null;
+        const range = document.createRange();
+        range.selectNodeContents(a);
+        const sel = window.getSelection();
+        sel.removeAllRanges();
+        sel.addRange(range);
+        const r = a.getBoundingClientRect();
+        return { x: r.left + r.width / 2, y: r.top + r.height / 2 };
+      });
+      assert(ilSel, '未找到行内链接');
+      await p.mouse.click(ilSel.x, ilSel.y, { button: 'right' });
+      await p.waitForFunction(() => {
+        const m = document.getElementById('richMenu');
+        const b = document.getElementById('rmCopyLink');
+        return m && !m.classList.contains('hidden') && b && b.style.display !== 'none';
+      }, { timeout: 4000, polling: 100 });
+      await p.click('#rmCopyLink');
+      await sleep(250);
+      copied = await p.evaluate(() => window.__copied.slice());
+      assert(copied.includes(`mindlink://${mapId}:pv-src`), '行内链接右键「复制链接地址」应复制目标内链：' + JSON.stringify(copied));
+      // 3) 节点右键菜单两项存在 + 复制
+      await p.evaluate((mid) => window.__mindlink.jumpTo(mid, 'pv-a'), mapId);
+      await p.waitForFunction(() => window.__mindlink?.state?.selectedNodeId === 'pv-a', { timeout: 5000, polling: 100 });
+      await sleep(300);
+      const nodePos = await p.evaluate(() => {
+        const tpc = [...document.querySelectorAll('#map .me-tpc')].find((x) => x.nodeObj?.id === 'pv-a');
+        const r = tpc.getBoundingClientRect();
+        return { x: r.left + 20, y: r.top + r.height / 2 };
+      });
+      await p.mouse.click(nodePos.x, nodePos.y, { button: 'right' });
+      await p.waitForFunction(() => {
+        const m = document.querySelector('.mind-elixir-menu, .me-context-menu, #ml-ctx-copylink, [data-ml-ctx]');
+        return m && document.getElementById('ml-ctx-copylink');
+      }, { timeout: 5000, polling: 100 });
+      const nodeMenu = await p.evaluate(() => ({
+        copy: document.getElementById('ml-ctx-copylink')?.textContent || '',
+        quote: document.getElementById('ml-ctx-copyquote')?.textContent || '',
+      }));
+      assert(/复制链接地址/.test(nodeMenu.copy) && /复制引用/.test(nodeMenu.quote), '节点右键菜单应有复制链接地址与复制引用：' + JSON.stringify(nodeMenu));
+      await p.evaluate(() => document.getElementById('ml-ctx-copyquote')?.click());
+      await sleep(300);
+      copied = await p.evaluate(() => window.__copied.slice());
+      assert(copied.includes('「目标节点甲」 · 预览复制测试图'), '节点右键复制引用应写入「标题 · 文件名」：' + JSON.stringify(copied));
+      // 4) 粘贴内链到任意选中节点 → 自动追加行内链接 + 双向链接
+      await p.evaluate((mid) => window.__mindlink.jumpTo(mid, 'pv-inline'), mapId);
+      await p.waitForFunction(() => window.__mindlink?.state?.selectedNodeId === 'pv-inline', { timeout: 5000, polling: 100 });
+      await sleep(300);
+      await p.evaluate((href) => {
+        const dt = new DataTransfer();
+        dt.setData('text/plain', href);
+        document.body.dispatchEvent(new ClipboardEvent('paste', { clipboardData: dt, bubbles: true, cancelable: true }));
+      }, `mindlink://${mapId}:pv-a`);
+      await p.waitForFunction((href) => !!document.querySelector(`#map .me-tpc .ml-ilink[data-ml-link="${href}"]`), { timeout: 6000, polling: 100 }, `mindlink://${mapId}:pv-a`);
+      await sleep(500);
+      const pasted = await p.evaluate((href) => {
+        const tpc = [...document.querySelectorAll('#map .me-tpc')].find((x) => x.nodeObj?.id === 'pv-inline');
+        const links = [...tpc.querySelectorAll('.ml-ilink[data-ml-link]')].map((a) => ({ text: a.textContent, link: a.dataset.mlLink }));
+        const node = tpc.nodeObj;
+        return { links, ok: links.some((x) => x.link === href && x.text === '目标节点甲'), text: node.topic || '', rich: Array.isArray(node.rich) ? node.rich.length : 0 };
+      }, `mindlink://${mapId}:pv-a`);
+      assert(pasted.ok && /带行内链接节点/.test(pasted.text) && pasted.rich >= 2, '粘贴内链应在节点文字后追加行内链接（文字 = 目标标题）：' + JSON.stringify(pasted));
+      // 粘贴后两端双向链接已建立（重新拉图校验 links）
+      await sleep(400);
+      const linksAfter = await mutApi('/api/maps/' + mapId).then((r) => r.links || {});
+      assert((linksAfter['pv-inline'] || []).some((l) => l.to === `${mapId}:pv-a`), '粘贴内链应同时建立节点出链：' + JSON.stringify(linksAfter['pv-inline']));
+      assert((linksAfter['pv-a'] || []).some((l) => l.to === `${mapId}:pv-inline`), '粘贴内链应同时建立反向链接：' + JSON.stringify(linksAfter['pv-a']));
+      assert(perr.length === 0, '预览/复制测试页报错：' + perr.slice(0, 2).join(' | '));
+      return '悬停预览卡（标题/文件/备注/标签/首图）✓ · 出链行右键复制内链 ✓ · 搜索结果右键复制内链+引用 ✓ · 行内链接右键复制 ✓ · 节点右键两项 ✓ · 粘贴内链自动成为行内链接并建双向链接 ✓';
+    } finally {
+      await p?.evaluate(() => { try { localStorage.removeItem('weave.searchScopes.v1'); localStorage.removeItem('weave.searchMapScope.v1'); } catch { /* ignore */ } }).catch(() => {});
+      await p?.close().catch(() => {});
+      await mutApi('/api/maps/' + mapId, { method: 'DELETE' }).catch(() => {});
+    }
+  });
+
   beginGroup('D. 真实库只读：Maya汇总 媒体卡片与文档预览（浏览器）');
   await step('D1', '真实 Maya汇总：文档单元格 / 视频卡片 / 图片节点渲染', async () => {
     const mediaMapMeta = pick('', 'Maya汇总');

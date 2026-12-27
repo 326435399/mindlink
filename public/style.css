@@ -222,6 +222,23 @@ button, input, textarea { font: inherit; color: inherit; }
 .sf-group.collapsed .sf-items { display: none; }
 .sf-group + .sf-group .sf-head { border-top: 1px dashed var(--border); padding-top: 4px; }
 
+/* 链接目标悬停预览卡（标题 / 所在文件 / 备注摘录 / 首图；只展示原文不做摘要） */
+.np-card {
+  position: fixed; z-index: 4300; width: 300px; max-width: min(340px, calc(100vw - 16px));
+  padding: 10px 12px; border-radius: 12px; border: 1px solid var(--border);
+  background: #fff; box-shadow: 0 10px 30px rgba(20, 40, 30, .18);
+  pointer-events: none; font-size: 12px; color: var(--text);
+}
+.np-card.hidden { display: none; }
+.np-title { font-weight: 700; font-size: 13px; line-height: 1.45; color: #1f2d25; display: -webkit-box; -webkit-line-clamp: 3; -webkit-box-orient: vertical; overflow: hidden; word-break: break-word; }
+.np-file { display: flex; align-items: center; gap: 4px; margin-top: 4px; color: var(--muted); font-size: 11px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.np-file .wi { width: 13px; height: 13px; margin: 0; flex: none; }
+.np-img { display: block; margin-top: 7px; max-width: 100%; max-height: 110px; border-radius: 7px; border: 1px solid var(--border); object-fit: cover; background: #f4f8f5; }
+.np-note { margin-top: 6px; color: #46594e; line-height: 1.55; display: -webkit-box; -webkit-line-clamp: 4; -webkit-box-orient: vertical; overflow: hidden; word-break: break-word; }
+.np-tags { display: flex; flex-wrap: wrap; gap: 4px; margin-top: 6px; }
+.np-tag { font-size: 10.5px; color: #2c6e49; background: #eaf5ee; border-radius: 10px; padding: 1px 6px; }
+.np-foot { margin-top: 7px; padding-top: 5px; border-top: 1px dashed var(--border); color: var(--muted); font-size: 10px; }
+
 /* 搜索命中定位：跳转后在节点正文里高亮命中词（CSS Custom Highlight API，不改 DOM） */
 ::highlight(weave-search-hit) { background-color: #ffe08a; color: #1f2d25; }
 .search-item { padding: 8px 10px; border-radius: 8px; cursor: pointer; }

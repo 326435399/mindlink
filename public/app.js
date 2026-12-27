@@ -164,6 +164,7 @@ const els = {
   richMenu: $('richMenu'),
   rmBold: $('rmBold'),
   rmSendRef: $('rmSendRef'),
+  rmCopyLink: $('rmCopyLink'),
   rmLink: $('rmLink'),
   rmUnlink: $('rmUnlink'),
   rmClear: $('rmClear'),
@@ -2224,6 +2225,8 @@ function decorateNodeContextMenu(nodeId) {
     addAction('ml-ctx-stargraph', '✦', '在星空图谱中显示', '↗', '打开星空图谱（独立窗口），定位并选中这个节点（即使它还没有任何链接也会作为孤立节点显示）', () => openNodeInStarGraph(nodeId));
     addAction('ml-ctx-refwin', '🪟', '在参考窗中打开（居中显示）', '⤢', '新开完整参考窗口：打开当前文件并把视野居中、聚焦到这个节点', () => openRefWindow({ mapId: state.currentMapId, nodeId }));
     addAction('ml-ctx-sendref', '⇄', '在指定窗口显示（不跳转）', '⇥', '把当前节点送到已打开的参考窗口显示（有多个参考窗口时让你选择；没有就新开一个参考窗口），主窗口保持不动', () => showNodeInRefWindow(nodeId));
+    addAction('ml-ctx-copylink', '🔗', '复制链接地址（Weave 内链）', '⧉', '复制 mindlink://图谱:节点 链接地址：选中节点按 Ctrl+V 直接粘贴成行内链接（或粘贴到正在编辑的文字里）', () => { copyNodeLink(state.currentMapId, nodeId, { topic: markedNode?.topic || '', mapTitle: state.title || '' }); });
+    addAction('ml-ctx-copyquote', '⧉', '复制引用（标题 · 文件名）', '⧉', '复制「标题 · 文件名」纯文本引用（粘贴到聊天 / 笔记里能看出是哪个节点）', () => { copyNodeLink(state.currentMapId, nodeId, { topic: markedNode?.topic || '', mapTitle: state.title || '', quote: true }); });
   }
   {
     const sep = document.createElement('li');
@@ -8152,6 +8155,11 @@ function openRichMenu(ctx, x, y) {
       ? `把这个文字链接的目标节点送到已打开的参考窗口显示（有多个参考窗口时让你选择；没有就新开一个），当前窗口不跳转：${target.label || '目标节点'}`
       : '';
   }
+  if (els.rmCopyLink) {
+    const target = state.richMenuLinkTarget;
+    els.rmCopyLink.style.display = target ? '' : 'none';
+    els.rmCopyLink.title = target ? `复制这段文字链接的地址（mindlink://…）：${target.label || '目标节点'}` : '';
+  }
   const allBold = rangeEvery(runs, ctx.start, ctx.end, 'b');
   els.rmBold.textContent = allBold ? '取消加粗' : '加粗';
   renderRichPeerLinks(ctx.nodeId);
@@ -8722,6 +8730,8 @@ function renderOutLinks(nodeId) {
       } else followNodeLink(link.mapId, link.nodeId, { newWindow: e.shiftKey });
     });
     if (link.type === 'node') {
+      row.dataset.mapId = link.mapId || '';
+      row.dataset.nodeId = link.nodeId || '';
       row.addEventListener('contextmenu', (e) => {
         e.preventDefault();
         e.stopPropagation();
@@ -8752,6 +8762,8 @@ async function loadBacklinks(nodeId) {
       labelBox.appendChild(make('div', 'lr-name', b.topic));
       labelBox.appendChild(make('div', 'lr-map', b.mapTitle));
       row.appendChild(labelBox);
+      row.dataset.mapId = b.mapId || '';
+      row.dataset.nodeId = b.nodeId || '';
       row.title = '点击在当前窗口跳到引用它的节点 · Shift+点击在新窗口打开 · Alt+点击在指定窗口显示 · 右键：更多';
       row.addEventListener('click', (e) => {
         if (e.altKey && !e.shiftKey) {
@@ -9697,6 +9709,8 @@ async function runGlobalSearch() {
       };
       const bindSearchHit = (item, r) => {
         item.draggable = false;
+        if (r?.mapId) item.dataset.mapId = r.mapId;
+        if (r?.nodeId) item.dataset.nodeId = r.nodeId;
         item.title = '点击打开 · Shift+点击新窗口 · Alt+点击在指定窗口显示 · 右键：更多';
         item.addEventListener('click', (e) => pickHit(r, e.shiftKey, e.altKey && !e.shiftKey));
         item.addEventListener('contextmenu', (e) => {
@@ -11215,6 +11229,205 @@ async function showNodeInRefWindow(nodeId) {
   return showTargetInRefWindow(mapId, nodeId, topic);
 }
 
+// ---------------- 复制链接 / 引用（节点右键、链接行右键、搜索结果右键、行内链接右键共用） ----------------
+function mapTitleOf(mapId) {
+  return state.maps?.find?.((m) => m.id === mapId)?.title || '';
+}
+async function copyNodeLink(mapId, nodeId, { topic = '', mapTitle = '', quote = false } = {}) {
+  if (!mapId || !nodeId) return false;
+  const title = String(mapTitle || mapTitleOf(mapId) || '（未知文件）');
+  const cleanTopic = String(topic || '').replace(/\s+/g, ' ').trim() || '（空主题）';
+  const text = quote ? `「${cleanTopic}」 · ${title}` : `mindlink://${mapId}:${nodeId}`;
+  const ok = await copyText(text);
+  toast(ok
+    ? (quote ? '已复制引用：' + text.slice(0, 52) + (text.length > 52 ? '…' : '') : '已复制链接地址（选中节点按 Ctrl+V 即可粘贴成行内链接）')
+    : '复制失败：剪贴板不可用', 2600);
+  return ok;
+}
+/** 粘贴的内链地址：整段只有 mindlink://图谱:节点 才算 */
+function parseWeaveInlineLink(text) {
+  const m = /^mindlink:\/\/([^:\s]+):(\S+)$/.exec(String(text || '').trim());
+  if (!m) return null;
+  return { mapId: m[1], nodeId: m[2] };
+}
+/** 粘贴一枚 Weave 内链到节点文字：在正文末尾追加一段行内链接（文字 = 目标标题）+ 双向链接条目 */
+async function pasteInlineLinkToNode(linkMapId, linkNodeId, nodeIdIn = '') {
+  const nodeId = nodeIdIn || state.editingNodeId || state.selectedNodeId;
+  if (!state.currentMapId || !nodeId) { toast('先选中要粘贴链接的节点', 2400); return false; }
+  if (linkMapId === state.currentMapId && linkNodeId === nodeId) { toast('不能把节点链接到它自己', 2200); return false; }
+  const el = findNodeElement(nodeId);
+  if (!el?.nodeObj) { toast('要粘贴到的节点不在当前画布（可能在折叠分支里）：先展开它再粘贴', 2800); return false; }
+  let title = '';
+  if (linkMapId === state.currentMapId) title = String(findNodeElement(linkNodeId)?.nodeObj?.topic || '').trim();
+  if (!title) {
+    try {
+      const pv = await api(`/api/node-preview?mapId=${encodeURIComponent(linkMapId)}&nodeId=${encodeURIComponent(linkNodeId)}`);
+      if (pv?.exists === false) { toast('链接目标已不存在（可能已被删除）', 2600); return false; }
+      title = String(pv?.topic || '').trim();
+    } catch { /* ignore */ }
+  }
+  title = (title.split(/\r?\n/).map((x) => x.trim()).find(Boolean) || '跳转链接').slice(0, 40);
+  const href = `mindlink://${linkMapId}:${linkNodeId}`;
+  const node = el.nodeObj;
+  const runs = getNodeRuns(node).map((r) => ({ ...r }));
+  if (runs.length && !/\s$/.test(String(runs[runs.length - 1].t || ''))) runs.push({ t: ' ' });
+  runs.push({ t: title, l: href });
+  // 富文本 plain 必须与节点 topic 一致（否则节点增强会把新追加的行内链接按旧 topic 裁掉）：先同步文字
+  node.topic = runs.map((r) => String(r.t ?? '')).join('');
+  commitRich(nodeId, runs, { restoreSelection: false });
+  try { await saveNow(); } catch { /* ignore */ }
+  try {
+    await api('/api/links', jsonOptions('POST', { from: { mapId: state.currentMapId, nodeId }, to: { mapId: linkMapId, nodeId: linkNodeId } }));
+    await refreshCurrentLinksFromServer();
+  } catch { /* 链接条目失败也保留行内链接 */ }
+  applyHyperLinks(nodeId);
+  scheduleApply();
+  renderInspector();
+  toast(`已粘贴为行内链接：${title}`, 2400);
+  return true;
+}
+
+// ---------------- 链接目标悬停预览卡（约 0.5 秒出现：标题 / 所在文件 / 备注摘录 / 首图；只展示原文不摘要） ----------------
+const NODE_PREVIEW_DELAY = 500;
+let nodePreviewCardEl = null;
+let nodePreviewTimer = 0;
+let nodePreviewSeq = 0;
+let nodePreviewAnchor = null;
+function ensureNodePreviewCard() {
+  if (nodePreviewCardEl) return nodePreviewCardEl;
+  const card = make('div', 'np-card hidden');
+  card.id = 'nodePreviewCard';
+  card.setAttribute('role', 'tooltip');
+  document.body.appendChild(card);
+  nodePreviewCardEl = card;
+  return card;
+}
+function hideNodePreview() {
+  clearTimeout(nodePreviewTimer);
+  nodePreviewSeq += 1;
+  nodePreviewAnchor = null;
+  nodePreviewCardEl?.classList.add('hidden');
+}
+function previewTargetOf(e) {
+  const t = e.target instanceof Element ? e.target : null;
+  if (!t) return null;
+  if (t.closest('#nodePreviewCard')) return null;
+  const il = t.closest('.ml-ilink[data-ml-link]');
+  if (il) {
+    const href = il.dataset.mlLink || '';
+    if (!href.startsWith('mindlink://')) return null;
+    const raw = href.slice('mindlink://'.length);
+    const sep = raw.indexOf(':');
+    if (sep <= 0) return null;
+    return { mapId: raw.slice(0, sep), nodeId: raw.slice(sep + 1), anchor: il };
+  }
+  const badge = t.closest('.ml-link-badge');
+  if (badge) {
+    const tpc = badge.closest('.me-tpc');
+    const nid = tpc?.nodeObj?.id;
+    if (!nid) return null;
+    const first = getNodeMenuLinks(nid, tpc.nodeObj).find((l) => l.type === 'node' && l.exists !== false);
+    if (!first) return null;
+    return { mapId: first.mapId, nodeId: first.nodeId, anchor: badge };
+  }
+  const row = t.closest('.link-row');
+  if (row && row.dataset.mapId && row.dataset.nodeId) return { mapId: row.dataset.mapId, nodeId: row.dataset.nodeId, anchor: row };
+  const hit = t.closest('.search-item');
+  if (hit && !hit.classList.contains('search-empty') && hit.dataset.mapId && hit.dataset.nodeId) {
+    return { mapId: hit.dataset.mapId, nodeId: hit.dataset.nodeId, anchor: hit };
+  }
+  return null;
+}
+function positionNodePreview(anchor) {
+  const card = nodePreviewCardEl;
+  if (!card || !anchor) return;
+  const r = anchor.getBoundingClientRect();
+  const cw = card.offsetWidth || 300;
+  const ch = card.offsetHeight || 120;
+  const vw = window.innerWidth;
+  const vh = window.innerHeight;
+  const left = Math.min(Math.max(8, r.left), vw - cw - 8);
+  let top = r.bottom + 8;
+  if (top + ch > vh - 8) top = r.top - ch - 8;
+  if (top < 8) top = Math.max(8, Math.min(vh - ch - 8, r.bottom + 8));
+  card.style.left = Math.round(left) + 'px';
+  card.style.top = Math.round(top) + 'px';
+}
+function renderNodePreview(card, pv) {
+  card.innerHTML = '';
+  if (!pv || pv.exists === false) {
+    card.appendChild(make('div', 'np-title', '目标已不存在'));
+    card.appendChild(make('div', 'np-note', pv?.error || '这个节点可能已被删除'));
+    return;
+  }
+  card.appendChild(make('div', 'np-title', String(pv.topic || '（空主题）')));
+  const fileRow = make('div', 'np-file');
+  fileRow.appendChild(wi('folder', 'no-mr'));
+  fileRow.appendChild(make('span', '', ` ${pv.mapTitle || '（未知文件）'}${pv.mapFolder ? ' · ' + pv.mapFolder : ''}`));
+  card.appendChild(fileRow);
+  if (pv.image) {
+    const img = document.createElement('img');
+    img.className = 'np-img';
+    img.src = pv.image;
+    img.alt = '';
+    img.loading = 'lazy';
+    card.appendChild(img);
+  }
+  if (pv.note) card.appendChild(make('div', 'np-note', pv.note));
+  if (Array.isArray(pv.tags) && pv.tags.length) {
+    const tags = make('div', 'np-tags');
+    for (const tag of pv.tags.slice(0, 5)) tags.appendChild(make('span', 'np-tag', '#' + tag));
+    card.appendChild(tags);
+  }
+  const metaParts = [];
+  if (pv.childCount) metaParts.push(`子节点 ${pv.childCount}`);
+  if (pv.mediaCount) metaParts.push(`附件 ${pv.mediaCount}`);
+  if (pv.marked) metaParts.push(`标记：${String(pv.marked).slice(0, 12)}`);
+  metaParts.push('单击跳转 · Shift 新窗 · Alt 指定窗口');
+  card.appendChild(make('div', 'np-foot', metaParts.join(' · ')));
+}
+async function showNodePreview(anchor, mapId, nodeId) {
+  const seq = ++nodePreviewSeq;
+  const card = ensureNodePreviewCard();
+  let pv = null;
+  try { pv = await api(`/api/node-preview?mapId=${encodeURIComponent(mapId)}&nodeId=${encodeURIComponent(nodeId)}`); } catch { pv = null; }
+  if (seq !== nodePreviewSeq || nodePreviewAnchor !== anchor) return;
+  if (!anchor.isConnected) return;
+  renderNodePreview(card, pv);
+  if (seq !== nodePreviewSeq || nodePreviewAnchor !== anchor) return;
+  card.classList.remove('hidden');
+  positionNodePreview(anchor);
+}
+function setupNodePreviewHover() {
+  if (typeof document === 'undefined') return;
+  document.addEventListener('mouseover', (e) => {
+    const tgt = previewTargetOf(e);
+    if (!tgt) return;
+    if (nodePreviewAnchor === tgt.anchor) return;
+    clearTimeout(nodePreviewTimer);
+    nodePreviewSeq += 1;
+    nodePreviewAnchor = tgt.anchor;
+    nodePreviewCardEl?.classList.add('hidden');
+    const anchor = tgt.anchor;
+    const { mapId, nodeId } = tgt;
+    nodePreviewTimer = setTimeout(() => { showNodePreview(anchor, mapId, nodeId).catch(() => {}); }, NODE_PREVIEW_DELAY);
+  });
+  document.addEventListener('mouseout', (e) => {
+    if (!nodePreviewAnchor) return;
+    const to = e.relatedTarget instanceof Element ? e.relatedTarget : null;
+    if (to && (nodePreviewAnchor.contains(to) || to.closest('#nodePreviewCard'))) return;
+    hideNodePreview();
+  });
+  document.addEventListener('mousedown', () => hideNodePreview(), true);
+  document.addEventListener('wheel', () => hideNodePreview(), { passive: true, capture: true });
+  document.addEventListener('keydown', (e) => { if (e.key === 'Escape') hideNodePreview(); }, true);
+  // 滚动：卡片已经显示时藏起来；卡片还没到点出现（如悬停前浏览器刚把元素滚进视口）则保留计时，到点按新位置显示
+  document.addEventListener('scroll', () => {
+    if (!nodePreviewAnchor) return;
+    if (nodePreviewCardEl && !nodePreviewCardEl.classList.contains('hidden')) hideNodePreview();
+  }, true);
+}
+
 // ---------------- 链接目标通用右键菜单（节点面板出链 / 反向链接 / 搜索结果）：在指定窗口显示 或 新参考窗打开 ----------------
 let linkTargetMenuEl = null;
 function closeLinkTargetMenu() {
@@ -11248,7 +11461,9 @@ function openLinkTargetMenu(target, x, y, { before = null } = {}) {
   };
   addItem('⇄', '在指定窗口显示（不跳转）', '送到已打开的参考窗口显示（有多个参考窗口时让你选择；没有就新开一个），当前窗口不跳转', 'swap', () => showTargetInRefWindow(mapId, nodeId, topic));
   addItem('🪟', '在新参考窗口打开', '新开一个完整参考窗口直达这个节点', 'window', () => openRefWindow({ mapId, nodeId }));
-  menu.appendChild(make('div', 'im-tip', '单击链接 = 当前窗口打开 · Shift+单击 = 新参考窗 · Alt+单击 = 指定窗口显示'));
+  addItem('🔗', '复制链接地址（Weave 内链）', '复制 mindlink://图谱:节点：选中节点按 Ctrl+V 直接粘贴成行内链接（或粘贴到正在编辑的文字里）', 'link', () => { copyNodeLink(mapId, nodeId, { topic, mapTitle: mapTitleOf(mapId) }); });
+  addItem('📋', '复制引用（标题 · 文件名）', '复制「标题 · 文件名」纯文本引用', 'copy', () => { copyNodeLink(mapId, nodeId, { topic, mapTitle: mapTitleOf(mapId), quote: true }); });
+  menu.appendChild(make('div', 'im-tip', '单击链接 = 当前窗口打开 · Shift+单击 = 新参考窗 · Alt+单击 = 指定窗口显示 · 右键可复制链接地址 / 引用'));
   document.body.appendChild(menu);
   menu.style.left = Math.max(8, Math.min(x, window.innerWidth - menu.offsetWidth - 8)) + 'px';
   menu.style.top = Math.max(8, Math.min(y, window.innerHeight - menu.offsetHeight - 8)) + 'px';
@@ -15051,6 +15266,10 @@ function bindEvents() {
       const target = state.richMenuLinkTarget;
       closeRichMenu();
       if (target) showTargetInRefWindow(target.mapId, target.nodeId, target.label);
+    } else if (act === 'copylink') {
+      const target = state.richMenuLinkTarget;
+      closeRichMenu();
+      if (target) copyNodeLink(target.mapId, target.nodeId, { topic: target.label });
     } else if (act === 'mount') {
       const ctx = state.richMenuCtx;
       if (!ctx) return;
@@ -15069,7 +15288,18 @@ function bindEvents() {
     // 1) 正在编辑节点标题（MindElixir 的 #input-box 覆盖层）：先提交标题，再把截图贴进这个节点
     const inputBox = document.getElementById('input-box');
     if (inputBox) {
-      if (!imgFile) return; // 文字粘贴交给编辑框
+      if (!imgFile) {
+        // 粘贴一枚 Weave 内链（mindlink://图谱:节点）：提交当前编辑，并把链接追加成这个节点的行内链接
+        const inlineLink = parseWeaveInlineLink(cd.getData('text/plain') || '');
+        if (inlineLink) {
+          e.preventDefault();
+          e.stopPropagation();
+          const editingId = state.editingNodeId || inputBox.closest?.('.me-tpc')?.nodeObj?.id || state.selectedNodeId;
+          try { inputBox.blur(); } catch { /* ignore */ }
+          setTimeout(() => { pasteInlineLinkToNode(inlineLink.mapId, inlineLink.nodeId, editingId).catch((err) => toast('粘贴链接失败：' + (err?.message || err), 2800)); }, 0);
+        }
+        return; // 文字粘贴交给编辑框
+      }
       e.preventDefault();
       e.stopPropagation();
       const editingId = state.editingNodeId || inputBox.closest?.('.me-tpc')?.nodeObj?.id || state.selectedNodeId;
@@ -15089,6 +15319,15 @@ function bindEvents() {
     }
     if (active && (active.tagName === 'INPUT' || active.tagName === 'TEXTAREA' || active.isContentEditable)) return;
     const plain = cd.getData('text/plain') || '';
+    // 粘贴一枚 Weave 内链（mindlink://图谱:节点）到选中节点：追加行内链接 + 双向链接
+    const inlinePasted = parseWeaveInlineLink(plain);
+    if (inlinePasted) {
+      e.preventDefault();
+      e.stopPropagation();
+      if (!state.selectedNodeId) { toast('先选中要粘贴链接的节点', 2400); return; }
+      pasteInlineLinkToNode(inlinePasted.mapId, inlinePasted.nodeId, state.selectedNodeId).catch((err) => toast('粘贴链接失败：' + (err?.message || err), 2800));
+      return;
+    }
     const html = cd.getData('text/html') || '';
     // 0) 资源剪贴板：图片 / 视频 / 文档 / 文件夹 / 链接右键「复制资源」时写进系统剪贴板的标记 → 粘贴到当前选中节点
     const resHit = /weave-resource:([a-z0-9]+)/i.exec(html + '\n' + plain);
@@ -15865,6 +16104,7 @@ async function boot() {
   setupPromptModal();
   setupWindowChannel();
   setupSwapWindowUI();
+  setupNodePreviewHover();
   setupLiveDraftSync();
   setupEmptyTopicCommit();
   setupEditLiveResize();
