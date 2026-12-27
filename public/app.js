@@ -163,6 +163,7 @@ const els = {
   // 富文本右键菜单
   richMenu: $('richMenu'),
   rmBold: $('rmBold'),
+  rmSendRef: $('rmSendRef'),
   rmLink: $('rmLink'),
   rmUnlink: $('rmUnlink'),
   rmClear: $('rmClear'),
@@ -273,6 +274,7 @@ const state = {
   editingNodeId: null,
   richMenuCtx: null,
   richMenuTargets: [],
+  richMenuLinkTarget: null, // 右键选中的文字若带库内行内链接：{ mapId, nodeId, label }（供「在指定窗口显示」）
   selectionAt: 0, // 最近一次选中节点的时间（跨窗口排序谁是最新选中的节点）
   inlineDraft: null,
   imgMenuCtx: null,
@@ -1103,6 +1105,11 @@ async function loadMaps() {
   const res = await api('/api/maps');
   state.maps = res.maps || [];
   state.folders = Array.isArray(res.folders) ? res.folders : (await api('/api/folders').then((r) => r.folders || []).catch(() => []));
+  // 文件搜索范围里选了已被删除 / 移走的文件：自动剔除，避免搜索一直为空
+  if (pruneSearchMapIds()) {
+    updateSearchScopeButton();
+    if (els.searchScopePop && !els.searchScopePop.classList.contains('hidden')) renderSearchScopePop();
+  }
   if (state.libFolder && !folderExists(state.libFolder)) state.libFolder = '';
   if (state.defaultFolder && !folderExists(state.defaultFolder)) {
     state.defaultFolder = '';
@@ -1914,7 +1921,11 @@ function ensureLinkBadgeMenu() {
   menu.id = 'linkBadgeMenu';
   menu.className = 'ml-link-badge-menu hidden';
   menu.setAttribute('role', 'menu');
-  for (const [kind, ico, label] of [['jump', 'link', '跳转链接'], ['open', 'window', '打开链接（独立窗口）']]) {
+  for (const [kind, ico, label] of [
+    ['jump', 'link', '跳转链接'],
+    ['send', 'swap', '在指定窗口显示（不跳转）'],
+    ['open', 'window', '打开链接（独立窗口）'],
+  ]) {
     const item = document.createElement('button');
     item.type = 'button';
     item.className = 'lb-menu-item';
@@ -1953,12 +1964,19 @@ function closeLinkBadgeMenu() {
 function openLinkBadgeMenu(anchor, nodeId, x, y) {
   const links = getNodeMenuLinks(nodeId);
   if (!links.length) return;
+  const nodeLinkCount = links.filter((l) => l.type === 'node').length;
   const menu = ensureLinkBadgeMenu();
   linkBadgeMenuNodeId = nodeId;
   for (const item of menu.querySelectorAll('.lb-menu-item')) {
     const base = item.dataset.baseLabel || '';
+    const kind = item.dataset.kind;
     const labelEl = item.querySelector('.lb-menu-label');
-    if (labelEl) labelEl.textContent = `${base}（${links.length}）`;
+    if (kind === 'send') {
+      item.classList.toggle('hidden', !nodeLinkCount);
+      if (labelEl) labelEl.textContent = `${base}（${nodeLinkCount}）`;
+    } else if (labelEl) {
+      labelEl.textContent = `${base}（${links.length}）`;
+    }
   }
   menu.classList.remove('hidden');
   const w = menu.offsetWidth;
@@ -1983,7 +2001,8 @@ function ensureCtxFlyout() {
 }
 
 function showCtxFlyout(anchor, kind, nodeId) {
-  const links = getNodeMenuLinks(nodeId);
+  const allLinks = getNodeMenuLinks(nodeId);
+  const links = kind === 'send' ? allLinks.filter((l) => l.type === 'node') : allLinks;
   if (!links.length) return;
   const flyout = ensureCtxFlyout();
   clearTimeout(ctxFlyoutHideTimer);
@@ -1991,8 +2010,8 @@ function showCtxFlyout(anchor, kind, nodeId) {
   ctxFlyoutAnchor = anchor;
   anchor.classList.add('active');
   flyout.innerHTML = '';
-  const title = kind === 'jump' ? '🔗 跳转链接' : '🪟 打开链接（独立窗口）';
-  const tip = kind === 'jump' ? '点击在当前窗口跳转' : '在新独立窗口打开并聚焦';
+  const title = kind === 'jump' ? '🔗 跳转链接' : kind === 'send' ? '⇄ 在指定窗口显示' : '🪟 打开链接（独立窗口）';
+  const tip = kind === 'jump' ? '点击在当前窗口跳转' : kind === 'send' ? '已有参考窗口直接刷新，没有就新开一个（当前窗口不跳转）' : '在新独立窗口打开并聚焦';
   flyout.appendChild(make('div', 'ml-fly-head', `${title} · ${links.length} 条 · ${tip}`));
   for (const l of links) {
     const btn = make('button', 'ml-fly-item');
@@ -2004,16 +2023,24 @@ function showCtxFlyout(anchor, kind, nodeId) {
     const meta = l.type === 'url' ? '外部网页' : `${l.mapTitle || ''}${isDead ? ' · 目标已失效' : ''}`;
     txt.appendChild(make('div', 'ml-fly-meta', meta));
     btn.appendChild(txt);
-    btn.title = l.type === 'url' ? l.url : (isDead ? '目标节点已不存在' : '点击在独立窗口打开这个节点');
+    btn.title = l.type === 'url'
+      ? l.url
+      : isDead ? '目标节点已不存在'
+        : kind === 'send' ? '送到已打开的参考窗口显示（没有就新开一个），当前窗口不跳转'
+          : '点击在独立窗口打开这个节点';
     btn.addEventListener('click', (e) => {
       e.preventDefault();
       e.stopPropagation();
       hideCtxFlyoutNow();
       closeMindMenu();
       closeLinkBadgeMenu();
-      if (l.type === 'url') {
+      if (kind === 'send') {
+        if (l.type !== 'node') return;
+        if (isDead) toast('目标节点已不存在（可能已被删除）');
+        else showTargetInRefWindow(l.mapId, l.nodeId, l.label || '');
+      } else if (l.type === 'url') {
         window.open(l.url, '_blank', 'noopener');
-      } else if (l.exists === false) {
+      } else if (isDead) {
         toast('目标节点已不存在（可能已被删除）');
       } else if (kind === 'jump') {
         rememberHistoryNode(nodeId);
@@ -2250,7 +2277,7 @@ function decorateNodeContextMenu(nodeId) {
     sep.className = 'ml-ctx-sep';
     sep.dataset.mlCtx = '1';
     list.appendChild(sep);
-    const addSub = (id, ico, label, kind) => {
+    const addSub = (id, ico, label, kind, count = links.length) => {
       const li = document.createElement('li');
       li.id = id;
       li.className = 'ml-ctx-sub';
@@ -2258,7 +2285,7 @@ function decorateNodeContextMenu(nodeId) {
       const s1 = document.createElement('span');
       s1.className = 'ml-ctx-label';
       const wico2 = EMOJI_TO_WI[ico];
-      if (wico2) { s1.appendChild(wi(wico2)); s1.appendChild(document.createTextNode(`${label}（${links.length}）`)); } else s1.textContent = `${ico} ${label}（${links.length}）`;
+      if (wico2) { s1.appendChild(wi(wico2)); s1.appendChild(document.createTextNode(`${label}（${count}）`)); } else s1.textContent = `${ico} ${label}（${count}）`;
       const s2 = document.createElement('span');
       s2.className = 'key';
       s2.textContent = '›';
@@ -2273,7 +2300,9 @@ function decorateNodeContextMenu(nodeId) {
       });
       list.appendChild(li);
     };
+    const nodeLinkCount = links.filter((l) => l.type === 'node').length;
     addSub('ml-ctx-jump', '🔗', '跳转链接', 'jump');
+    if (nodeLinkCount) addSub('ml-ctx-send', '⇄', '在指定窗口显示（不跳转）', 'send', nodeLinkCount);
     addSub('ml-ctx-open', '🪟', '打开链接（独立窗口）', 'open');
   }
   // 追加自定义项后菜单变高：把原生菜单夹回视口内，避免底部项被屏幕裁掉
@@ -5046,9 +5075,12 @@ function openImgMenu(ctx, x, y) {
     const head = make('div', 'im-head', `节点跳转链接（${links.length}）`);
     head.dataset.mlImgLink = '1';
     els.imgMenu.appendChild(head);
-    for (const [kind, ico, label] of [['jump', '🔗', '跳转链接'], ['open', '🪟', '打开链接（独立窗口）']]) {
+    const nodeLinkCount = links.filter((l) => l.type === 'node').length;
+    const linkKinds = [['jump', '🔗', '跳转链接'], ...(nodeLinkCount ? [['send', '⇄', '在指定窗口显示（不跳转）']] : []), ['open', '🪟', '打开链接（独立窗口）']];
+    for (const [kind, ico, label] of linkKinds) {
       const btn = make('button', 'im-item im-link-sub');
-      setIconLabel(btn, `${ico} ${label}（${links.length}） ›`, EMOJI_TO_WI[ico] || 'link');
+      const count = kind === 'send' ? nodeLinkCount : links.length;
+      setIconLabel(btn, `${ico} ${label}（${count}） ›`, EMOJI_TO_WI[ico] || 'link');
       btn.type = 'button';
       btn.dataset.mlImgLink = '1';
       btn.addEventListener('mouseenter', () => showCtxFlyout(btn, kind, ctx.nodeId));
@@ -5509,7 +5541,7 @@ function renderRichInto(textEl, node) {
       el.dataset.mlLink = r.l;
       el.title = external
         ? '网页链接 · 单击：系统浏览器打开 · Shift+单击：新标签页打开'
-        : '跳转链接 · 单击：当前窗口跳转 · Shift+单击：新窗口打开';
+        : '跳转链接 · 单击：当前窗口跳转 · Shift+单击：新窗口打开 · Alt+单击：在指定窗口显示 · 右键：更多';
     } else {
       el = document.createElement('span');
     }
@@ -7580,6 +7612,12 @@ function syncLinkBadges() {
         if (!nid) return;
         const first = getNodeMenuLinks(nid, tpc.nodeObj).find((l) => l.type === 'url' || l.exists !== false);
         if (!first) { toast('目标节点已不存在'); return; }
+        if (e.altKey && !e.shiftKey && first.type === 'node') {
+          clearNativeTextSelection();
+          if (first.exists === false) { toast('目标节点已不存在'); return; }
+          showTargetInRefWindow(first.mapId, first.nodeId, first.label || '');
+          return;
+        }
         if (state.selectedNodeId !== nid) {
           state.selectedNodeId = nid;
           try { mind?.selectNode(tpc); } catch { /* ignore */ }
@@ -7587,6 +7625,7 @@ function syncLinkBadges() {
         }
         if (first.type === 'url') window.open(first.url, '_blank', 'noopener');
         else {
+          if (e.shiftKey) clearNativeTextSelection();
           rememberHistoryNode(nid);
           followNodeLink(first.mapId, first.nodeId, { newWindow: e.shiftKey });
         }
@@ -7601,7 +7640,7 @@ function syncLinkBadges() {
     }
     const labels = links.map((l) => l.label || (l.type === 'url' ? l.url : '')).filter(Boolean);
     badge.title = `有 ${links.length} 条跳转链接${labels.length ? '：' + labels.slice(0, 4).join(' / ') : ''}`
-      + '（点击在当前窗口跳转 / 网页在浏览器打开 · Shift+点击新窗口打开 / 网页在新标签页打开 · 右键角标或节点可选任意一条）';
+      + '（点击在当前窗口跳转 / 网页在浏览器打开 · Shift+点击新窗口打开 / 网页在新标签页打开 · Alt+点击在已打开的参考窗口显示 · 右键角标或节点可选任意一条）';
   }
 }
 
@@ -7967,17 +8006,50 @@ async function linkSelectionToPeer(ctx, target) {
     : `已把选中文字链接到${target.label}的「${shortTopic(target.topic)}」（单击文字可跳过去）`, 3000);
 }
 
+/** 选中文字范围 [start,end) 若覆盖到库内行内链接，返回该链接目标（供右键「在指定窗口显示」） */
+function findLinkTargetInRuns(runs, start, end) {
+  let pos = 0;
+  for (const r of Array.isArray(runs) ? runs : []) {
+    const len = String(r?.t ?? '').length;
+    const from = pos;
+    const to = pos + len;
+    pos = to;
+    if (!len || !r?.l) continue;
+    if (to <= start || from >= end) continue;
+    const href = String(r.l);
+    if (!href.startsWith('mindlink://')) continue;
+    const raw = href.slice('mindlink://'.length);
+    const sep = raw.indexOf(':');
+    if (sep <= 0) continue;
+    const mapId = raw.slice(0, sep);
+    const nodeId = raw.slice(sep + 1);
+    if (!mapId || !nodeId) continue;
+    return { mapId, nodeId, label: String(r.t || '').replace(/\s+/g, ' ').trim().slice(0, 40) };
+  }
+  return null;
+}
+
 function openRichMenu(ctx, x, y) {
   state.richMenuCtx = ctx;
+  state.richMenuLinkTarget = null;
   const el = findNodeElement(ctx.nodeId);
   const node = el?.nodeObj;
   if (!node) return;
   let runs = getNodeRuns(node);
+  let savedRuns = runs;
   if (ctx.fromEdit) {
     // 编辑框里选的是草稿文字：草稿和已保存文字不同时按纯文本算「是否已加粗」
     const box = document.getElementById('input-box');
     const draft = box ? editBoxDraftText(box).trim() : String(node.topic ?? '');
-    if (draft !== String(node.topic ?? '')) runs = draft ? [{ t: draft }] : [];
+    if (draft !== String(node.topic ?? '')) { runs = draft ? [{ t: draft }] : []; savedRuns = []; }
+  }
+  state.richMenuLinkTarget = findLinkTargetInRuns(savedRuns, ctx.start, ctx.end);
+  if (els.rmSendRef) {
+    const target = state.richMenuLinkTarget;
+    els.rmSendRef.style.display = target ? '' : 'none';
+    els.rmSendRef.title = target
+      ? `把这个文字链接的目标节点送到已打开的参考窗口显示（有多个参考窗口时让你选择；没有就新开一个），当前窗口不跳转：${target.label || '目标节点'}`
+      : '';
   }
   const allBold = rangeEvery(runs, ctx.start, ctx.end, 'b');
   els.rmBold.textContent = allBold ? '取消加粗' : '加粗';
@@ -7994,6 +8066,7 @@ function closeRichMenu() {
   if (!els.richMenu) return;
   els.richMenu.classList.add('hidden');
   state.richMenuCtx = null;
+  state.richMenuLinkTarget = null;
 }
 
 function applyBoldToSelection() {
@@ -8536,12 +8609,24 @@ function renderOutLinks(nodeId) {
       removeLink(nodeId, link);
     });
     row.appendChild(remove);
-    row.title = link.type === 'node' ? '点击在当前窗口跳转 · Shift+点击在新窗口打开' : '点击打开网页';
+    row.title = link.type === 'node'
+      ? '点击在当前窗口跳转 · Shift+点击在新窗口打开 · Alt+点击在指定窗口显示 · 右键：更多'
+      : '点击打开网页';
     row.addEventListener('click', (e) => {
       if (link.type === 'url') window.open(link.url, '_blank', 'noopener');
-      else if (link.exists) followNodeLink(link.mapId, link.nodeId, { newWindow: e.shiftKey });
-      else toast('目标节点已不存在');
+      else if (!link.exists) toast('目标节点已不存在');
+      else if (e.altKey && !e.shiftKey) {
+        clearNativeTextSelection();
+        showTargetInRefWindow(link.mapId, link.nodeId, link.label || '');
+      } else followNodeLink(link.mapId, link.nodeId, { newWindow: e.shiftKey });
     });
+    if (link.type === 'node') {
+      row.addEventListener('contextmenu', (e) => {
+        e.preventDefault();
+        e.stopPropagation();
+        openLinkTargetMenu({ mapId: link.mapId, nodeId: link.nodeId, label: link.label || '' }, e.clientX, e.clientY);
+      });
+    }
     els.outLinks.appendChild(row);
   }
 }
@@ -8566,8 +8651,18 @@ async function loadBacklinks(nodeId) {
       labelBox.appendChild(make('div', 'lr-name', b.topic));
       labelBox.appendChild(make('div', 'lr-map', b.mapTitle));
       row.appendChild(labelBox);
-      row.title = '点击在当前窗口跳到引用它的节点 · Shift+点击在新窗口打开';
-      row.addEventListener('click', (e) => followNodeLink(b.mapId, b.nodeId, { newWindow: e.shiftKey }));
+      row.title = '点击在当前窗口跳到引用它的节点 · Shift+点击在新窗口打开 · Alt+点击在指定窗口显示 · 右键：更多';
+      row.addEventListener('click', (e) => {
+        if (e.altKey && !e.shiftKey) {
+          clearNativeTextSelection();
+          showTargetInRefWindow(b.mapId, b.nodeId, b.topic || '');
+        } else followNodeLink(b.mapId, b.nodeId, { newWindow: e.shiftKey });
+      });
+      row.addEventListener('contextmenu', (e) => {
+        e.preventDefault();
+        e.stopPropagation();
+        openLinkTargetMenu({ mapId: b.mapId, nodeId: b.nodeId, label: b.topic || '' }, e.clientX, e.clientY);
+      });
       els.backLinks.appendChild(row);
     }
   } catch (err) {
@@ -8836,7 +8931,7 @@ function hideSearchResults() {
   syncSearchPop();
 }
 
-// ---------- 搜索范围（搜索框下方复选框面板：节点标题与原文 / 备注 / 标签 / 别名 / 文件夹资源 / 网页链接 / 图谱名） ----------
+// ---------- 搜索范围（搜索框下方：7 个内容范围 + 可选只搜索哪些文件） ----------
 const SEARCH_SCOPES = [
   { key: 'topic', label: '节点标题与原文', desc: '节点卡片上的文字（含官方原文全文）' },
   { key: 'note', label: '备注', desc: '节点备注内容' },
@@ -8847,7 +8942,10 @@ const SEARCH_SCOPES = [
   { key: 'map', label: '图谱名与分类', desc: '知识图谱标题 / 所在分类文件夹（整张图内命中）' },
 ];
 const SEARCH_SCOPE_KEY = 'weave.searchScopes.v1';
+const SEARCH_MAP_SCOPE_KEY = 'weave.searchMapScope.v1';
 let searchScopes = null;
+let searchMapIds = null; // 勾选的文件 id；空 = 全部文件
+let searchFileQuery = '';
 function loadSearchScopes() {
   if (searchScopes) return searchScopes;
   try {
@@ -8863,10 +8961,47 @@ function loadSearchScopes() {
 function saveSearchScopes() {
   try { localStorage.setItem(SEARCH_SCOPE_KEY, JSON.stringify([...loadSearchScopes()])); } catch { /* ignore */ }
 }
+function loadSearchMapIds() {
+  if (searchMapIds) return searchMapIds;
+  try {
+    const arr = JSON.parse(localStorage.getItem(SEARCH_MAP_SCOPE_KEY) || '[]');
+    searchMapIds = new Set(Array.isArray(arr) ? arr.filter((x) => typeof x === 'string' && x) : []);
+  } catch { searchMapIds = new Set(); }
+  return searchMapIds;
+}
+function saveSearchMapIds() {
+  try { localStorage.setItem(SEARCH_MAP_SCOPE_KEY, JSON.stringify([...loadSearchMapIds()])); } catch { /* ignore */ }
+}
+/** 删掉已不存在的文件 id；返回是否有变化（loadMaps 后调用） */
+function pruneSearchMapIds() {
+  const set = loadSearchMapIds();
+  if (!set.size || !Array.isArray(state.maps) || !state.maps.length) return false;
+  const known = new Set(state.maps.map((m) => m.id));
+  let changed = false;
+  for (const id of [...set]) if (!known.has(id)) { set.delete(id); changed = true; }
+  if (changed) saveSearchMapIds();
+  return changed;
+}
 function searchScopeFieldsParam() {
   const set = loadSearchScopes();
   if (set.size >= SEARCH_SCOPES.length) return '';
   return SEARCH_SCOPES.filter((s) => set.has(s.key)).map((s) => s.key).join(',');
+}
+function searchScopeMapsParam() {
+  const set = loadSearchMapIds();
+  return set.size ? [...set].join(',') : '';
+}
+/** 当前筛选输入框下可见（按文件名 / 分类过滤）的文件列表，按 分类 → 名称 排序 */
+function filteredSearchMaps() {
+  const maps = Array.isArray(state.maps) ? state.maps.slice() : [];
+  maps.sort((a, b) => String(a.folder || '').localeCompare(String(b.folder || ''), 'zh-CN')
+    || String(a.title || '').localeCompare(String(b.title || ''), 'zh-CN'));
+  const terms = searchFileQuery.trim().toLowerCase().split(/\s+/).filter(Boolean);
+  if (!terms.length) return maps;
+  return maps.filter((m) => {
+    const hay = `${m.title || ''}\n${m.folder || ''}`.toLowerCase();
+    return terms.every((t) => hay.includes(t));
+  });
 }
 function syncSearchPop() {
   if (!els.searchPop) return;
@@ -8875,17 +9010,97 @@ function syncSearchPop() {
 }
 function updateSearchScopeButton() {
   const set = loadSearchScopes();
-  if (els.searchScopeCount) els.searchScopeCount.textContent = set.size >= SEARCH_SCOPES.length ? '全部' : `${set.size}/${SEARCH_SCOPES.length}`;
-  if (els.searchScopeBtn) {
-    els.searchScopeBtn.classList.toggle('active', set.size < SEARCH_SCOPES.length);
-    const names = SEARCH_SCOPES.filter((s) => set.has(s.key)).map((s) => s.label).join('、');
-    els.searchScopeBtn.title = `搜索范围（点开勾选要搜索的内容）：当前 ${names || '全部'}`;
+  const mapSet = loadSearchMapIds();
+  const fieldsAll = set.size >= SEARCH_SCOPES.length;
+  const mapCount = mapSet.size;
+  let countText = '全部';
+  if (!fieldsAll || mapCount) {
+    const parts = [];
+    if (!fieldsAll) parts.push(`${set.size}/${SEARCH_SCOPES.length}`);
+    if (mapCount) parts.push(`${mapCount}文件`);
+    countText = parts.join('·');
   }
+  if (els.searchScopeCount) els.searchScopeCount.textContent = countText;
+  if (els.searchScopeBtn) {
+    els.searchScopeBtn.classList.toggle('active', !fieldsAll || mapCount > 0);
+    const names = SEARCH_SCOPES.filter((s) => set.has(s.key)).map((s) => s.label).join('、');
+    const fileNames = mapCount
+      ? [...mapSet].slice(0, 4).map((id) => state.maps?.find?.((m) => m.id === id)?.title || id).join('、') + (mapCount > 4 ? ' 等' : '')
+      : '全部文件';
+    els.searchScopeBtn.title = `搜索范围（点开勾选要搜索的内容与文件）：字段 ${names || '全部'}；文件 ${mapCount ? `已选 ${mapCount} 个（${fileNames}）` : '全部文件'}`;
+  }
+}
+/** 只更新范围面板上的计数 / 文件提示（不重建 DOM，避免筛选输入框失焦） */
+function refreshSearchScopeLabels() {
+  updateSearchScopeButton();
+  const pop = els.searchScopePop;
+  if (!pop) return;
+  const set = loadSearchScopes();
+  const mapCount = loadSearchMapIds().size;
+  const fieldsAll = set.size >= SEARCH_SCOPES.length;
+  const hint = pop.querySelector('.ss-main-hint');
+  if (hint) hint.textContent = (fieldsAll && !mapCount) ? '全部范围' : `字段 ${set.size}/${SEARCH_SCOPES.length} · 文件 ${mapCount ? `${mapCount} 个` : '全部'}`;
+  const fhint = pop.querySelector('.ss-files-hint');
+  if (fhint) fhint.textContent = mapCount ? `已选 ${mapCount} 个文件` : '全部文件';
+  const sfBtn = pop.querySelector('[data-ss-act="select-filtered"]');
+  if (sfBtn) {
+    const n = filteredSearchMaps().length;
+    sfBtn.disabled = !n;
+    sfBtn.textContent = `勾选筛选（${n}）`;
+    sfBtn.title = n ? `把当前筛选出的 ${n} 个文件全部勾选进搜索范围` : '没有可勾选的文件';
+  }
+  const curBtn = pop.querySelector('[data-ss-act="current"]');
+  if (curBtn) curBtn.disabled = !state.currentMapId;
+}
+function syncSearchFieldCheckboxes() {
+  const set = loadSearchScopes();
+  for (const cb of els.searchScopePop?.querySelectorAll('input[data-scope]') || []) cb.checked = set.has(cb.dataset.scope);
+}
+function rerunSearchForScope() {
+  if (!els.searchInput.value.trim()) return;
+  clearTimeout(searchTimer);
+  searchTimer = setTimeout(runGlobalSearch, 80);
+}
+function renderSearchFileList() {
+  const listEl = els.searchScopePop?.querySelector('.ss-file-list');
+  if (!listEl) return;
+  const prevScroll = listEl.scrollTop;
+  const maps = filteredSearchMaps();
+  const selected = loadSearchMapIds();
+  listEl.innerHTML = '';
+  if (!maps.length) {
+    listEl.appendChild(make('div', 'ss-file-empty', (state.maps || []).length ? '没有匹配的文件（换个关键词，或点「全部文件」清空选择）' : '当前知识库还没有知识图谱'));
+  } else {
+    for (const m of maps) {
+      const label = document.createElement('label');
+      label.className = 'ss-file-item';
+      label.title = `${m.title || '（未命名）'}${m.folder ? ' · ' + m.folder : ''}${m.nodeCount ? ' · ' + m.nodeCount + ' 个节点' : ''}`;
+      const cb = document.createElement('input');
+      cb.type = 'checkbox';
+      cb.dataset.mapId = m.id;
+      cb.checked = selected.has(m.id);
+      cb.addEventListener('change', () => {
+        const set = loadSearchMapIds();
+        if (cb.checked) set.add(m.id); else set.delete(m.id);
+        saveSearchMapIds();
+        refreshSearchScopeLabels();
+        rerunSearchForScope();
+      });
+      label.appendChild(cb);
+      label.appendChild(make('span', 'ss-file-name', m.title || '（未命名）'));
+      if (m.folder) label.appendChild(make('span', 'ss-file-folder', m.folder));
+      listEl.appendChild(label);
+    }
+  }
+  listEl.scrollTop = prevScroll;
+  refreshSearchScopeLabels();
 }
 function renderSearchScopePop() {
   const pop = els.searchScopePop;
   if (!pop) return;
+  pruneSearchMapIds();
   const set = loadSearchScopes();
+  const prevScroll = pop.querySelector('.ss-file-list')?.scrollTop || 0;
   pop.innerHTML = '';
   const head = document.createElement('div');
   head.className = 'ss-head';
@@ -8894,8 +9109,7 @@ function renderSearchScopePop() {
   head.appendChild(hIcon);
   head.appendChild(document.createTextNode('搜索范围（勾选参与搜索的内容）'));
   const hint = document.createElement('span');
-  hint.className = 'ss-hint';
-  hint.textContent = set.size >= SEARCH_SCOPES.length ? '全部范围' : `已选 ${set.size}/${SEARCH_SCOPES.length} 项`;
+  hint.className = 'ss-hint ss-main-hint';
   head.appendChild(hint);
   pop.appendChild(head);
   const list = document.createElement('div');
@@ -8921,12 +9135,8 @@ function renderSearchScopePop() {
         next.delete(sc.key);
       }
       saveSearchScopes();
-      updateSearchScopeButton();
-      renderSearchScopePop();
-      if (els.searchInput.value.trim()) {
-        clearTimeout(searchTimer);
-        runGlobalSearch();
-      }
+      refreshSearchScopeLabels();
+      rerunSearchForScope();
     });
     const txt = document.createElement('span');
     txt.textContent = sc.label;
@@ -8934,6 +9144,75 @@ function renderSearchScopePop() {
     list.appendChild(label);
   }
   pop.appendChild(list);
+
+  // 文件范围：只搜索勾选的知识图谱；不勾 = 全部文件；可按名称 / 分类筛选文件后勾选
+  const filesSec = document.createElement('div');
+  filesSec.className = 'ss-files';
+  const fhead = document.createElement('div');
+  fhead.className = 'ss-head ss-files-head';
+  const fIcon = document.createElement('span');
+  fIcon.appendChild(wi('folder', 'no-mr'));
+  fhead.appendChild(fIcon);
+  fhead.appendChild(document.createTextNode('文件范围（不勾 = 全部文件）'));
+  const fhint = document.createElement('span');
+  fhint.className = 'ss-hint ss-files-hint';
+  fhead.appendChild(fhint);
+  filesSec.appendChild(fhead);
+  const tools = document.createElement('div');
+  tools.className = 'ss-file-tools';
+  const filter = document.createElement('input');
+  filter.type = 'search';
+  filter.className = 'ss-file-filter';
+  filter.placeholder = '筛选文件（名称 / 分类）';
+  filter.autocomplete = 'off';
+  filter.spellcheck = false;
+  filter.value = searchFileQuery;
+  filter.addEventListener('input', () => {
+    searchFileQuery = filter.value;
+    renderSearchFileList();
+  });
+  tools.appendChild(filter);
+  const mkMini = (text, title, fn) => {
+    const b = document.createElement('button');
+    b.type = 'button';
+    b.className = 'ss-mini';
+    b.textContent = text;
+    b.title = title;
+    b.addEventListener('click', (e) => { e.preventDefault(); e.stopPropagation(); fn(); });
+    return b;
+  };
+  tools.appendChild(mkMini('全部文件', '清空文件选择 = 搜索全部文件', () => {
+    searchMapIds = new Set();
+    saveSearchMapIds();
+    renderSearchScopePop();
+    rerunSearchForScope();
+  }));
+  const curBtn = mkMini('仅当前文件', '只搜索当前打开的知识图谱', () => {
+    if (!state.currentMapId) { toast('当前还没有打开知识图谱', 2000); return; }
+    searchMapIds = new Set([state.currentMapId]);
+    saveSearchMapIds();
+    renderSearchScopePop();
+    rerunSearchForScope();
+  });
+  curBtn.dataset.ssAct = 'current';
+  tools.appendChild(curBtn);
+  const selBtn = mkMini('勾选筛选（0）', '把当前筛选出的文件全部勾选进搜索范围', () => {
+    const maps = filteredSearchMaps();
+    if (!maps.length) return;
+    const next = loadSearchMapIds();
+    for (const m of maps) next.add(m.id);
+    saveSearchMapIds();
+    renderSearchScopePop();
+    rerunSearchForScope();
+  });
+  selBtn.dataset.ssAct = 'select-filtered';
+  tools.appendChild(selBtn);
+  filesSec.appendChild(tools);
+  const fileList = document.createElement('div');
+  fileList.className = 'ss-file-list';
+  filesSec.appendChild(fileList);
+  pop.appendChild(filesSec);
+
   const actions = document.createElement('div');
   actions.className = 'ss-actions';
   const mkBtn = (text, title, fn) => {
@@ -8945,21 +9224,23 @@ function renderSearchScopePop() {
     b.addEventListener('click', (e) => { e.preventDefault(); e.stopPropagation(); fn(); });
     return b;
   };
-  actions.appendChild(mkBtn('全选', '勾选全部搜索范围', () => {
+  actions.appendChild(mkBtn('全选', '勾选全部内容范围（文件范围不变）', () => {
     searchScopes = new Set(SEARCH_SCOPES.map((s) => s.key));
-    saveSearchScopes(); updateSearchScopeButton(); renderSearchScopePop();
-    if (els.searchInput.value.trim()) { clearTimeout(searchTimer); runGlobalSearch(); }
+    saveSearchScopes(); syncSearchFieldCheckboxes(); refreshSearchScopeLabels(); rerunSearchForScope();
   }));
-  actions.appendChild(mkBtn('仅标题与原文', '只搜索节点标题 / 原文文字', () => {
+  actions.appendChild(mkBtn('仅标题与原文', '只搜索节点标题 / 原文文字（文件范围不变）', () => {
     searchScopes = new Set(['topic']);
-    saveSearchScopes(); updateSearchScopeButton(); renderSearchScopePop();
-    if (els.searchInput.value.trim()) { clearTimeout(searchTimer); runGlobalSearch(); }
+    saveSearchScopes(); syncSearchFieldCheckboxes(); refreshSearchScopeLabels(); rerunSearchForScope();
   }));
   const cnt = document.createElement('span');
   cnt.className = 'ss-count';
   cnt.textContent = '支持关键词 / tag: / in: / -排除 / "短语" / OR';
   actions.appendChild(cnt);
   pop.appendChild(actions);
+  renderSearchFileList();
+  const newList = pop.querySelector('.ss-file-list');
+  if (newList) newList.scrollTop = prevScroll;
+  refreshSearchScopeLabels();
 }
 function openSearchScopePop() {
   if (!els.searchScopePop) return;
@@ -9040,10 +9321,10 @@ function setSearchActive(idx) {
   try { searchEntries[next].el.scrollIntoView({ block: 'nearest' }); } catch { /* ignore */ }
 }
 
-function activateSearchEntry(idx, shiftKey = false) {
+function activateSearchEntry(idx, shiftKey = false, sendRef = false) {
   const entry = searchEntries[idx];
   if (!entry) return false;
-  entry.pick(shiftKey);
+  entry.pick(shiftKey, sendRef);
   return true;
 }
 
@@ -9099,7 +9380,10 @@ async function runGlobalSearch() {
   const terms = searchTermsOf(q);
   try {
     const fieldsParam = searchScopeFieldsParam();
-    const searchUrl = '/api/search?q=' + encodeURIComponent(q) + (fieldsParam ? '&fields=' + encodeURIComponent(fieldsParam) : '');
+    const mapsParam = searchScopeMapsParam();
+    let searchUrl = '/api/search?q=' + encodeURIComponent(q);
+    if (fieldsParam) searchUrl += '&fields=' + encodeURIComponent(fieldsParam);
+    if (mapsParam) searchUrl += '&maps=' + encodeURIComponent(mapsParam);
     const { results = [], folders = [], links = [] } = await api(searchUrl);
     if (seq !== searchSeq) return;
     els.searchResults.innerHTML = '';
@@ -9109,20 +9393,39 @@ async function runGlobalSearch() {
     const total = folders.length + links.length + regular.length;
     if (!total) {
       const item = make('div', 'search-item search-empty');
-      item.appendChild(make('div', 'si-meta', '没有找到匹配的节点（可以试更短的关键词，或用空格分开多个词；也支持 tag:标签 · in:图名 · -排除 · "短语" · OR）'));
+      const mapsActive = loadSearchMapIds().size > 0;
+      item.appendChild(make('div', 'si-meta', mapsActive
+        ? '所选文件里没有找到匹配的节点（可以点搜索框右侧范围按钮换文件，或点「全部文件」恢复全部文件）'
+        : '没有找到匹配的节点（可以试更短的关键词，或用空格分开多个词；也支持 tag:标签 · in:图名 · -排除 · "短语" · OR）'));
       els.searchResults.appendChild(item);
     } else {
       const head = make('div', 'search-head');
       head.appendChild(make('span', 'search-count', `找到 ${total}${(results.length >= 100 || folders.length >= 20 || links.length >= 20) ? '+' : ''} 个节点`));
-      head.appendChild(make('span', 'search-keys', '方向键选择 · Enter 打开 · Shift+Enter 新窗口'));
+      head.appendChild(make('span', 'search-keys', '↑↓选择 · Enter 打开 · Shift+Enter 新窗 · Alt+Enter 指定窗口'));
       els.searchResults.appendChild(head);
-      const pickHit = (r, shiftKey = false) => {
+      const afterHitPick = () => {
         rememberSearch(q);
         hideSearchResults();
         closeSearchScopePop();
         els.searchInput.value = '';
-        if (shiftKey) openRefWindow({ mapId: r.mapId, nodeId: r.nodeId });
+      };
+      const pickHit = (r, shiftKey = false, sendRef = false) => {
+        if (!r?.mapId || !r?.nodeId) return;
+        afterHitPick();
+        if (sendRef) showTargetInRefWindow(r.mapId, r.nodeId, r.topic || '');
+        else if (shiftKey) openRefWindow({ mapId: r.mapId, nodeId: r.nodeId });
         else jumpTo(r.mapId, r.nodeId);
+      };
+      const bindSearchHit = (item, r) => {
+        item.draggable = false;
+        item.title = '点击打开 · Shift+点击新窗口 · Alt+点击在指定窗口显示 · 右键：更多';
+        item.addEventListener('click', (e) => pickHit(r, e.shiftKey, e.altKey && !e.shiftKey));
+        item.addEventListener('contextmenu', (e) => {
+          e.preventDefault();
+          e.stopPropagation();
+          openLinkTargetMenu({ mapId: r.mapId, nodeId: r.nodeId, label: r.topic || '' }, e.clientX, e.clientY, { before: afterHitPick });
+        });
+        searchEntries.push({ el: item, pick: (shiftKey, sendRef) => pickHit(r, shiftKey, sendRef) });
       };
       // 顶部「文件夹」分组：命中节点里文件夹卡片 / 右侧文件夹行的名称或硬盘路径
       if (folders.length) {
@@ -9166,11 +9469,8 @@ async function runGlobalSearch() {
           const meta = make('div', 'si-meta');
           meta.textContent = `所在节点：${r.topic || '（空主题）'} · ${r.mapTitle || ''}`;
           item.appendChild(meta);
-          item.title = '点击跳转到挂了这张文件夹卡片的节点 · Shift+点击在新窗口打开';
-          item.draggable = false;
-          item.addEventListener('click', (e) => pickHit(r, e.shiftKey));
           group.appendChild(item);
-          searchEntries.push({ el: item, pick: (shiftKey) => pickHit(r, shiftKey) });
+          bindSearchHit(item, r);
         });
         els.searchResults.appendChild(group);
       }
@@ -9216,11 +9516,8 @@ async function runGlobalSearch() {
           const meta = make('div', 'si-meta');
           meta.textContent = `所在节点：${r.topic || '（空主题）'} · ${r.mapTitle || ''}`;
           item.appendChild(meta);
-          item.title = '点击跳转到挂了这张网页链接卡片的节点 · Shift+点击在新窗口打开';
-          item.draggable = false;
-          item.addEventListener('click', (e) => pickHit(r, e.shiftKey));
           group.appendChild(item);
-          searchEntries.push({ el: item, pick: (shiftKey) => pickHit(r, shiftKey) });
+          bindSearchHit(item, r);
         });
         els.searchResults.appendChild(group);
       }
@@ -9243,11 +9540,8 @@ async function runGlobalSearch() {
           appendHighlighted(snippet, r.snippet, terms);
           item.appendChild(snippet);
         }
-        item.title = '点击在当前窗口打开 · Shift+点击在新窗口打开';
-        item.draggable = false;
-        item.addEventListener('click', (e) => pickHit(r, e.shiftKey));
         els.searchResults.appendChild(item);
-        searchEntries.push({ el: item, pick: (shiftKey) => pickHit(r, shiftKey) });
+        bindSearchHit(item, r);
       });
       setSearchActive(0); // 默认高亮第一条，直接按 Enter 即可打开
     }
@@ -10554,11 +10848,14 @@ function openRefPickModal(refs, mapId, nodeId, topic) {
   els.refPickModal.classList.remove('hidden');
 }
 
-async function showNodeInRefWindow(nodeId) {
-  const mapId = state.currentMapId;
+// 统一的「在指定窗口显示」：把任意 (mapId,nodeId) 送到已打开的参考窗口，主窗口不跳转；
+// 没有参考窗口就新开一个；有多个参考窗口时弹出选择列表。topicHint 用于提示与选择框展示。
+async function showTargetInRefWindow(mapId, nodeId, topicHint = '') {
   if (!mapId || !nodeId) return;
-  const node = findNodeElement(nodeId)?.nodeObj;
-  const topic = node?.topic || '';
+  let topic = String(topicHint || '').trim();
+  if (!topic && mapId === state.currentMapId) topic = findNodeElement(nodeId)?.nodeObj?.topic || '';
+  if (!topic) topic = state.maps?.find?.((m) => m.id === mapId)?.title || '';
+  const fallback = topic || '目标节点';
   let refs = liveSwapPeers().filter((p) => p.role === 'ref' && p.clientId && p.clientId !== CLIENT_ID);
   if (!refs.length && windowChannel && isSwapRole()) {
     // 注册表可能还没收到刚打开的参考窗口：补问一次
@@ -10567,16 +10864,81 @@ async function showNodeInRefWindow(nodeId) {
   }
   if (!refs.length) {
     const win = openRefWindow({ mapId, nodeId });
-    if (win) toast('没有打开的参考窗口，已新开一个：' + shortTopic(topic, 18), 2600);
+    if (win) toast('没有打开的参考窗口，已新开一个：' + shortTopic(fallback, 18), 2600);
     return;
   }
   if (refs.length === 1) {
     const res = await sendOpenNodeToWindow(refs[0].clientId, mapId, nodeId);
-    if (res.ok) toast(`已在参考窗口显示：${shortTopic(topic, 18)}`, 2400);
+    if (res.ok) toast(`已在参考窗口显示：${shortTopic(fallback, 18)}`, 2400);
     else toast('参考窗口打开失败：' + (res.error || '窗口可能已关闭'), 3200);
     return;
   }
-  openRefPickModal(refs, mapId, nodeId, topic);
+  openRefPickModal(refs, mapId, nodeId, fallback);
+}
+
+async function showNodeInRefWindow(nodeId) {
+  const mapId = state.currentMapId;
+  if (!mapId || !nodeId) return;
+  const topic = findNodeElement(nodeId)?.nodeObj?.topic || '';
+  return showTargetInRefWindow(mapId, nodeId, topic);
+}
+
+// ---------------- 链接目标通用右键菜单（节点面板出链 / 反向链接 / 搜索结果）：在指定窗口显示 或 新参考窗打开 ----------------
+let linkTargetMenuEl = null;
+function closeLinkTargetMenu() {
+  if (!linkTargetMenuEl) return;
+  try { linkTargetMenuEl.__cleanup?.(); linkTargetMenuEl.remove(); } catch { /* ignore */ }
+  linkTargetMenuEl = null;
+}
+function openLinkTargetMenu(target, x, y, { before = null } = {}) {
+  closeLinkTargetMenu();
+  const mapId = target?.mapId || '';
+  const nodeId = target?.nodeId || '';
+  if (!mapId || !nodeId) return;
+  const topic = String(target.label || '').trim();
+  const menu = make('div', 'img-menu link-target-menu');
+  menu.id = 'linkTargetMenu';
+  menu.appendChild(make('div', 'im-head', `跳转目标：${truncateText(topic || '节点', 20)}`));
+  const addItem = (icon, text, title, fallbackIcon, fn) => {
+    const b = make('button', 'im-item');
+    b.type = 'button';
+    setIconLabel(b, `${icon} ${text}`, fallbackIcon);
+    b.title = title || text;
+    b.addEventListener('click', (e) => {
+      e.preventDefault();
+      e.stopPropagation();
+      closeLinkTargetMenu();
+      if (typeof before === 'function') before();
+      fn();
+    });
+    menu.appendChild(b);
+    return b;
+  };
+  addItem('⇄', '在指定窗口显示（不跳转）', '送到已打开的参考窗口显示（有多个参考窗口时让你选择；没有就新开一个），当前窗口不跳转', 'swap', () => showTargetInRefWindow(mapId, nodeId, topic));
+  addItem('🪟', '在新参考窗口打开', '新开一个完整参考窗口直达这个节点', 'window', () => openRefWindow({ mapId, nodeId }));
+  menu.appendChild(make('div', 'im-tip', '单击链接 = 当前窗口打开 · Shift+单击 = 新参考窗 · Alt+单击 = 指定窗口显示'));
+  document.body.appendChild(menu);
+  menu.style.left = Math.max(8, Math.min(x, window.innerWidth - menu.offsetWidth - 8)) + 'px';
+  menu.style.top = Math.max(8, Math.min(y, window.innerHeight - menu.offsetHeight - 8)) + 'px';
+  linkTargetMenuEl = menu;
+  const onDown = (e) => { if (linkTargetMenuEl && !linkTargetMenuEl.contains(e.target)) closeLinkTargetMenu(); };
+  const onKey = (e) => { if (e.key === 'Escape' && linkTargetMenuEl) { e.stopPropagation(); closeLinkTargetMenu(); } };
+  setTimeout(() => {
+    document.addEventListener('pointerdown', onDown, true);
+    document.addEventListener('keydown', onKey, true);
+  }, 0);
+  menu.__cleanup = () => {
+    document.removeEventListener('pointerdown', onDown, true);
+    document.removeEventListener('keydown', onKey, true);
+  };
+}
+
+/** 清掉浏览器原生文字选区（Shift/Alt+单击链接类控件时，避免从旧光标处把整片节点一起选中） */
+function clearNativeTextSelection() {
+  try {
+    const sel = window.getSelection?.();
+    if (sel && sel.rangeCount) sel.removeAllRanges();
+  } catch { /* ignore */ }
 }
 
 function setupSwapWindowUI() {
@@ -13130,7 +13492,8 @@ function refreshBookmarkBadges() {
       badge.addEventListener('contextmenu', (e) => e.stopPropagation());
       badge.addEventListener('click', (e) => {
         e.preventDefault(); e.stopPropagation();
-        if (e.shiftKey) { openRefWindow({ mapId: state.currentMapId, nodeId: id }); return; }
+        if (e.shiftKey) { clearNativeTextSelection(); openRefWindow({ mapId: state.currentMapId, nodeId: id }); return; }
+        if (e.altKey) { clearNativeTextSelection(); showTargetInRefWindow(state.currentMapId, id, findNodeElement(id)?.nodeObj?.topic || ''); return; }
         onBookmarkBadgeClick(id);
       });
       el.appendChild(badge);
@@ -14352,6 +14715,10 @@ function bindEvents() {
       if (!ctx || !target) return;
       closeRichMenu();
       linkSelectionToPeer(ctx, target);
+    } else if (act === 'sendref') {
+      const target = state.richMenuLinkTarget;
+      closeRichMenu();
+      if (target) showTargetInRefWindow(target.mapId, target.nodeId, target.label);
     } else if (act === 'mount') {
       const ctx = state.richMenuCtx;
       if (!ctx) return;
@@ -14520,15 +14887,25 @@ function bindEvents() {
     if (e.key === 'Enter') {
       e.preventDefault();
       clearTimeout(searchTimer);
-      if (searchActiveIndex >= 0 && activateSearchEntry(searchActiveIndex, e.shiftKey)) return;
-      if (searchListKind === 'results' && activateSearchEntry(0, e.shiftKey)) return;
+      const sendRef = e.altKey && !e.shiftKey && searchListKind === 'results';
+      if (searchActiveIndex >= 0 && activateSearchEntry(searchActiveIndex, e.shiftKey, sendRef)) return;
+      if (searchListKind === 'results' && activateSearchEntry(0, e.shiftKey, sendRef)) return;
       runGlobalSearch();
       return;
     }
     if (e.key === 'Tab') hideSearchResults();
   });
+  // Shift+单击链接类控件 = 新窗口 / 资料窗打开：捕获阶段阻止浏览器把它当成「从旧光标处扩选文字」，
+  // 否则只要之前有文字选区（如编辑过文字 / 拖选过），Shift+单击链接会把整片节点都蓝色选中。
+  const SHIFT_CLICK_GUARD_SEL = '.ml-ilink, .ml-link-badge, .ml-bookmark-badge, .ml-doc-chip, .ml-link-card, .ml-video-wrap';
   document.addEventListener('mousedown', (e) => {
-    if (!e.target.closest('.search-wrap')) { hideSearchResults(); closeSearchScopePop(); }
+    if (e.button !== 0 || !e.shiftKey) return;
+    if (!e.target.closest?.(SHIFT_CLICK_GUARD_SEL)) return;
+    e.preventDefault();
+    clearNativeTextSelection();
+  }, true);
+  document.addEventListener('mousedown', (e) => {
+    if (!e.target.closest('.search-wrap') && !e.target.closest('#linkTargetMenu')) { hideSearchResults(); closeSearchScopePop(); }
     if (!e.target.closest('#richMenu')) closeRichMenu();
     if (!e.target.closest('#imgMenu')) closeImgMenu();
     if (!e.target.closest('#mediaRowMenu')) closeMediaRowMenu();
@@ -14538,10 +14915,11 @@ function bindEvents() {
     if (!e.target.closest('#quickMenu')) closeQuickMenu();
     if (!e.target.closest('#mapItemMenu')) closeMapItemMenu();
     if (!e.target.closest('#linkBadgeMenu') && !e.target.closest('.ml-ctx-flyout')) closeLinkBadgeMenu();
+    if (!e.target.closest('#linkTargetMenu')) closeLinkTargetMenu();
     if (!e.target.closest('.ml-ctx-flyout') && !e.target.closest('.ml-ctx-sub')) hideCtxFlyoutNow();
   });
-  window.addEventListener('wheel', () => { hideCtxFlyoutNow(); closeLinkBadgeMenu(); }, { passive: true, capture: true });
-  window.addEventListener('blur', () => { hideCtxFlyoutNow(); closeLinkBadgeMenu(); });
+  window.addEventListener('wheel', () => { hideCtxFlyoutNow(); closeLinkBadgeMenu(); closeLinkTargetMenu(); }, { passive: true, capture: true });
+  window.addEventListener('blur', () => { hideCtxFlyoutNow(); closeLinkBadgeMenu(); closeLinkTargetMenu(); });
 
   // 主画布移动统一改为「按住鼠标中键拖动」；右键不再拖动平移，只打开节点右键菜单
   let mapMiddlePan = null;
@@ -14793,9 +15171,9 @@ function bindEvents() {
     }
     const a = e.target.closest?.('.ml-ilink');
     if (!a) return;
-    // 在链接文字上拖选文字时不触发跳转；但 Shift+单击 = 新窗口打开，Shift 会顺手扩选文字，不能因此挡掉跳转
+    // 在链接文字上拖选文字时不触发跳转；但 Shift+单击 = 新窗口打开、Alt+单击 = 指定窗口显示，不能因此挡掉跳转
     const selNow = window.getSelection();
-    if (!e.shiftKey && selNow && !selNow.isCollapsed && selNow.toString().trim()) return;
+    if (!e.shiftKey && !e.altKey && selNow && !selNow.isCollapsed && selNow.toString().trim()) return;
     e.preventDefault();
     e.stopPropagation();
     const resId = a.dataset.mlRes || '';
@@ -14815,11 +15193,21 @@ function bindEvents() {
     }
     const href = a.dataset.mlLink || '';
     if (href.startsWith('mindlink://')) {
-      const srcTpc = a.closest('.me-tpc');
-      if (srcTpc?.nodeObj) rememberHistoryNode(srcTpc.nodeObj.id);
       const raw = href.slice('mindlink://'.length);
       const sep = raw.indexOf(':');
-      if (sep > 0) followNodeLink(raw.slice(0, sep), raw.slice(sep + 1), { newWindow: e.shiftKey });
+      if (sep > 0) {
+        const targetMap = raw.slice(0, sep);
+        const targetNode = raw.slice(sep + 1);
+        if (e.altKey && !e.shiftKey) {
+          clearNativeTextSelection();
+          showTargetInRefWindow(targetMap, targetNode, String(a.textContent || '').trim().slice(0, 40));
+          return;
+        }
+        if (e.shiftKey) clearNativeTextSelection();
+        const srcTpc = a.closest('.me-tpc');
+        if (srcTpc?.nodeObj) rememberHistoryNode(srcTpc.nodeObj.id);
+        followNodeLink(targetMap, targetNode, { newWindow: e.shiftKey });
+      }
     } else if (href) {
       window.open(href, '_blank', 'noopener');
     }

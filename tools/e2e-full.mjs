@@ -7822,7 +7822,7 @@ async function main() {
     }
   });
 
-  await step('C69', '节点链接角标计入正文行内链接（去重计数）· 右键角标只弹「跳转链接（N）/ 打开链接（独立窗口）（N）」两行小菜单（不弹节点右键菜单）· 悬停展开全部链接并可跳转', async () => {
+  await step('C69', '节点链接角标计入正文行内链接（去重计数）· 右键角标只弹「跳转链接（N）/ 在指定窗口显示（N）/ 打开链接（独立窗口）（N）」三行小菜单（不弹节点右键菜单）· 悬停展开全部链接并可跳转；指定窗口行只列节点链接', async () => {
     const created = await mutApi('/api/maps', jsonOpt('POST', { title: '链接角标计数与右键菜单测试', folder: '' }));
     try {
       const mapId = created.id;
@@ -7886,10 +7886,25 @@ async function main() {
             nodeMenuOpen: !!cm,
           };
         });
-        assert(menu.items.length === 2, '角标右键菜单应只有 2 项：' + JSON.stringify(menu.items));
+        assert(menu.items.length === 3, '角标右键菜单应为 3 项（跳转 / 指定窗口显示 / 独立窗口打开）：' + JSON.stringify(menu.items));
         assert(menu.items[0].kind === 'jump' && menu.items[0].text === '跳转链接（4）' && menu.items[0].ico, '第 1 项应为「跳转链接（4）」+ 图标：' + JSON.stringify(menu.items[0]));
-        assert(menu.items[1].kind === 'open' && menu.items[1].text === '打开链接（独立窗口）（4）' && menu.items[1].ico, '第 2 项应为「打开链接（独立窗口）（4）」+ 图标：' + JSON.stringify(menu.items[1]));
+        assert(menu.items[1].kind === 'send' && menu.items[1].text === '在指定窗口显示（不跳转）（2）' && menu.items[1].ico, '第 2 项应为「在指定窗口显示（不跳转）（2）」（只计 2 条节点链接）+ 图标：' + JSON.stringify(menu.items[1]));
+        assert(menu.items[2].kind === 'open' && menu.items[2].text === '打开链接（独立窗口）（4）' && menu.items[2].ico, '第 3 项应为「打开链接（独立窗口）（4）」+ 图标：' + JSON.stringify(menu.items[2]));
         assert(!menu.nodeMenuOpen, '右键角标不应同时弹出节点右键菜单');
+        // 悬停「在指定窗口显示」行 → 子菜单只列 2 条库内节点链接（网页外链不在此行）
+        const sendItem = (await p.$$('#linkBadgeMenu .lb-menu-item'))[1];
+        const sb = await sendItem.boundingBox();
+        await p.mouse.move(sb.x + sb.width / 2, sb.y + sb.height / 2);
+        await p.waitForFunction(() => {
+          const f = document.querySelector('.ml-ctx-flyout');
+          return !!f && !f.classList.contains('hidden') && f.querySelectorAll('.ml-fly-item').length === 2;
+        }, { timeout: 4000, polling: 100 });
+        const sendFly = await p.evaluate(() => ({
+          names: [...document.querySelectorAll('.ml-ctx-flyout .ml-fly-item')].map((x) => x.querySelector('.ml-fly-name')?.textContent || ''),
+          head: document.querySelector('.ml-ctx-flyout .ml-fly-head')?.textContent || '',
+        }));
+        assert(sendFly.names.includes('目标一') && sendFly.names.includes('目标二') && !sendFly.names.some((n) => /示例外链|外部页面/.test(n)), '「在指定窗口显示」子菜单应只列节点链接：' + JSON.stringify(sendFly));
+        assert(/在指定窗口显示/.test(sendFly.head), '子菜单标题应标明在指定窗口显示：' + sendFly.head);
         // 悬停第一行 → 弹出子菜单列出全部 4 条链接（含行内链接）
         const firstItem = await p.$('#linkBadgeMenu .lb-menu-item');
         const ib = await firstItem.boundingBox();
@@ -7910,7 +7925,7 @@ async function main() {
         }, { timeout: 6000, polling: 100 });
         await p.waitForFunction(() => !document.getElementById('linkBadgeMenu') || document.getElementById('linkBadgeMenu').classList.contains('hidden'), { timeout: 3000, polling: 100 });
         assert(perr.length === 0, '链接角标测试页报错：' + perr.slice(0, 2).join(' | '));
-        return '角标计数 4（含正文行内链接去重）✓ · 右键角标仅 2 行菜单且不弹节点菜单 ✓ · 悬停展开 4 条链接并可跳到「目标二」✓';
+        return '角标计数 4（含正文行内链接去重）✓ · 右键角标 3 行菜单且不弹节点菜单 ✓ · 指定窗口行只列 2 条节点链接 ✓ · 悬停展开 4 条链接并可跳到「目标二」✓';
       } finally {
         await p.close().catch(() => {});
       }
@@ -7942,9 +7957,27 @@ async function main() {
           const r = a.getBoundingClientRect();
           return { x: r.left + r.width / 2, y: r.top + r.height / 2, link: a.dataset.mlLink };
         });
+        // 先制造一段跨节点原生文字选区（模拟之前拖选 / 编辑过文字），Shift+单击链接不应把它扩选成整片蓝色选区
+        const selBefore = await p.evaluate(() => {
+          const texts = [...document.querySelectorAll('#map .me-tpc > .text')];
+          if (texts.length < 2) return 0;
+          const range = document.createRange();
+          range.setStart(texts[0], 0);
+          range.setEnd(texts[texts.length - 1], texts[texts.length - 1].childNodes.length);
+          const sel = window.getSelection();
+          sel.removeAllRanges();
+          sel.addRange(range);
+          return sel.toString().length;
+        });
+        assert(selBefore > 0, '测试准备失败：未能建立原生文字选区');
         await p.keyboard.down('Shift');
         await p.mouse.click(pos.x, pos.y);
         await p.keyboard.up('Shift');
+        const selAfter = await p.evaluate(() => {
+          const s = window.getSelection();
+          return { len: s ? s.toString().length : 0, collapsed: !s || s.isCollapsed };
+        });
+        assert(selAfter.collapsed || selAfter.len === 0, 'Shift+单击行内链接后不应残留 / 扩选大片文字选区：' + JSON.stringify(selAfter));
         for (let i = 0; i < 40 && !popup; i++) {
           await sleep(200);
           popup = (await browser.pages()).find((q) => q !== p && q.url().includes('ref=1') && q.url().includes(mapId)) || null;
@@ -8066,7 +8099,7 @@ async function main() {
       await p.goto(`${mutBase}/?mapId=${mapId}`, { waitUntil: 'domcontentloaded' });
       await waitUntilReady(p, 1);
       // 清掉本机搜索范围偏好，保证从默认全选开始
-      await p.evaluate(() => { try { localStorage.removeItem('weave.searchScopes.v1'); } catch { /* ignore */ } });
+      await p.evaluate(() => { try { localStorage.removeItem('weave.searchScopes.v1'); localStorage.removeItem('weave.searchMapScope.v1'); } catch { /* ignore */ } });
       await p.reload({ waitUntil: 'domcontentloaded' });
       await waitUntilReady(p, 1);
       await mutApi('/api/maps/' + mapId, jsonOpt('PUT', {
@@ -8090,7 +8123,7 @@ async function main() {
       await p.click('#searchScopeBtn');
       await p.waitForFunction(() => !document.getElementById('searchScopePop').classList.contains('hidden'), { timeout: 3000, polling: 100 });
       const scopeInit = await p.evaluate(() => ({
-        boxes: [...document.querySelectorAll('#searchScopePop input[type=checkbox]')].map((b) => ({ k: b.dataset.scope, c: b.checked })),
+        boxes: [...document.querySelectorAll('#searchScopePop input[data-scope]')].map((b) => ({ k: b.dataset.scope, c: b.checked })),
         count: document.getElementById('searchScopeCount')?.textContent || '',
         scopeAboveResults: (() => { const a = document.getElementById('searchScopePop').getBoundingClientRect(); const r = document.getElementById('searchResults').getBoundingClientRect(); return !document.getElementById('searchResults').classList.contains('hidden') ? a.bottom <= r.top + 2 : true; })(),
         popVisible: !document.getElementById('searchPop').classList.contains('hidden'),
@@ -8167,7 +8200,7 @@ async function main() {
       await waitUntilReady(p, 3);
       await p.click('#searchScopeBtn');
       await p.waitForFunction(() => !document.getElementById('searchScopePop').classList.contains('hidden'), { timeout: 4000, polling: 100 });
-      const persisted = await p.evaluate(() => [...document.querySelectorAll('#searchScopePop input[type=checkbox]')].filter((b) => b.checked).map((b) => b.dataset.scope));
+      const persisted = await p.evaluate(() => [...document.querySelectorAll('#searchScopePop input[data-scope]')].filter((b) => b.checked).map((b) => b.dataset.scope));
       assert(persisted.join(',') === 'map', '刷新后搜索范围勾选状态应保留：' + JSON.stringify(persisted));
       await p.evaluate(() => [...document.querySelectorAll('#searchScopePop .ss-mini')].find((b) => /全选/.test(b.textContent))?.click());
       await sleep(200);
@@ -8225,6 +8258,353 @@ async function main() {
       return `两排顶栏 ${Math.round(layout.topbar.h)}px（${layout.rows.map((r) => Math.round(r.h)).join(' + ')}）✓ · 第一排 品牌/导航/标题/搜索/保存 ✓ · 第二排 快捷访问 + 6 个功能菜单 ✓ · 无重叠 / 无溢出 ✓`;
     } finally {
       await p.close().catch(() => {});
+      await mutApi('/api/maps/' + mapId, { method: 'DELETE' }).catch(() => {});
+    }
+  });
+
+  await step('C74', '搜索范围支持按文件选择：文件列表可筛选勾选、「仅当前文件」/「全部文件」/「勾选筛选」快捷按钮；只搜索所选文件，范围按钮显示文件数并写入 localStorage 刷新保留', async () => {
+    const createdA = await mutApi('/api/maps', jsonOpt('POST', { title: '搜索文件范围图甲', folder: '' }));
+    const createdB = await mutApi('/api/maps', jsonOpt('POST', { title: '搜索文件范围图乙', folder: '' }));
+    const mapA = createdA.id;
+    const mapB = createdB.id;
+    let p = null;
+    try {
+      await mutApi('/api/maps/' + mapA, jsonOpt('PUT', {
+        title: '搜索文件范围图甲',
+        data: { nodeData: { id: 'fa-root', topic: '文件范围甲根', expanded: true, children: [
+          { id: 'fa1', topic: '文件范围共同词甲节点', note: '文件范围备注甲' },
+        ] }, direction: 1 },
+        links: {},
+      }));
+      await mutApi('/api/maps/' + mapB, jsonOpt('PUT', {
+        title: '搜索文件范围图乙',
+        data: { nodeData: { id: 'fb-root', topic: '文件范围乙根', expanded: true, children: [
+          { id: 'fb1', topic: '文件范围共同词乙节点', note: '文件范围备注乙' },
+        ] }, direction: 1 },
+        links: {},
+      }));
+      p = await browser.newPage();
+      const perr = [];
+      p.on('pageerror', (e) => perr.push(String(e.message || e)));
+      await p.setViewport({ width: 1440, height: 900 });
+      await p.goto(`${mutBase}/?mapId=${mapA}`, { waitUntil: 'domcontentloaded' });
+      await p.evaluate(() => { try { localStorage.removeItem('weave.searchScopes.v1'); localStorage.removeItem('weave.searchMapScope.v1'); } catch { /* ignore */ } });
+      await p.reload({ waitUntil: 'domcontentloaded' });
+      await waitUntilReady(p, 1);
+      await p.click('#searchInput');
+      await sleep(200);
+      await p.click('#searchScopeBtn');
+      await p.waitForFunction(() => !document.getElementById('searchScopePop').classList.contains('hidden'), { timeout: 4000, polling: 100 });
+      const init = await p.evaluate(() => ({
+        hasFilesSec: !!document.querySelector('#searchScopePop .ss-files'),
+        fileFilter: !!document.querySelector('#searchScopePop .ss-file-filter'),
+        hint: document.querySelector('#searchScopePop .ss-files-hint')?.textContent || '',
+        count: document.getElementById('searchScopeCount')?.textContent || '',
+        mainHint: document.querySelector('#searchScopePop .ss-main-hint')?.textContent || '',
+      }));
+      assert(init.hasFilesSec && init.fileFilter && init.hint === '全部文件' && init.count === '全部' && init.mainHint === '全部范围', '文件范围区域初始状态不对：' + JSON.stringify(init));
+      // 文件筛选框：输入「搜索文件范围图」→ 只显示两张测试图
+      await p.evaluate(() => {
+        const f = document.querySelector('#searchScopePop .ss-file-filter');
+        f.focus();
+        f.value = '搜索文件范围图';
+        f.dispatchEvent(new Event('input', { bubbles: true }));
+      });
+      await sleep(200);
+      const filtered = await p.evaluate(() => [...document.querySelectorAll('#searchScopePop .ss-file-item')].map((x) => ({
+        name: x.querySelector('.ss-file-name')?.textContent || '',
+        checked: !!x.querySelector('input')?.checked,
+      })));
+      assert(filtered.length === 2 && filtered.some((x) => x.name === '搜索文件范围图甲') && filtered.some((x) => x.name === '搜索文件范围图乙') && filtered.every((x) => !x.checked), '文件筛选应只列出两张测试图且默认不勾：' + JSON.stringify(filtered));
+      assert(await p.evaluate(() => !document.querySelector('#searchScopePop').classList.contains('hidden')), '在文件筛选框输入后范围面板不应关闭');
+      const setQuery = async (q) => {
+        await p.evaluate((val) => {
+          const i = document.getElementById('searchInput');
+          i.focus();
+          i.value = val;
+          i.dispatchEvent(new Event('input', { bubbles: true }));
+        }, q);
+        await sleep(550);
+        return p.evaluate(() => ({
+          items: [...document.querySelectorAll('#searchResults .search-item')].filter((x) => !x.classList.contains('search-empty')).map((x) => x.textContent.replace(/\s+/g, ' ').trim()),
+          count: document.getElementById('searchScopeCount')?.textContent || '',
+          fileHint: document.querySelector('#searchScopePop .ss-files-hint')?.textContent || '',
+          popVisible: !document.getElementById('searchScopePop').classList.contains('hidden'),
+        }));
+      };
+      let r = await setQuery('文件范围共同词');
+      assert(r.items.some((t) => /文件范围共同词甲节点/.test(t)) && r.items.some((t) => /文件范围共同词乙节点/.test(t)), '不选文件时应同时搜到两张图：' + JSON.stringify(r));
+      // 只勾选「搜索文件范围图乙」
+      await p.evaluate(() => {
+        const row = [...document.querySelectorAll('#searchScopePop .ss-file-item')].find((x) => x.querySelector('.ss-file-name')?.textContent === '搜索文件范围图乙');
+        row?.querySelector('input')?.click();
+      });
+      await sleep(550);
+      r = await setQuery('文件范围共同词');
+      assert(r.count === '1文件' && r.fileHint === '已选 1 个文件', '只勾选一个文件后范围按钮应显示 1文件、文件提示已选 1 个：' + JSON.stringify(r));
+      assert(r.items.some((t) => /文件范围共同词乙节点/.test(t)) && !r.items.some((t) => /文件范围共同词甲节点/.test(t)), '只搜索所选文件时应只出现乙图结果：' + JSON.stringify(r));
+      assert(r.popVisible, '勾选文件 / 搜索时范围面板应保持展开（方便继续选文件）');
+      const storedScope = await p.evaluate(() => ({ raw: localStorage.getItem('weave.searchMapScope.v1') || '', checked: [...document.querySelectorAll('#searchScopePop .ss-file-item input')].filter((b) => b.checked).length }));
+      assert(storedScope.checked === 1 && storedScope.raw.includes(mapB) && !storedScope.raw.includes(mapA), '文件范围选择应写入 localStorage 且只有乙图：' + JSON.stringify(storedScope));
+      // 「仅当前文件」→ 只选甲图，结果只出现甲
+      await p.evaluate(() => document.querySelector('#searchScopePop [data-ss-act="current"]')?.click());
+      await sleep(550);
+      r = await setQuery('文件范围共同词');
+      assert(r.count === '1文件' && r.items.some((t) => /文件范围共同词甲节点/.test(t)) && !r.items.some((t) => /文件范围共同词乙节点/.test(t)), '「仅当前文件」应只搜索当前图甲：' + JSON.stringify(r));
+      const checkedAfterCurrent = await p.evaluate(() => [...document.querySelectorAll('#searchScopePop .ss-file-item')].filter((x) => x.querySelector('input')?.checked).map((x) => x.querySelector('.ss-file-name')?.textContent || ''));
+      assert(checkedAfterCurrent.length === 1 && checkedAfterCurrent[0] === '搜索文件范围图甲', '「仅当前文件」勾选状态不对：' + JSON.stringify(checkedAfterCurrent));
+      // 「全部文件」→ 文件范围清空、范围按钮回到全部
+      await p.evaluate(() => [...document.querySelectorAll('#searchScopePop .ss-file-tools .ss-mini')].find((b) => b.textContent === '全部文件')?.click());
+      await sleep(550);
+      r = await setQuery('文件范围共同词');
+      assert(r.count === '全部' && r.items.some((t) => /文件范围共同词甲节点/.test(t)) && r.items.some((t) => /文件范围共同词乙节点/.test(t)), '「全部文件」应恢复搜索全部文件：' + JSON.stringify(r));
+      // 筛选后「勾选筛选（N）」→ 把筛选出的两张图都勾上
+      await p.evaluate(() => {
+        const f = document.querySelector('#searchScopePop .ss-file-filter');
+        f.focus();
+        f.value = '搜索文件范围图';
+        f.dispatchEvent(new Event('input', { bubbles: true }));
+      });
+      await sleep(250);
+      const selBtn = await p.evaluate(() => ({ text: document.querySelector('#searchScopePop [data-ss-act="select-filtered"]')?.textContent || '', disabled: !!document.querySelector('#searchScopePop [data-ss-act="select-filtered"]')?.disabled }));
+      assert(selBtn.text === '勾选筛选（2）' && !selBtn.disabled, '筛选结果数量应反映在「勾选筛选（N）」按钮：' + JSON.stringify(selBtn));
+      await p.evaluate(() => document.querySelector('#searchScopePop [data-ss-act="select-filtered"]')?.click());
+      await sleep(550);
+      r = await setQuery('文件范围共同词');
+      assert(r.count === '2文件' && r.items.some((t) => /文件范围共同词甲节点/.test(t)) && r.items.some((t) => /文件范围共同词乙节点/.test(t)), '「勾选筛选」后应同时搜索两张图并显示 2文件：' + JSON.stringify(r));
+      // 清空文件选择，只留乙图后刷新：选择持久化
+      await p.evaluate(() => {
+        for (const b of document.querySelectorAll('#searchScopePop .ss-file-item input')) if (b.checked) b.click();
+      });
+      await sleep(300);
+      await p.evaluate(() => {
+        const row = [...document.querySelectorAll('#searchScopePop .ss-file-item')].find((x) => x.querySelector('.ss-file-name')?.textContent === '搜索文件范围图乙');
+        row?.querySelector('input')?.click();
+      });
+      await sleep(400);
+      await p.reload({ waitUntil: 'domcontentloaded' });
+      await waitUntilReady(p, 2);
+      await sleep(300);
+      const afterReload = await p.evaluate(() => ({ count: document.getElementById('searchScopeCount')?.textContent || '', active: document.getElementById('searchScopeBtn')?.classList.contains('active') }));
+      assert(afterReload.count === '1文件' && afterReload.active, '刷新后文件范围应保留（范围按钮显示 1文件 并高亮）：' + JSON.stringify(afterReload));
+      await p.click('#searchScopeBtn');
+      await p.waitForFunction(() => !document.getElementById('searchScopePop').classList.contains('hidden'), { timeout: 4000, polling: 100 });
+      const persistedChecked = await p.evaluate(() => [...document.querySelectorAll('#searchScopePop .ss-file-item')].filter((x) => x.querySelector('input')?.checked).map((x) => x.querySelector('.ss-file-name')?.textContent || ''));
+      assert(persistedChecked.length === 1 && persistedChecked[0] === '搜索文件范围图乙', '刷新后文件勾选项应保留乙图：' + JSON.stringify(persistedChecked));
+      await p.evaluate(() => {
+        const i = document.getElementById('searchInput');
+        i.focus();
+        i.value = '文件范围共同词';
+        i.dispatchEvent(new Event('input', { bubbles: true }));
+      });
+      await sleep(550);
+      const afterReloadResults = await p.evaluate(() => [...document.querySelectorAll('#searchResults .search-item')].filter((x) => !x.classList.contains('search-empty')).map((x) => x.textContent.replace(/\s+/g, ' ').trim()));
+      assert(afterReloadResults.some((t) => /文件范围共同词乙节点/.test(t)) && !afterReloadResults.some((t) => /文件范围共同词甲节点/.test(t)), '刷新后搜索仍应只命中乙图：' + JSON.stringify(afterReloadResults));
+      await p.evaluate(() => [...document.querySelectorAll('#searchScopePop .ss-file-tools .ss-mini')].find((b) => b.textContent === '全部文件')?.click());
+      await sleep(250);
+      assert(perr.length === 0, '搜索文件范围测试页报错：' + perr.slice(0, 2).join(' | '));
+      return '文件范围区域 / 筛选框 ✓ · 勾选单个文件仅搜该文件（1文件）✓ · 仅当前文件 / 全部文件 / 勾选筛选（N）✓ · localStorage 持久化刷新保留 ✓';
+    } finally {
+      await p?.evaluate(() => { try { localStorage.removeItem('weave.searchScopes.v1'); localStorage.removeItem('weave.searchMapScope.v1'); } catch { /* ignore */ } }).catch(() => {});
+      await p?.close().catch(() => {});
+      await mutApi('/api/maps/' + mapB, { method: 'DELETE' }).catch(() => {});
+      await mutApi('/api/maps/' + mapA, { method: 'DELETE' }).catch(() => {});
+    }
+  });
+
+  await step('C75', '「在指定窗口显示」统一到所有链接入口：行内链接右键菜单 / 角标菜单 / 节点面板出链行右键菜单 / 搜索结果右键菜单与 Alt+Enter；Alt+单击行内链接 / 角标 / 出链行；均只刷新已打开的参考窗口、主窗口不跳转不新开窗口', async () => {
+    const created = await mutApi('/api/maps', jsonOpt('POST', { title: '链接目标操作测试', folder: '' }));
+    const mapId = created.id;
+    let p = null, ref = null;
+    try {
+      const rich = [
+        { t: '去看' },
+        { t: '操作目标一', l: `mindlink://${mapId}:sa-t1` },
+        { t: '和' },
+        { t: '操作目标二', l: `mindlink://${mapId}:sa-t2` },
+        { t: '。' },
+      ];
+      await mutApi('/api/maps/' + mapId, jsonOpt('PUT', {
+        title: '链接目标操作测试',
+        data: { nodeData: { id: 'sa-root', topic: '链接操作根', expanded: true, children: [
+          { id: 'sa-t1', topic: '操作目标一' },
+          { id: 'sa-t2', topic: '操作目标二' },
+          { id: 'sa-t3', topic: '操作目标三' },
+          { id: 'sa-src', topic: '去看操作目标一和操作目标二。', rich },
+        ] }, direction: 1 },
+        links: { 'sa-src': [{ to: `${mapId}:sa-t1` }] },
+      }));
+      p = await newPage(`${mutBase}/?mapId=${mapId}`);
+      await p.waitForFunction((mid) => window.__mindlink?.state?.currentMapId === mid && [...document.querySelectorAll('#map .ml-ilink')].length >= 2, { timeout: 15000, polling: 100 }, mapId);
+      await sleep(500);
+      ref = await browser.newPage();
+      await ref.setViewport({ width: 1100, height: 820 });
+      await ref.goto(`${mutBase}/?ref=1&mapId=${mapId}`, { waitUntil: 'domcontentloaded' });
+      await ref.waitForFunction((mid) => window.__mindlink?.state?.currentMapId === mid, { timeout: 15000, polling: 100 }, mapId);
+      await sleep(1100); // 等参考窗口注册表广播
+      await p.bringToFront();
+      await sleep(250);
+      const pageCount = (await browser.pages()).length;
+      const linkPos = async (text) => p.evaluate((t) => {
+        const el = [...document.querySelectorAll('#map .ml-ilink')].find((x) => (x.textContent || '').includes(t));
+        if (!el) return null;
+        const r = el.getBoundingClientRect();
+        return { x: r.left + r.width / 2, y: r.top + r.height / 2 };
+      }, text);
+      const waitRefSel = async (id) => {
+        await ref.waitForFunction((nid) => window.__mindlink?.state?.selectedNodeId === nid, { timeout: 10000, polling: 100 }, id);
+        await sleep(350);
+      };
+      const setRefSel = async (id) => {
+        await ref.evaluate(([m, n]) => window.__mindlink.jumpTo(m, n), [mapId, id]);
+        await ref.waitForFunction((nid) => window.__mindlink?.state?.selectedNodeId === nid, { timeout: 10000, polling: 100 }, id);
+        await sleep(250);
+      };
+      const assertNoJump = async (targetNodeId, expectedSel = null) => {
+        const st = await p.evaluate(() => ({ map: window.__mindlink.state.currentMapId, sel: window.__mindlink.state.selectedNodeId }));
+        assert(st.map === mapId && st.sel !== targetNodeId, '主窗口不应跳转到目标节点：' + JSON.stringify({ targetNodeId, after: st }));
+        if (expectedSel !== null) assert(st.sel === expectedSel, `主窗口选中应保持为 ${expectedSel}：` + JSON.stringify(st));
+        assert((await browser.pages()).length === pageCount, '已有参考窗口时不应新开窗口，实际页面数：' + (await browser.pages()).length);
+      };
+      // 1) 行内链接右键 → 富文本菜单含「在指定窗口显示（不跳转）」→ 只刷新参考窗口到目标一
+      const pos1 = await linkPos('操作目标一');
+      assert(pos1, '未找到行内链接 操作目标一');
+      await p.mouse.click(pos1.x, pos1.y, { button: 'right' });
+      await p.waitForFunction(() => {
+        const m = document.getElementById('richMenu');
+        return m && !m.classList.contains('hidden');
+      }, { timeout: 4000, polling: 100 });
+      const richInfo = await p.evaluate(() => {
+        const b = document.getElementById('rmSendRef');
+        return { display: b ? getComputedStyle(b).display : 'missing', text: b?.textContent || '', title: b?.title || '' };
+      });
+      assert(richInfo.display !== 'none' && richInfo.display !== 'missing' && /在指定窗口显示/.test(richInfo.text), '右键行内链接的富文本菜单应出现「在指定窗口显示（不跳转）」：' + JSON.stringify(richInfo));
+      await p.click('#rmSendRef');
+      await waitRefSel('sa-t1');
+      await assertNoJump('sa-t1', 'sa-src');
+      // 2) 角标右键 → 选择「在指定窗口显示」→ 子菜单点目标二
+      const badge = await p.evaluate(() => {
+        const src = [...document.querySelectorAll('#map .me-tpc')].find((x) => x.nodeObj?.id === 'sa-src');
+        const b = src?.querySelector(':scope > .ml-link-badge');
+        if (!b) return null;
+        const r = b.getBoundingClientRect();
+        return { x: r.left + r.width / 2, y: r.top + r.height / 2 };
+      });
+      assert(badge, '未找到 sa-src 的链接角标');
+      await p.mouse.click(badge.x, badge.y, { button: 'right' });
+      await p.waitForFunction(() => {
+        const m = document.getElementById('linkBadgeMenu');
+        return m && !m.classList.contains('hidden') && m.querySelectorAll('.lb-menu-item').length === 3;
+      }, { timeout: 4000, polling: 100 });
+      const sendRow = (await p.$$('#linkBadgeMenu .lb-menu-item'))[1];
+      const srb = await sendRow.boundingBox();
+      await p.mouse.move(srb.x + srb.width / 2, srb.y + srb.height / 2);
+      await p.waitForFunction(() => {
+        const f = document.querySelector('.ml-ctx-flyout');
+        return f && !f.classList.contains('hidden') && [...f.querySelectorAll('.ml-fly-name')].some((x) => x.textContent === '操作目标二');
+      }, { timeout: 4000, polling: 100 });
+      await p.evaluate(() => {
+        [...document.querySelectorAll('.ml-ctx-flyout .ml-fly-item')].find((x) => x.querySelector('.ml-fly-name')?.textContent === '操作目标二')?.click();
+      });
+      await waitRefSel('sa-t2');
+      const mainSelAfterBadgeCtx = await p.evaluate(() => window.__mindlink.state.selectedNodeId);
+      assert(mainSelAfterBadgeCtx === 'sa-src', '右键角标后主窗口应只选中源节点、不跳到目标：' + mainSelAfterBadgeCtx);
+      assert((await browser.pages()).length === pageCount, '角标菜单送参考窗口不应新开窗口');
+      // 3) Alt+单击行内链接 操作目标一（参考窗口当前在目标二 → 应刷到目标一），主窗口选中保持源节点不跳转
+      await p.bringToFront();
+      await sleep(200);
+      const posAlt = await linkPos('操作目标一');
+      assert(posAlt, '未找到行内链接 操作目标一');
+      await p.keyboard.down('Alt');
+      await p.mouse.click(posAlt.x, posAlt.y);
+      await p.keyboard.up('Alt');
+      await waitRefSel('sa-t1');
+      await assertNoJump('sa-t1', 'sa-src');
+      // 4) 节点面板出链行右键菜单 → 在指定窗口显示（先让参考窗口跳到根，避免测到同一节点）
+      await p.evaluate(() => {
+        const src = [...document.querySelectorAll('#map .me-tpc')].find((x) => x.nodeObj?.id === 'sa-src');
+        src?.dispatchEvent(new MouseEvent('click', { bubbles: true }));
+      });
+      await sleep(300);
+      await p.waitForFunction(() => [...document.querySelectorAll('#outLinks .link-row .lr-name')].some((x) => x.textContent === '操作目标一'), { timeout: 5000, polling: 100 });
+      await setRefSel('sa-root');
+      const rowScroll = await p.evaluate(() => {
+        const row = [...document.querySelectorAll('#outLinks .link-row')].find((x) => x.querySelector('.lr-name')?.textContent === '操作目标一');
+        if (!row) return false;
+        row.scrollIntoView({ block: 'center' });
+        return true;
+      });
+      assert(rowScroll, '节点面板出链行未找到 操作目标一');
+      await sleep(300);
+      const rowBox = await p.evaluate(() => {
+        const row = [...document.querySelectorAll('#outLinks .link-row')].find((x) => x.querySelector('.lr-name')?.textContent === '操作目标一');
+        if (!row) return null;
+        const r = row.getBoundingClientRect();
+        return { x: r.left + r.width / 2, y: r.top + r.height / 2 };
+      });
+      assert(rowBox && rowBox.y > 100 && rowBox.y < 860, '节点面板出链行不在可点击视口内：' + JSON.stringify(rowBox));
+      await p.mouse.click(rowBox.x, rowBox.y, { button: 'right' });
+      await p.waitForFunction(() => {
+        const m = document.getElementById('linkTargetMenu');
+        return m && m.querySelectorAll('.im-item').length >= 2;
+      }, { timeout: 4000, polling: 100 });
+      const rowMenuText = await p.evaluate(() => [...document.querySelectorAll('#linkTargetMenu .im-item')].map((x) => x.textContent.replace(/\s+/g, ' ').trim()));
+      assert(rowMenuText.some((t) => /在指定窗口显示/.test(t)) && rowMenuText.some((t) => /在新参考窗口打开/.test(t)), '出链行右键菜单内容不对：' + JSON.stringify(rowMenuText));
+      await p.evaluate(() => [...document.querySelectorAll('#linkTargetMenu .im-item')].find((x) => /在指定窗口显示/.test(x.textContent))?.click());
+      await waitRefSel('sa-t1');
+      await assertNoJump('sa-t1');
+      // 5) 搜索结果右键菜单 → 在指定窗口显示
+      await setRefSel('sa-root');
+      await p.click('#searchInput');
+      await p.evaluate(() => {
+        const i = document.getElementById('searchInput');
+        i.focus();
+        i.value = '操作目标二';
+        i.dispatchEvent(new Event('input', { bubbles: true }));
+      });
+      await p.waitForFunction(() => {
+        const list = document.getElementById('searchResults');
+        return list && !list.classList.contains('hidden') && [...list.querySelectorAll('.search-item')].some((x) => /操作目标二/.test(x.textContent));
+      }, { timeout: 8000, polling: 100 });
+      const hitBox = await p.evaluate(() => {
+        const item = [...document.querySelectorAll('#searchResults .search-item')].find((x) => /操作目标二/.test(x.textContent) && !x.classList.contains('search-empty'));
+        if (!item) return null;
+        const r = item.getBoundingClientRect();
+        return { x: r.left + r.width / 2, y: r.top + r.height / 2 };
+      });
+      assert(hitBox, '未找到搜索结果 操作目标二');
+      await p.mouse.click(hitBox.x, hitBox.y, { button: 'right' });
+      await p.waitForFunction(() => {
+        const m = document.getElementById('linkTargetMenu');
+        return m && m.querySelectorAll('.im-item').length >= 2;
+      }, { timeout: 4000, polling: 100 });
+      await p.evaluate(() => [...document.querySelectorAll('#linkTargetMenu .im-item')].find((x) => /在指定窗口显示/.test(x.textContent))?.click());
+      await waitRefSel('sa-t2');
+      await assertNoJump('sa-t2');
+      // 6) 搜索结果 Alt+Enter → 在指定窗口显示
+      await setRefSel('sa-root');
+      await p.click('#searchInput');
+      await p.evaluate(() => {
+        const i = document.getElementById('searchInput');
+        i.focus();
+        i.value = '操作目标一';
+        i.dispatchEvent(new Event('input', { bubbles: true }));
+      });
+      await p.waitForFunction(() => {
+        const list = document.getElementById('searchResults');
+        return list && !list.classList.contains('hidden') && [...list.querySelectorAll('.search-item')].some((x) => /操作目标一/.test(x.textContent));
+      }, { timeout: 8000, polling: 100 });
+      await p.keyboard.down('Alt');
+      await p.keyboard.press('Enter');
+      await p.keyboard.up('Alt');
+      await waitRefSel('sa-t1');
+      await assertNoJump('sa-t1');
+      const searchClosed = await p.evaluate(() => ({ input: document.getElementById('searchInput').value, pop: document.getElementById('searchPop').classList.contains('hidden') }));
+      assert(searchClosed.input === '' && searchClosed.pop, 'Alt+Enter 发送到参考窗口后应清空搜索并收起弹层：' + JSON.stringify(searchClosed));
+      return '行内链接右键菜单 ✓ · 角标菜单送参考窗 ✓ · Alt+单击行内链接 ✓ · 出链行右键菜单 ✓ · 搜索结果右键菜单 ✓ · 搜索 Alt+Enter ✓ · 主窗口始终不跳转 / 不新开窗 ✓';
+    } finally {
+      await ref?.close().catch(() => {});
+      await p?.close().catch(() => {});
       await mutApi('/api/maps/' + mapId, { method: 'DELETE' }).catch(() => {});
     }
   });
