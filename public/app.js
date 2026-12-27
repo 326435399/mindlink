@@ -34,6 +34,21 @@ import {
   normalizeSubtitleText,
 } from '/static/video-study.js';
 import { PERSONAL_TEMPLATES, TEMPLATE_DEMOS, templateDemoKeys, buildTemplateData, cloneTemplateData, remapTemplateLinks, stripTemplateData } from '/static/templates.js';
+import {
+  SHORTCUTS_STORAGE_KEY,
+  DEFAULT_PRESET_NAME,
+  comboFromEvent,
+  normalizeCombo,
+  comboLabel,
+  isModifierKey,
+  defaultBindings,
+  sanitizeBindings,
+  findConflict,
+  resolveActionForCombo,
+  parseShortcutState,
+  serializeShortcutState,
+  sameBindings,
+} from '/static/shortcuts.js';
 import { createDock } from '/static/dock.js';
 import {
   MATERIAL_ACTIONS,
@@ -85,6 +100,12 @@ const CLIENT_ID = (typeof crypto !== 'undefined' && crypto.randomUUID)
 const $ = (id) => document.getElementById(id);
 const els = {
   brand: $('brand'),
+  winBadge: $('winBadge'),
+  winBadgeLetter: $('winBadgeLetter'),
+  winBadgeName: $('winBadgeName'),
+  selKeepChip: $('selKeepChip'),
+  selKeepText: $('selKeepText'),
+  selKeepClear: $('selKeepClear'),
   btnSave: $('btnSave'),
   btnReadMode: $('btnReadMode'),
   btnWinName: $('btnWinName'),
@@ -104,7 +125,11 @@ const els = {
   btnOrganize: $('btnOrganize'),
   btnOpenWin: $('btnOpenWin'),
   btnHelpWin: $('btnHelpWin'),
+  btnMore: $('btnMore'),
   btnRefLinkHost: $('btnRefLinkHost'),
+  btnRefLinkHostLabel: $('btnRefLinkHostLabel'),
+  btnRefLinkPick: $('btnRefLinkPick'),
+  linkWinWrap: $('linkWinWrap'),
   btnRefDock: $('btnRefDock'),
   edgeSideToggle: $('edgeSideToggle'),
   edgeInspToggle: $('edgeInspToggle'),
@@ -280,6 +305,7 @@ const state = {
   richMenuTargets: [],
   richMenuLinkTarget: null, // 右键选中的文字若带库内行内链接：{ mapId, nodeId, label }（供「在指定窗口显示」）
   selectionAt: 0, // 最近一次选中节点的时间（跨窗口排序谁是最新选中的节点）
+  textSel: null, // 保留的文字选区 { mapId, nodeId, start, end, text, at }：切到别的窗口也不丢，回来可恢复、可继续建行内链接
   inlineDraft: null,
   imgMenuCtx: null,
   mediaRowMenuCtx: null,
@@ -1614,6 +1640,7 @@ function startRenameMap(meta, item) {
       if (state.currentMapId === meta.id) {
         state.title = saved.title;
         els.mapTitle.textContent = saved.title;
+        updateDocumentTitle();
       }
       renderMapList();
       toast(`已重命名为「${saved.title}」`);
@@ -1655,6 +1682,7 @@ async function deleteMap(meta) {
       state.history = [];
       state.histIndex = -1;
       els.mapTitle.textContent = '未打开知识图谱';
+      updateDocumentTitle();
       els.emptyState.classList.remove('hidden');
       showInspectorEmpty();
       updateNavButtons();
@@ -3310,6 +3338,7 @@ async function openMap(mapId, { nodeId = null, pushHistory = true, focus = false
     state.bookmarkEditingId = null;
     state.selectedNodeId = null;
     els.mapTitle.textContent = rec.title;
+    updateDocumentTitle();
     els.emptyState.classList.add('hidden');
     if (syncLibFolder) {
       state.libFolder = rec.folder || '';
@@ -8140,6 +8169,7 @@ function applyNodeEnhancements() {
 
 function selectTpc(tpc) {
   if (!tpc?.nodeObj || !mind) return;
+  if (state.textSel && state.textSel.nodeId !== tpc.nodeObj.id) clearTextSelectionSnapshot();
   state.selectedNodeId = tpc.nodeObj.id;
   try {
     // 不能用 mind.selectNode：库内部先 scrollIntoView，节点靠近视口边缘（<50px）时会把整幅画布平移过去，
@@ -8265,7 +8295,7 @@ function renderRichPeerLinks(nodeId) {
   state.richMenuTargets = targets;
   box.innerHTML = '';
   if (!targets.length) {
-    box.appendChild(make('div', 'rm-peer-empty', '先在另一窗口（参考窗口 / 参考板窗格 / 主窗口）选中要链接到的节点，再回来右键选中文字'));
+    box.appendChild(make('div', 'rm-peer-empty', '先在其它窗口（A 主窗口 / B 参考窗口 / 参考板窗格）选中要链接到的节点，再回来右键选中文字'));
     return;
   }
   targets.slice(0, 4).forEach((t, idx) => {
@@ -8274,11 +8304,11 @@ function renderRichPeerLinks(nodeId) {
     btn.className = 'rm-item rm-peer-link';
     btn.dataset.act = 'linkpeer';
     btn.dataset.idx = String(idx);
-    btn.title = `把选中的文字链接到${t.label}里选中的节点「${t.topic || '（无文字节点）'}」（双向链接，单击文字可跳过去）`;
+    btn.title = `把选中的文字链接到 ${t.label} 的节点「${t.topic || '（无文字节点）'}」（行内链接 + 双向出链，单击文字可跳过去）`;
     const ico = document.createElement('span');
     ico.className = 'wi wi-link';
     btn.appendChild(ico);
-    btn.appendChild(document.createTextNode(`链接到${t.label}「${shortTopic(t.topic)}」`));
+    btn.appendChild(document.createTextNode(`链接到 ${t.label}「${shortTopic(t.topic)}」`));
     box.appendChild(btn);
   });
 }
@@ -8521,6 +8551,7 @@ async function addInlineLink(ctx, target) {
     applyHyperLinks(ctx.nodeId);
     scheduleApply();
     renderInspector();
+    clearTextSelectionSnapshot(); // 选区已用来建链接，保留提示收起
     return { ok: true, created: result?.created !== false };
   } catch (err) {
     return { ok: false, error: err.message };
@@ -8565,6 +8596,150 @@ function currentTextSelection() {
   if (end <= start) return null;
   const text = runsToPlain(getNodeRuns(node)).slice(start, end).replace(/\s+/g, ' ').trim();
   return { nodeId: node.id, start, end, text };
+}
+
+// ---------------- 文字选区保留（切到别的窗口不丢：快照 + 回来恢复高亮 + 跨窗口共享） ----------------
+// 以前建链用实时 DOM 选区：切到辅助窗口点节点，主窗口的原生选区就没了，只能退回成节点链接。
+// 现在选中文字后立刻快照（图 / 节点 / 起止 / 文字），只有在本窗口画布里重新点击、换图、改文字或点 × 才清。
+let selSnapshotTimer = 0;
+let selBroadcastTimer = 0;
+
+function textSelView(snap) {
+  if (!snap || !snap.text) return null;
+  let nodeTopic = snap.nodeTopic || '';
+  if (!nodeTopic && snap.nodeId) {
+    try { nodeTopic = findNodeElement(snap.nodeId)?.nodeObj?.topic || ''; } catch { /* ignore */ }
+  }
+  return {
+    nodeId: snap.nodeId,
+    text: String(snap.text).slice(0, 120),
+    start: snap.start,
+    end: snap.end,
+    at: snap.at || Date.now(),
+    fromEdit: Boolean(snap.fromEdit),
+    nodeTopic: String(nodeTopic || '').slice(0, 60),
+  };
+}
+/** 快照是否仍有效：同一张图、节点还在、文字没被改过、范围合法 */
+function validateTextSel(snap) {
+  if (!snap || !snap.mapId || !snap.nodeId) return null;
+  if (snap.mapId !== state.currentMapId) return null;
+  const el = findNodeElement(snap.nodeId);
+  const node = el?.nodeObj;
+  if (!node) return null;
+  const plain = runsToPlain(getNodeRuns(node));
+  const start = Number(snap.start), end = Number(snap.end);
+  if (!Number.isFinite(start) || !Number.isFinite(end) || end <= start || start < 0 || end > plain.length) return null;
+  const nowText = plain.slice(start, end).replace(/\s+/g, ' ').trim();
+  if (!nowText) return null;
+  if (snap.text && nowText !== snap.text) return null; // 节点文字被改过：旧选区失效
+  return { ...snap, mapId: state.currentMapId, start, end, text: nowText };
+}
+/** 当前可用于建链的文字选区：实时选区优先，其次保留的快照（切窗口后仍能用） */
+function effectiveTextSelection() {
+  const live = currentTextSelection();
+  if (live && live.text) return live;
+  const snap = state.textSel ? validateTextSel(state.textSel) : null;
+  if (state.textSel && !snap) { state.textSel = null; try { updateSelKeepChip(); } catch { /* ignore */ } }
+  return snap;
+}
+function scheduleSelBroadcast() {
+  clearTimeout(selBroadcastTimer);
+  selBroadcastTimer = setTimeout(() => { try { broadcastSwapView(); } catch { /* ignore */ } }, 90);
+}
+function updateSelKeepChip() {
+  const box = els.selKeepChip;
+  if (!box) return;
+  const snap = state.textSel ? validateTextSel(state.textSel) : null;
+  if (!snap) {
+    if (state.textSel) state.textSel = null;
+    box.classList.add('hidden');
+    return;
+  }
+  const live = currentTextSelection();
+  const liveSame = Boolean(live && live.nodeId === snap.nodeId && live.start === snap.start && live.end === snap.end);
+  // 本窗口有焦点且原生选区还在 → 不需要提示；失焦或原生选区已没 / 点了工具栏后仍显示
+  const focused = typeof document.hasFocus === 'function' ? document.hasFocus() : true;
+  const show = !focused || !liveSame;
+  box.classList.toggle('hidden', !show);
+  if (show) {
+    if (els.selKeepText) els.selKeepText.textContent = `「${shortTopic(snap.text, 22)}」`;
+    box.title = `已保留文字选区（${selfWindowLabel()}）：切到其它窗口不会丢；点击回到并选中这段文字，点 × 清除`;
+  }
+}
+function captureTextSelectionSnapshot() {
+  if (document.getElementById('input-box')) { updateSelKeepChip(); return; }
+  const live = currentTextSelection();
+  if (live && live.text && !live.fromEdit && state.currentMapId) {
+    const prev = state.textSel;
+    const changed = !prev || prev.mapId !== state.currentMapId || prev.nodeId !== live.nodeId
+      || prev.start !== live.start || prev.end !== live.end || prev.text !== live.text;
+    state.textSel = { mapId: state.currentMapId, nodeId: live.nodeId, start: live.start, end: live.end, text: live.text, at: Date.now() };
+    if (changed) scheduleSelBroadcast();
+  }
+  updateSelKeepChip();
+}
+function clearTextSelectionSnapshot({ broadcast = true } = {}) {
+  if (!state.textSel) return;
+  state.textSel = null;
+  try { updateSelKeepChip(); } catch { /* ignore */ }
+  if (broadcast) scheduleSelBroadcast();
+}
+/** 把保留的选区恢复成原生选区（窗口重新获得焦点 / 点提示条时） */
+function restoreTextSelectionVisual({ force = false } = {}) {
+  const snap = state.textSel ? validateTextSel(state.textSel) : null;
+  if (!snap) {
+    if (state.textSel) clearTextSelectionSnapshot();
+    updateSelKeepChip();
+    return false;
+  }
+  const live = currentTextSelection();
+  const liveSame = Boolean(live && live.nodeId === snap.nodeId && live.start === snap.start && live.end === snap.end);
+  if (liveSame && !force) { updateSelKeepChip(); return true; }
+  const el = findNodeElement(snap.nodeId);
+  const textEl = el?.querySelector(':scope > .text');
+  if (!textEl) { updateSelKeepChip(); return false; }
+  selectOffsets(textEl, snap.start, snap.end);
+  updateSelKeepChip();
+  return true;
+}
+function setupTextSelectionKeep() {
+  document.addEventListener('selectionchange', () => {
+    clearTimeout(selSnapshotTimer);
+    selSnapshotTimer = setTimeout(captureTextSelectionSnapshot, 80);
+  });
+  // 在画布里松开鼠标：有文字选区就记下来；只是点了一下（没有选区）→ 旧的保留选区作废。
+  // 点顶栏按钮 / 弹窗不在 #map 内，不会清掉选区（点「链到窗口」时源选区仍在）。
+  document.addEventListener('mouseup', (e) => {
+    const t = e.target instanceof Element ? e.target : null;
+    if (!t || !t.closest('#map')) return;
+    setTimeout(() => {
+      const live = currentTextSelection();
+      if (live && live.text) captureTextSelectionSnapshot();
+      else clearTextSelectionSnapshot();
+    }, 0);
+  }, true);
+  window.addEventListener('blur', () => setTimeout(updateSelKeepChip, 0));
+  window.addEventListener('focus', () => setTimeout(() => { restoreTextSelectionVisual(); }, 40));
+  els.selKeepChip?.addEventListener('click', (e) => {
+    if (e.target instanceof Element && e.target.closest('#selKeepClear')) {
+      e.preventDefault();
+      e.stopPropagation();
+      clearTextSelectionSnapshot();
+      toast('已清除保留的文字选区', 1800);
+      return;
+    }
+    const snap = state.textSel;
+    if (!snap) return;
+    const el = findNodeElement(snap.nodeId);
+    if (el) {
+      try { selectTpc(el); } catch { /* ignore */ }
+      restoreTextSelectionVisual({ force: true });
+      try { focusNodeElement(el, { silent: true }); } catch { /* ignore */ }
+    }
+  });
+  // 节点文字被编辑提交后，同节点的旧选区快照失效
+  document.addEventListener('keydown', () => { /* noop: 保留占位，编辑提交在 syncRichNodeData / finishEdit 里处理 */ });
 }
 
 // ---------------- 行内挂载资源（文档 / 文件夹位置 / 网页链接 / 视频链接 / 音频 挂到选中文字上） ----------------
@@ -9129,10 +9304,11 @@ async function refreshCurrentLinksFromServer() {
 }
 
 // 添加节点链接：通过服务端同时写入两边（A 的出链有 B，B 的出链也有 A），实现双链互跳
-async function addLink(nodeId, target) {
+async function addLink(nodeId, target, opts = {}) {
+  const silent = Boolean(opts.silent);
   if (!target || !target.mapId || !target.nodeId) return { ok: false, error: '链接目标无效' };
   if (target.mapId === state.currentMapId && target.nodeId === nodeId) {
-    toast('不能链接到自己');
+    if (!silent) toast('不能链接到自己');
     return { ok: false, error: '不能链接到自己' };
   }
   if (!state.currentMapId) return { ok: false, error: '还没有打开 Weave' };
@@ -9146,42 +9322,31 @@ async function addLink(nodeId, target) {
     applyHyperLinks(nodeId);
     scheduleSave();
     renderInspector();
-    if (result?.created === false) toast('已经链接过这个节点了（双向链接已存在）');
-    else toast('已建立双向链接：两边节点都能互相跳转');
+    if (!silent) {
+      if (result?.created === false) toast('已经链接过这个节点了（双向链接已存在）');
+      else toast('已建立双向链接：两边节点都能互相跳转');
+    }
     return { ok: true, created: result?.created !== false };
   } catch (err) {
-    toast('添加链接失败：' + err.message);
+    if (!silent) toast('添加链接失败：' + err.message);
     return { ok: false, error: err.message };
   }
 }
 
-/** 节点面板按钮：把当前选中的节点链接到另一窗口选中的节点（双向链接；不再搜索打字） */
+/** 节点面板按钮：跨窗口建链入口（按窗口标识列候选；单一可能直接建，多种可能弹确认条） */
 function updateInspectorAddLinkButton() {
   const btn = els.btnAddLink;
   if (!btn) return;
-  const nodeId = state.selectedNodeId;
-  const targets = nodeId ? peerTargetsForNode(nodeId) : [];
-  if (!targets.length) {
-    btn.textContent = '＋ 链接到另一窗口选中的节点';
-    btn.title = '跨窗口建链：先在另一个窗口（参考窗口 / 参考板窗格 / 主窗口）点选要链接到的节点，再点这里建立双向链接；要给一段文字建链接，选中文字后右键「链接到另一窗口…」';
-    return;
-  }
-  const t = targets[0];
-  btn.textContent = `＋ 链接到${t.label}的「${shortTopic(t.topic, 14)}」`;
-  btn.title = `把当前节点和${t.label}选中的节点「${t.topic || '（无文字节点）'}」建立双向链接` + (targets.length > 1 ? `（共 ${targets.length} 个其它窗口选中了节点，当前连最近选中的这个）` : '');
+  const targets = peerLinkTargets();
+  btn.textContent = '＋ 链到其它窗口…';
+  btn.title = targets.length
+    ? `跨窗口建链：按其它窗口当前选中的内容建立链接（${targets.slice(0, 3).map((t) => t.label).join('、')}${targets.length > 3 ? ' 等' : ''}）——只有一种可能时直接建立并提示，多种可能时弹出确认条写明谁→谁`
+    : '跨窗口建链：先在另一个窗口（A 主窗口 / B 参考窗口，或参考板窗格）选中节点或文字，再回来点这里';
 }
 
 async function linkSelectedNodeToPeer() {
-  const nodeId = state.selectedNodeId;
-  if (!nodeId) { toast('先在当前窗口选中一个节点'); return; }
-  const targets = peerTargetsForNode(nodeId);
-  if (!targets.length) {
-    toast('先在另一个窗口（参考窗口 / 参考板窗格 / 主窗口）点选要链接到的节点，再回来点这里；给一段文字建链接请选中文字后右键', 4200);
-    return;
-  }
-  const t = targets[0];
-  const res = await addLink(nodeId, t);
-  if (res?.ok) applyHyperLinks(nodeId);
+  if (!state.selectedNodeId) { toast('先在当前窗口选中一个节点'); return; }
+  await openLinkToWindowFlow({ entry: 'node' });
 }
 
 async function removeLink(nodeId, link, opts = {}) {
@@ -11163,6 +11328,7 @@ function startSwapPresence() {
   clearInterval(swapHeartbeatTimer);
   swapHeartbeatTimer = setInterval(() => {
     pruneSwapPeers();
+    touchWindowLetter();
     broadcastSwapView();
   }, SWAP_HEARTBEAT_MS);
   const bye = () => postSwapMessage({ type: 'swap-bye', clientId: CLIENT_ID });
@@ -11170,6 +11336,192 @@ function startSwapPresence() {
   window.addEventListener('beforeunload', bye);
   document.addEventListener('visibilitychange', () => { if (!document.hidden && isSwapRole()) broadcastSwapView(); });
   setTimeout(() => broadcastSwapView(), 0);
+}
+
+// ---------------- 窗口标识：主窗口固定 A；参考窗口按打开顺序领 B/C/D/E/F（关闭释放、新开补空位、刷新保留） ----------------
+// 每个顶层窗口在 localStorage 的认领表里占一条（按 sessionStorage 里的 slotId 认人，刷新仍认出自己）；
+// 心跳续期，关闭释放；两个窗口同时抢同一字母时：主窗口优先 A，其余按 (at, slot) 先到先得，后来者自动重领空闲字母。
+const WIN_LETTER_CLAIMS_KEY = 'weave.windowLetters.v1';
+const WIN_SLOT_KEY = 'weave.windowSlot.v1';
+const WIN_LETTER_SESSION_KEY = 'weave.windowLetter.v1';
+const WIN_LETTER_TTL_MS = 15000;
+const WIN_LETTER_REF_POOL = 'BCDEFGHIJKLMNOPQRSTUVWXYZ';
+window.__weaveWinLetter = '';
+
+function myWinSlotId() {
+  try {
+    let slot = sessionStorage.getItem(WIN_SLOT_KEY);
+    if (!slot || slot.length < 6) {
+      slot = 'w-' + Date.now().toString(36) + '-' + Math.random().toString(36).slice(2, 10);
+      sessionStorage.setItem(WIN_SLOT_KEY, slot);
+    }
+    return slot;
+  } catch { return 'c-' + CLIENT_ID.slice(0, 12); }
+}
+function readWinLetterClaims() {
+  try {
+    const raw = JSON.parse(localStorage.getItem(WIN_LETTER_CLAIMS_KEY) || '{}');
+    return raw && typeof raw === 'object' && !Array.isArray(raw) ? raw : {};
+  } catch { return {}; }
+}
+function writeWinLetterClaims(claims) {
+  try { localStorage.setItem(WIN_LETTER_CLAIMS_KEY, JSON.stringify(claims)); } catch { /* ignore */ }
+}
+function liveWinLetterClaims(now = Date.now(), keepSlot = '') {
+  const raw = readWinLetterClaims();
+  const out = {};
+  for (const [slot, c] of Object.entries(raw)) {
+    if (!c || typeof c !== 'object') continue;
+    if (!/^[A-Z]$/.test(String(c.letter || ''))) continue;
+    if (slot !== keepSlot && now - Number(c.at || 0) > WIN_LETTER_TTL_MS) continue;
+    out[slot] = c;
+  }
+  return out;
+}
+function sessionWinLetter() {
+  try { const v = sessionStorage.getItem(WIN_LETTER_SESSION_KEY) || ''; return /^[A-Z]$/.test(v) ? v : ''; } catch { return ''; }
+}
+function rememberWinLetter(letter) {
+  window.__weaveWinLetter = /^[A-Z]$/.test(String(letter || '')) ? letter : '';
+  try { if (window.__weaveWinLetter) sessionStorage.setItem(WIN_LETTER_SESSION_KEY, window.__weaveWinLetter); } catch { /* ignore */ }
+}
+function getWindowLetter() {
+  if (isSwapRole()) return window.__weaveWinLetter || sessionWinLetter() || (swapRoleName() === 'main' ? 'A' : '');
+  try { return String(getHostWindow()?.__weaveWinLetter || ''); } catch { return ''; }
+}
+function selfWindowLabel() {
+  const letter = getWindowLetter();
+  const roleLabel = IS_REF ? '参考窗口' : (IS_EMBED || IS_DOCWIN ? '' : '主窗口');
+  const nm = getWindowName();
+  if (letter) return nm ? `${letter} · ${nm}` : (roleLabel ? `${letter} ${roleLabel}` : letter);
+  return nm || roleLabel || '当前窗口';
+}
+function updateDocumentTitle() {
+  if (IS_DOCWIN) return;
+  const letter = getWindowLetter();
+  const mapT = String(state?.title || '').trim();
+  const base = mapT ? `${mapT} — Weave` : 'Weave · 本地知识库';
+  document.title = letter ? `[${letter}] ${base}` : base;
+}
+function updateWinBadge() {
+  const badge = els.winBadge;
+  const letter = getWindowLetter();
+  const show = Boolean(letter) && isSwapRole();
+  if (badge) {
+    badge.classList.toggle('hidden', !show);
+    if (show) {
+      if (els.winBadgeLetter) els.winBadgeLetter.textContent = letter;
+      const nm = getWindowName();
+      const roleLabel = IS_REF ? '参考窗口' : '主窗口';
+      if (els.winBadgeName) els.winBadgeName.textContent = nm || roleLabel;
+      badge.classList.toggle('is-main', letter === 'A');
+      badge.title = `窗口 ${letter}（${nm ? nm + ' · ' : ''}${roleLabel}）——「链到窗口」「切换窗口」「在指定窗口显示」和窗口选择列表里都用这个字母`;
+      badge.dataset.letter = letter;
+    }
+  }
+  updateDocumentTitle();
+}
+function pickFreeRefLetter(claims, ownSlot, preferred = '') {
+  const used = new Set();
+  for (const [slot, c] of Object.entries(claims)) if (slot !== ownSlot) used.add(String(c.letter || ''));
+  const pref = String(preferred || '').toUpperCase();
+  if (pref && WIN_LETTER_REF_POOL.includes(pref) && !used.has(pref)) return pref;
+  for (const c of WIN_LETTER_REF_POOL) if (!used.has(c)) return c;
+  return '';
+}
+function initWindowLetter() {
+  if (!isSwapRole() || !windowChannel) { updateWinBadge(); return ''; }
+  const role = swapRoleName();
+  const slot = myWinSlotId();
+  const now = Date.now();
+  const claims = liveWinLetterClaims(now, slot);
+  let letter = '';
+  const own = claims[slot];
+  if (role === 'main') {
+    letter = 'A';
+    // 主窗口永远拿 A：把其它窗口占用的 A 清掉，它们收到 storage 事件后会自己重领
+    for (const [k, c] of Object.entries(claims)) if (k !== slot && c.letter === 'A') delete claims[k];
+  } else {
+    const prefer = own?.role === 'ref' ? own.letter : sessionWinLetter();
+    letter = pickFreeRefLetter(claims, slot, prefer) || 'Z';
+  }
+  claims[slot] = { letter, role, at: now, clientId: CLIENT_ID };
+  writeWinLetterClaims(claims);
+  rememberWinLetter(letter);
+  updateWinBadge();
+  // 两个窗口几乎同时打开时可能抢到同一个字母：稍后复查两次，让冲突方重领
+  setTimeout(() => { resolveWinLetterConflict(); }, 140);
+  setTimeout(() => { resolveWinLetterConflict(); }, 520);
+  return letter;
+}
+function resolveWinLetterConflict() {
+  if (!isSwapRole() || !windowChannel) return;
+  const slot = myWinSlotId();
+  const now = Date.now();
+  const claims = liveWinLetterClaims(now, slot);
+  const mine = claims[slot];
+  if (!mine) {
+    // 自己的认领被主窗口清了（或过期被回收）：重新领一个
+    const old = window.__weaveWinLetter;
+    const letter = initWindowLetter();
+    if (old && letter && old !== letter) { broadcastSwapView(); }
+    return;
+  }
+  if (mine.role === 'main') {
+    let changed = false;
+    for (const [k, c] of Object.entries(claims)) {
+      if (k === slot || c.letter !== 'A') continue;
+      const free = pickFreeRefLetter(claims, k, '') || 'Z';
+      claims[k] = { ...c, letter: free, at: now };
+      changed = true;
+    }
+    if (changed) writeWinLetterClaims(claims);
+    return;
+  }
+  const rivals = Object.entries(claims).filter(([k, c]) => k !== slot && c.letter === mine.letter);
+  if (!rivals.length) return;
+  const rivalWins = rivals.some(([k, c]) => c.role === 'main'
+    || (Number(c.at || 0) < Number(mine.at || 0))
+    || (Number(c.at || 0) === Number(mine.at || 0) && k < slot));
+  if (!rivalWins) return;
+  const used = new Set();
+  for (const [k, c] of Object.entries(claims)) if (k !== slot) used.add(String(c.letter || ''));
+  let letter = '';
+  for (const c of WIN_LETTER_REF_POOL) if (!used.has(c)) { letter = c; break; }
+  if (!letter) letter = mine.letter;
+  claims[slot] = { ...mine, letter, at: now };
+  writeWinLetterClaims(claims);
+  rememberWinLetter(letter);
+  updateWinBadge();
+  broadcastSwapView();
+  toast(`窗口字母 ${mine.letter} 已被占用，本窗口改为 ${letter}`, 2600);
+}
+function touchWindowLetter() {
+  if (!isSwapRole() || !windowChannel) return;
+  const slot = myWinSlotId();
+  const mine = window.__weaveWinLetter;
+  if (!mine) return;
+  const now = Date.now();
+  const claims = liveWinLetterClaims(now, slot);
+  if (!claims[slot]) { initWindowLetter(); return; }
+  claims[slot] = { ...claims[slot], letter: mine, role: swapRoleName(), at: now, clientId: CLIENT_ID };
+  writeWinLetterClaims(claims);
+}
+function releaseWindowLetter() {
+  if (!isSwapRole()) return;
+  const slot = myWinSlotId();
+  const claims = readWinLetterClaims();
+  if (!claims[slot]) return;
+  delete claims[slot];
+  writeWinLetterClaims(claims);
+}
+function setupWindowLetterSync() {
+  window.addEventListener('storage', (e) => {
+    if (e.key !== WIN_LETTER_CLAIMS_KEY || !isSwapRole()) return;
+    if (swapRoleName() === 'ref') resolveWinLetterConflict();
+  });
+  window.addEventListener('pagehide', releaseWindowLetter);
+  window.addEventListener('beforeunload', releaseWindowLetter);
 }
 
 // ---------------- 参考窗口命名（window.name 保存，每个窗口独立且刷新保留） ----------------
@@ -11181,10 +11533,21 @@ function getWindowName() {
   } catch { return ''; }
 }
 function peerDisplayName(peer, idx = -1) {
-  const nm = String(peer?.view?.name || '').trim();
+  const letter = String(peer?.view?.letter || peer?.letter || '').toUpperCase();
+  const nm = String(peer?.view?.name || peer?.name || '').trim();
+  const roleLabel = peer?.role === 'main' ? '主窗口' : '参考窗口';
+  if (letter) return nm ? `${letter} · ${nm}` : `${letter} ${roleLabel}`;
   if (nm) return nm;
   if (peer?.role === 'main') return '主窗口';
   return idx >= 0 ? `参考窗口 ${idx + 1}` : '参考窗口';
+}
+function sortPeersByWindow(peers) {
+  return [...(peers || [])].sort((a, b) => {
+    const la = String(a?.view?.letter || a?.letter || '￿');
+    const lb = String(b?.view?.letter || b?.letter || '￿');
+    if ((a?.role === 'main') !== (b?.role === 'main')) return a?.role === 'main' ? -1 : 1;
+    return la.localeCompare(lb);
+  });
 }
 function updateWinNameButton() {
   const btn = els.btnWinName;
@@ -11193,14 +11556,17 @@ function updateWinNameButton() {
   const label = btn.querySelector('#btnWinNameText');
   if (label) label.textContent = name || '命名窗口';
   btn.classList.toggle('active', Boolean(name));
+  const letter = getWindowLetter();
+  const who = letter ? `窗口 ${letter}` : '这个窗口';
   btn.title = name
-    ? `这个窗口的名字：「${name}」——点击修改或清除（切换窗口 / 在指定窗口显示的窗口列表会显示这个名字）`
-    : '给这个参考窗口起个名字（例如：全览 / 动画梳理）；切换窗口与在指定窗口显示的窗口列表会显示这个名字';
+    ? `${who} 的名字：「${name}」——点击修改或清除（窗口列表会显示成「${letter ? letter + ' · ' : ''}${name}」）`
+    : `给${who}起个名字（例如：全览 / 动画梳理）；窗口列表会显示成「${letter ? letter + ' · ' : ''}名字」`;
 }
 function setWindowName(name) {
   const clean = String(name || '').replace(/\s+/g, ' ').trim().slice(0, 20);
   try { window.name = clean ? WIN_NAME_PREFIX + clean : ''; } catch { /* ignore */ }
   updateWinNameButton();
+  updateWinBadge();
   broadcastSwapView();
   return clean;
 }
@@ -11222,6 +11588,7 @@ async function promptWindowName() {
 
 function currentViewState() {
   const nodeEl = state.selectedNodeId ? findNodeElement(state.selectedNodeId) : null;
+  const ts = viewTextSelNow();
   return {
     mapId: state.currentMapId || '',
     mapTitle: state.title || '',
@@ -11229,7 +11596,18 @@ function currentViewState() {
     nodeTopic: nodeEl?.nodeObj ? String(nodeEl.nodeObj.topic || '').slice(0, 60) : '',
     selAt: state.selectionAt || 0,
     name: getWindowName(),
+    letter: getWindowLetter(),
+    textSel: ts,
   };
+}
+/** 广播给其它窗口看的文字选区摘要（保留的快照优先，其次当前实时选区） */
+function viewTextSelNow() {
+  let s = state.textSel ? validateTextSel(state.textSel) : null;
+  if (!s) {
+    const live = currentTextSelection();
+    if (live && live.text && !live.fromEdit) s = { ...live, at: Date.now() };
+  }
+  return s ? textSelView(s) : null;
 }
 
 function peerRoleLabel(role) {
@@ -11243,53 +11621,537 @@ function shortTopic(text, n = 18) {
   return t.length > n ? t.slice(0, n) + '…' : t;
 }
 
-/** 其它窗口（参考窗口 / 主窗口 / 停靠参考板窗格）当前选中的节点：跨窗口建链的目标 */
-function peerLinkTargets() {
-  const out = [];
-  const seenNode = new Set();
-  const seenClient = new Set();
-  const push = (t) => {
-    if (!t || !t.mapId || !t.nodeId) return;
-    if (t.clientId) {
-      if (seenClient.has(t.clientId)) return;
-      seenClient.add(t.clientId);
-    }
-    const k = t.mapId + ':' + t.nodeId;
-    if (seenNode.has(k)) return;
-    seenNode.add(k);
-    out.push(t);
+// ---------------- 跨窗口建链统一模型：窗口标识 + 当前内容（文字 / 节点）+ 明确的「源 → 目标」动作 ----------------
+function windowInfoLabel({ letter = '', name = '', role = 'ref' } = {}) {
+  const roleLabel = role === 'main' ? '主窗口' : (role === 'embed' ? '参考板窗格' : '参考窗口');
+  if (letter) return name ? `${letter} · ${name}` : `${letter} ${roleLabel}`;
+  return name || roleLabel;
+}
+function readLastLinkTarget() { try { return localStorage.getItem('weave.linkTarget.v1') || ''; } catch { return ''; } }
+function writeLastLinkTarget(clientId) { try { if (clientId) localStorage.setItem('weave.linkTarget.v1', clientId); } catch { /* ignore */ } }
+
+function peerInfoFromRegistry(pr) {
+  const v = pr?.view || {};
+  const role = pr?.role === 'main' ? 'main' : 'ref';
+  const letter = String(v.letter || '').toUpperCase();
+  const name = String(v.name || '');
+  return {
+    clientId: pr.clientId || '',
+    role, letter, name,
+    label: windowInfoLabel({ letter, name, role }),
+    mapId: v.mapId || '',
+    mapTitle: v.mapTitle || '',
+    nodeId: v.nodeId || null,
+    nodeTopic: String(v.nodeTopic || '').slice(0, 80),
+    selAt: Number(v.selAt) || 0,
+    textSel: v.textSel && v.textSel.nodeId && v.textSel.text ? { ...v.textSel } : null,
+    viaHost: false,
   };
-  // 1) 宿主窗口（参考窗 / 停靠参考板 iframe 可直接读父窗口 / opener 的 MindLinkHost）
+}
+function peerInfoFromContext(c, { iframe = false } = {}) {
+  if (!c || !c.clientId || c.clientId === CLIENT_ID) return null;
+  const role = iframe ? 'embed' : (c.role === 'ref' || c.isRef ? 'ref' : (c.role === 'embed' ? 'ref' : 'main'));
+  const letter = role === 'embed' ? '' : String(c.letter || '').toUpperCase();
+  const name = String(c.name || '');
+  return {
+    clientId: c.clientId,
+    role, letter, name,
+    label: windowInfoLabel({ letter, name, role }),
+    mapId: c.mapId || '',
+    mapTitle: c.mapTitle || '',
+    nodeId: c.nodeId || null,
+    nodeTopic: String(c.nodeTopic || c.topic || '').slice(0, 80),
+    selAt: Number(c.selAt) || 0,
+    textSel: c.textSel && c.textSel.nodeId && c.textSel.text ? { ...c.textSel } : null,
+    viaHost: true,
+    iframe: Boolean(iframe),
+  };
+}
+/** 对方窗口资格：主窗口只把参考窗 / 参考板当对方（主窗口自己是发起方，不会链到自己；也避免开发/测试里多主窗互相干扰）；
+ *  参考窗可连主窗口 A、其它参考窗与宿主窗格 */
+function peerEligible(info) {
+  if (!info || !info.clientId || info.clientId === CLIENT_ID) return false;
+  if (isSwapRole() && !IS_REF) return info.role === 'ref' || info.role === 'embed';
+  return info.role === 'main' || info.role === 'ref' || info.role === 'embed';
+}
+function sortPeerInfos(list) {
+  const rank = (p) => (p.role === 'main' ? 0 : p.role === 'ref' ? 1 : 2);
+  return [...list].sort((a, b) => {
+    const ra = rank(a), rb = rank(b);
+    if (ra !== rb) return ra - rb;
+    const la = `${a.letter || 'Z'}-${a.label}`;
+    const lb = `${b.letter || 'Z'}-${b.label}`;
+    return la.localeCompare(lb);
+  });
+}
+/** 其它窗口（A 主窗口 / B–F 参考窗口 / 参考板窗格 / 宿主）当前视图 */
+function peerWindowInfosSync() {
+  const out = [];
+  const seen = new Set();
+  const push = (info) => {
+    if (!info || !peerEligible(info)) return;
+    if (seen.has(info.clientId)) return;
+    seen.add(info.clientId);
+    out.push(info);
+  };
+  if (isSwapRole()) {
+    for (const pr of liveSwapPeers()) push(peerInfoFromRegistry(pr));
+  }
   const host = getHostWindow();
-  let hostClient = '';
   if (host) {
-    try {
-      const c = host.MindLinkHost?.getContext?.();
-      hostClient = c?.clientId || '';
-      if (c?.nodeId && c?.mapId) {
-        push({ mapId: c.mapId, nodeId: c.nodeId, topic: String(c.topic || '').slice(0, 80), label: '宿主窗口', selAt: c.selAt || 0, clientId: hostClient });
-      }
-    } catch { /* ignore */ }
+    try { push(peerInfoFromContext(host.MindLinkHost?.getContext?.())); } catch { /* ignore */ }
   }
-  // 2) 其它独立窗口：实时注册表（各窗口选中节点时已广播 swap-view）
-  for (const pr of liveSwapPeers()) {
-    const v = pr?.view || {};
-    if (!v.mapId || !v.nodeId) continue;
-    if (hostClient && pr.clientId === hostClient) continue;
-    push({ mapId: v.mapId, nodeId: v.nodeId, topic: String(v.nodeTopic || '').slice(0, 80), label: peerRoleLabel(pr.role), selAt: v.selAt || 0, clientId: pr.clientId });
-  }
-  // 3) 主窗口里停靠的「参考视图」窗格（?embed=1 同源 iframe，不参与 swap 广播）：直接读取它当前选中的节点
   if (!IS_REF && !IS_EMBED && !IS_DOCWIN) {
     for (const f of document.querySelectorAll('iframe')) {
-      try {
-        const c = f.contentWindow?.MindLinkHost?.getContext?.();
-        if (c?.nodeId && c?.mapId) {
-          push({ mapId: c.mapId, nodeId: c.nodeId, topic: String(c.topic || '').slice(0, 80), label: '参考板窗格', selAt: c.selAt || 0, clientId: c.clientId || '' });
-        }
-      } catch { /* 跨域 / 未加载完：忽略 */ }
+      try { push(peerInfoFromContext(f.contentWindow?.MindLinkHost?.getContext?.(), { iframe: true })); } catch { /* ignore */ }
     }
   }
-  return out.sort((a, b) => (b.selAt || 0) - (a.selAt || 0));
+  return sortPeerInfos(out);
+}
+async function getPeerWindowInfos({ refresh = false } = {}) {
+  let list = peerWindowInfosSync();
+  if (refresh && !list.some((p) => p.role === 'main' || p.role === 'ref') && windowChannel && isSwapRole()) {
+    try {
+      const asked = await collectSwapPeers(160);
+      for (const pr of asked) rememberSwapPeer({ clientId: pr.clientId, role: pr.role, view: pr.view, lastSeen: Date.now() });
+    } catch { /* ignore */ }
+    list = peerWindowInfosSync();
+  }
+  return list;
+}
+function selfWindowInfo() {
+  const el = state.selectedNodeId ? findNodeElement(state.selectedNodeId) : null;
+  const ts = effectiveTextSelection();
+  const role = isSwapRole() ? swapRoleName() : 'embed';
+  const letter = getWindowLetter();
+  const name = getWindowName();
+  return {
+    clientId: CLIENT_ID, role, letter, name,
+    label: role === 'embed' ? `${letter ? letter + ' ' : ''}参考板窗格` : selfWindowLabel(),
+    mapId: state.currentMapId || '',
+    mapTitle: state.title || '',
+    nodeId: el?.nodeObj ? state.selectedNodeId : (ts?.nodeId || null),
+    nodeTopic: el?.nodeObj ? String(el.nodeObj.topic || '').slice(0, 80) : '',
+    selAt: state.selectionAt || 0,
+    textSel: ts && ts.text ? { nodeId: ts.nodeId, text: String(ts.text).slice(0, 120), start: ts.start, end: ts.end, at: ts.at || Date.now(), nodeTopic: findNodeElement(ts.nodeId)?.nodeObj?.topic || '' } : null,
+    viaHost: false,
+  };
+}
+function linkNodeTopicOf(info) {
+  if (!info) return '';
+  if (info.nodeTopic) return info.nodeTopic;
+  if (info.textSel?.nodeTopic) return info.textSel.nodeTopic;
+  if (info.textSel?.nodeId && info.textSel.nodeId === info.nodeId) {
+    try { return findNodeElement(info.nodeId)?.nodeObj?.topic || ''; } catch { return ''; }
+  }
+  return '';
+}
+/** 一个窗口当前拿来建链的「主内容」：有选中的文字优先用文字，否则用选中节点 */
+function linkPrimaryOf(info) {
+  if (!info) return null;
+  if (info.textSel && info.textSel.text) {
+    return { kind: 'text', nodeId: info.textSel.nodeId || info.nodeId || null, text: info.textSel.text, start: Number(info.textSel.start) || 0, end: Number(info.textSel.end) || 0 };
+  }
+  if (info.nodeId) return { kind: 'node', nodeId: info.nodeId, topic: linkNodeTopicOf(info) };
+  return null;
+}
+function shortLinkText(text, n = 24) {
+  const t = String(text || '').replace(/\s+/g, ' ').trim();
+  if (!t) return '（空）';
+  return t.length > n ? t.slice(0, n) + '…' : t;
+}
+/** 当前窗口（self）与目标窗口（peer）之间所有成立的建链姿势；只有一种时直接建，多种时弹确认条 */
+function linkActionsBetween(self, peer) {
+  const out = [];
+  if (!self || !peer) return out;
+  const S = linkPrimaryOf(self), T = linkPrimaryOf(peer);
+  if (!S || !T) return out;
+  const add = (a) => {
+    if (!a) return;
+    if (a.kind === 'inline') {
+      if (!a.fromMapId || !a.fromNodeId || !a.toMapId || !a.toNodeId || !(a.end > a.start)) return;
+    } else if (!a.fromMapId || !a.fromNodeId || !a.toMapId || !a.toNodeId) return;
+    if (a.fromMapId === a.toMapId && a.fromNodeId === a.toNodeId) return;
+    if (out.some((x) => x.kind === a.kind && x.fromNodeId === a.fromNodeId && x.toNodeId === a.toNodeId)) return;
+    a.otherClientId = peer.clientId;
+    a.otherLabel = peer.label;
+    out.push(a);
+  };
+  const nodeDesc = (w) => `${w.label} 的节点「${linkNodeTopicOf(w) ? shortTopic(linkNodeTopicOf(w), 20) : '（空主题节点）'}」`;
+  const makeInline = (srcWin, srcPrimary, dstWin) => {
+    const srcNodeId = srcPrimary.nodeId;
+    const dstNodeId = dstWin.textSel?.nodeId || dstWin.nodeId;
+    if (!srcNodeId || !dstNodeId) return null;
+    return {
+      kind: 'inline',
+      selfIsSource: srcWin === self,
+      sourceWin: srcWin, targetWin: dstWin,
+      fromMapId: srcWin.mapId, fromNodeId: srcNodeId, start: srcPrimary.start, end: srcPrimary.end, text: srcPrimary.text,
+      toMapId: dstWin.mapId, toNodeId: dstNodeId, topic: linkNodeTopicOf(dstWin),
+      sentence: `${srcWin.label} 的文字「${shortLinkText(srcPrimary.text, 24)}」→ ${nodeDesc(dstWin)}`,
+      typeLabel: '行内链接',
+    };
+  };
+  const makeNode = (selfNodeId, peerNodeId) => {
+    if (!selfNodeId || !peerNodeId) return null;
+    if (self.mapId === peer.mapId && selfNodeId === peerNodeId) return null;
+    const selfTopic = selfNodeId === self.nodeId ? linkNodeTopicOf(self) : (self.textSel?.nodeId === selfNodeId ? (self.textSel.nodeTopic || '') : '');
+    const peerTopic = peerNodeId === peer.nodeId ? linkNodeTopicOf(peer) : (peer.textSel?.nodeId === peerNodeId ? (peer.textSel.nodeTopic || '') : '');
+    return {
+      kind: 'node',
+      selfNodeId, peerNodeId,
+      fromMapId: self.mapId, fromNodeId: selfNodeId,
+      toMapId: peer.mapId, toNodeId: peerNodeId, topic: peerTopic || '',
+      sentence: `${self.label} 的节点「${selfTopic ? shortTopic(selfTopic, 20) : '（空主题节点）'}」↔ ${peer.label} 的节点「${peerTopic ? shortTopic(peerTopic, 20) : '（空主题节点）'}」`,
+      typeLabel: '节点双向链接',
+    };
+  };
+  if (S.kind === 'text' && T.kind === 'node') {
+    add(makeInline(self, S, peer));
+  } else if (S.kind === 'node' && T.kind === 'text') {
+    add(makeInline(peer, T, self));
+  } else if (S.kind === 'node' && T.kind === 'node') {
+    add(makeNode(S.nodeId, T.nodeId));
+  } else if (S.kind === 'text' && T.kind === 'text') {
+    // 两边都选中了文字：两个方向都可能，外加节点 ↔ 节点（文字所在节点）——交给确认条选
+    add(makeInline(self, S, peer));
+    add(makeInline(peer, T, self));
+    add(makeNode(S.nodeId, T.nodeId));
+  }
+  return out;
+}
+
+function requestRemoteInlineLink(sourceClientId, payload) {
+  return new Promise((resolve) => {
+    if (!windowChannel || !sourceClientId) { resolve({ ok: false, error: '源窗口不可用（可能已关闭）' }); return; }
+    const reqId = 'ilink-' + Date.now().toString(36) + '-' + Math.random().toString(36).slice(2, 7);
+    let done = false;
+    const finish = (res) => {
+      if (done) return;
+      done = true;
+      windowChannel.removeEventListener('message', onMsg);
+      clearTimeout(timer);
+      resolve(res);
+    };
+    const onMsg = (ev) => {
+      const m = ev?.data;
+      if (m && m.type === 'link-inline-result' && m.reqId === reqId) finish({ ok: Boolean(m.ok), created: m.created, error: m.error || '' });
+    };
+    windowChannel.addEventListener('message', onMsg);
+    const timer = setTimeout(() => finish({ ok: false, error: '源窗口没有响应（可能已关闭）' }), 4000);
+    try { windowChannel.postMessage({ type: 'link-inline-request', reqId, target: sourceClientId, ...payload }); }
+    catch (err) { finish({ ok: false, error: err?.message || '消息发送失败' }); }
+  });
+}
+async function handleRemoteInlineLinkRequest(msg) {
+  linkUiToastGuardUntil = Date.now() + 2500;
+  const reply = (res) => {
+    try { windowChannel?.postMessage({ type: 'link-inline-result', reqId: msg.reqId, ok: Boolean(res?.ok), created: res?.created, error: res?.error || '' }); } catch { /* ignore */ }
+  };
+  try {
+    if (String(msg.fromMapId || '') !== String(state.currentMapId || '')) {
+      reply({ ok: false, error: `源窗口（${selfWindowLabel()}）已切换知识图谱，选中的文字已失效` });
+      return;
+    }
+    const el = findNodeElement(msg.fromNodeId);
+    const node = el?.nodeObj;
+    if (!node) { reply({ ok: false, error: '选中文字所在的节点已不存在' }); return; }
+    const plain = runsToPlain(getNodeRuns(node));
+    const start = Number(msg.start), end = Number(msg.end);
+    if (!Number.isFinite(start) || !Number.isFinite(end) || end <= start || start < 0 || end > plain.length) {
+      reply({ ok: false, error: `源窗口（${selfWindowLabel()}）选中的文字范围已失效，请重新选中文字` });
+      return;
+    }
+    const nowText = plain.slice(start, end).replace(/\s+/g, ' ').trim();
+    if (msg.text && nowText !== String(msg.text).replace(/\s+/g, ' ').trim()) {
+      reply({ ok: false, error: `源窗口（${selfWindowLabel()}）选中的文字已被修改，请重新选中文字` });
+      return;
+    }
+    const res = await addInlineLink({ nodeId: msg.fromNodeId, start, end }, { mapId: msg.toMapId, nodeId: msg.toNodeId, topic: msg.topic || '' });
+    reply(res || { ok: false, error: '建链失败' });
+  } catch (err) {
+    reply({ ok: false, error: err?.message || String(err) });
+  }
+}
+
+async function executeLinkAction(action) {
+  if (!action) return { ok: false, error: '没有可建立的链接' };
+  linkUiToastGuardUntil = Date.now() + 3000;
+  if (action.otherClientId) writeLastLinkTarget(action.otherClientId);
+  if (action.kind === 'node') {
+    if (!state.currentMapId || action.fromMapId !== state.currentMapId) return { ok: false, error: '当前窗口的图谱已变化，请重试' };
+    const res = await addLink(action.fromNodeId, { mapId: action.toMapId, nodeId: action.toNodeId, topic: action.topic || '' }, { silent: true });
+    if (res?.ok) toast(`已建立链接：${action.sentence}` + (res.created === false ? '（之前已存在）' : ''), 4200);
+    else toast('建链失败：' + (res?.error || '未知错误'), 3400);
+    return res;
+  }
+  if (action.selfIsSource) {
+    const res = await addInlineLink({ nodeId: action.fromNodeId, start: action.start, end: action.end }, { mapId: action.toMapId, nodeId: action.toNodeId, topic: action.topic || '' });
+    if (res?.ok) toast(`已建立链接：${action.sentence}` + (res.created === false ? '（之前已存在）' : ''), 4200);
+    else toast('建链失败：' + (res?.error || '未知错误'), 3400);
+    return res;
+  }
+  const res = await requestRemoteInlineLink(action.sourceWin.clientId, {
+    fromMapId: action.fromMapId, fromNodeId: action.fromNodeId, start: action.start, end: action.end, text: action.text || '',
+    toMapId: action.toMapId, toNodeId: action.toNodeId, topic: action.topic || '',
+  });
+  if (res?.ok) {
+    toast(`已建立链接：${action.sentence}` + (res.created === false ? '（之前已存在）' : ''), 4200);
+    try { await refreshCurrentLinksFromServer(); } catch { /* ignore */ }
+    if (state.selectedNodeId) { try { applyHyperLinks(state.selectedNodeId); } catch { /* ignore */ } }
+    try { renderInspector(); } catch { /* ignore */ }
+  } else {
+    toast('建链失败：' + (res?.error || '未知错误'), 3400);
+  }
+  return res;
+}
+
+let linkConfirmCleanup = null;
+let linkConfirmState = null;
+let linkUiToastGuardUntil = 0; // 建链后短时间内不让「另一个窗口修改已同步」覆盖「已建立链接：A 的文字 → B 的节点」的明确提示
+function closeLinkConfirmModal() {
+  if (linkConfirmCleanup) { try { linkConfirmCleanup(); } catch { /* ignore */ } linkConfirmCleanup = null; }
+  const m = document.getElementById('linkConfirmModal');
+  if (m) m.remove();
+  linkConfirmState = null;
+}
+function linkWinCard(info, { self = false } = {}) {
+  const card = make('div', 'lc-card' + (self ? ' self' : '') + (info.role === 'embed' ? ' is-embed' : ''));
+  card.dataset.clientId = info.clientId || '';
+  const head = make('div', 'lc-card-head');
+  head.appendChild(make('span', 'lc-letter', info.role === 'embed' ? '板' : (info.letter || '·')));
+  head.appendChild(make('span', 'lc-win-name', info.label + (self ? '（当前窗口）' : '')));
+  head.appendChild(make('span', 'lc-file', info.mapTitle ? `《${shortTopic(info.mapTitle, 16)}》` : '未打开图谱'));
+  card.appendChild(head);
+  const ts = info.textSel;
+  if (ts && ts.text) {
+    const line = make('div', 'lc-line is-text');
+    line.appendChild(make('span', 'lc-k', '选中文字'));
+    const host = linkNodeTopicOf(info);
+    line.appendChild(document.createTextNode(`「${shortLinkText(ts.text, 38)}」` + (host ? `（在节点「${shortTopic(host, 14)}」里）` : '')));
+    card.appendChild(line);
+  }
+  if (info.nodeId) {
+    const line = make('div', 'lc-line');
+    line.appendChild(make('span', 'lc-k', '选中节点'));
+    line.appendChild(document.createTextNode(`「${linkNodeTopicOf(info) ? shortTopic(linkNodeTopicOf(info), 24) : '（空主题节点）'}」`));
+    card.appendChild(line);
+  }
+  if (!(ts && ts.text) && !info.nodeId) card.appendChild(make('div', 'lc-line is-empty', '还没有选中节点或文字'));
+  return card;
+}
+function openLinkConfirmModal(self, peersAll, preferredClientId) {
+  closeLinkConfirmModal();
+  let targetId = preferredClientId || peersAll[0]?.clientId || '';
+  const modal = make('div', 'modal');
+  modal.id = 'linkConfirmModal';
+  const box = make('div', 'modal-box lc-box');
+  box.setAttribute('role', 'dialog');
+  box.setAttribute('aria-label', '确认链接的源与目标');
+  modal.appendChild(box);
+  document.body.appendChild(modal);
+  const render = () => {
+    const peer = peersAll.find((p) => p.clientId === targetId) || null;
+    const actions = peer ? linkActionsBetween(self, peer) : [];
+    box.innerHTML = '';
+    const head = make('div', 'modal-head');
+    head.appendChild(make('span', 'lc-title', '建立链接：确认「谁 → 谁」'));
+    const closeBtn = make('button', 'icon-btn', '×');
+    closeBtn.type = 'button'; closeBtn.title = '关闭（Esc）';
+    closeBtn.addEventListener('click', closeLinkConfirmModal);
+    head.appendChild(closeBtn);
+    box.appendChild(head);
+    box.appendChild(make('div', 'lc-sub', '下面写明了是哪一边的什么内容，链接到哪一边的什么内容。点一行就是它——不再自动猜「其它窗口」或「宿主窗口」。'));
+    if (peersAll.length > 1) {
+      const chips = make('div', 'lc-win-chips');
+      chips.appendChild(make('span', 'lc-chips-k', '对方窗口：'));
+      for (const p of peersAll) {
+        const chip = make('button', 'lc-win-chip' + (p.clientId === targetId ? ' active' : ''), p.label);
+        chip.type = 'button';
+        chip.dataset.peerId = p.clientId;
+        chip.dataset.peerLetter = p.letter || '';
+        const prim = linkPrimaryOf(p);
+        chip.title = `${p.label} ·《${p.mapTitle || '未打开图谱'}》` + (prim ? '' : '（还没有选中节点或文字）');
+        chip.disabled = !prim;
+        chip.addEventListener('click', () => { targetId = p.clientId; render(); });
+        chips.appendChild(chip);
+      }
+      box.appendChild(chips);
+    }
+    const cards = make('div', 'lc-cards');
+    cards.appendChild(linkWinCard(self, { self: true }));
+    cards.appendChild(make('div', 'lc-arrow', '↔'));
+    if (peer) cards.appendChild(linkWinCard(peer, { self: false }));
+    box.appendChild(cards);
+    const acts = make('div', 'lc-actions');
+    if (!actions.length) {
+      acts.appendChild(make('div', 'lc-empty', peer
+        ? `「${peer.label}」还没有可用的选中内容：先在 ${peer.label} 选中节点或文字（切回本窗口后选区也会保留）。`
+        : '请选择一个对方窗口。'));
+    } else {
+      acts.appendChild(make('div', 'lc-actions-title', actions.length > 1 ? `有 ${actions.length} 种建链方式，点选你要的那一种：` : '将建立这条链接：'));
+      actions.forEach((a, idx) => {
+        const btn = make('button', 'lc-action' + (idx === 0 ? ' primary' : ''));
+        btn.type = 'button';
+        btn.dataset.actionIdx = String(idx);
+        btn.dataset.actionKind = a.kind;
+        btn.appendChild(make('span', 'lc-type' + (a.kind === 'inline' ? ' is-inline' : ''), a.typeLabel));
+        btn.appendChild(make('span', 'lc-sentence', a.sentence));
+        btn.appendChild(make('span', 'lc-go', '建立链接'));
+        btn.addEventListener('click', async () => {
+          closeLinkConfirmModal();
+          await executeLinkAction(a);
+        });
+        acts.appendChild(btn);
+      });
+    }
+    box.appendChild(acts);
+    const foot = make('div', 'lc-foot');
+    foot.appendChild(make('div', 'lc-hint', 'Enter = 建立默认选中的那一条 · Esc = 取消。行内链接加在文字上（双向写入）；节点链接是节点 ↔ 节点双向。'));
+    const cancel = make('button', 'btn', '取消');
+    cancel.type = 'button';
+    cancel.addEventListener('click', closeLinkConfirmModal);
+    foot.appendChild(cancel);
+    box.appendChild(foot);
+    linkConfirmState = { self, peersAll, targetId, actions };
+  };
+  render();
+  const onKey = (e) => {
+    if (!document.getElementById('linkConfirmModal')) return;
+    if (e.key === 'Escape') { e.preventDefault(); e.stopPropagation(); closeLinkConfirmModal(); return; }
+    if (e.key === 'Enter' && !e.shiftKey && !e.ctrlKey && !e.metaKey && !e.altKey) {
+      const ae = document.activeElement;
+      if (ae && (ae.tagName === 'INPUT' || ae.tagName === 'TEXTAREA' || ae.tagName === 'SELECT')) return;
+      const primary = box.querySelector('.lc-action.primary') || box.querySelector('.lc-action');
+      if (primary) { e.preventDefault(); e.stopPropagation(); primary.click(); }
+    }
+  };
+  document.addEventListener('keydown', onKey, true);
+  linkConfirmCleanup = () => document.removeEventListener('keydown', onKey, true);
+  modal.addEventListener('pointerdown', (e) => { if (e.target === modal) closeLinkConfirmModal(); });
+  setTimeout(() => {
+    try { (box.querySelector('.lc-action.primary') || box.querySelector('.lc-win-chip:not(:disabled)'))?.focus(); } catch { /* ignore */ }
+  }, 30);
+}
+
+/** 链到窗口主入口：参考窗默认主窗 A；▾ 选指定窗口；单一可能直接建，多种可能弹确认条 */
+async function openLinkToWindowFlow(opts = {}) {
+  if (!state.currentMapId) { toast('先在当前窗口打开一张知识图谱', 2600); return; }
+  const self = selfWindowInfo();
+  if (!linkPrimaryOf(self)) { toast('当前窗口还没有选中节点或文字：先选中要链接的内容（在另一窗口也选好对方的内容），再回来点「链到窗口」', 3200); return; }
+  const peersAll = await getPeerWindowInfos({ refresh: true });
+  if (!peersAll.length) { toast('没有其它窗口可链：先用「窗口 ▾ → 参考窗」或 Shift+单击打开另一个窗口', 3200); return; }
+  const runOrConfirm = async (peer, actions) => {
+    if (!actions.length) {
+      toast(`「${peer.label}」还没有可用的选中内容：先在「${peer.label}」选中节点或文字（切回本窗口后选区也不会丢），再回来建链`, 3800);
+      return;
+    }
+    if (actions.length === 1) { await executeLinkAction(actions[0]); return; }
+    openLinkConfirmModal(self, peersAll, peer.clientId);
+  };
+  if (opts.targetClientId) {
+    const target = peersAll.find((p) => p.clientId === opts.targetClientId);
+    if (!target) { toast('目标窗口已关闭，请重新选择', 2800); return; }
+    await runOrConfirm(target, linkActionsBetween(self, target));
+    return;
+  }
+  const withContent = peersAll.filter((p) => linkPrimaryOf(p));
+  let defPeer = null;
+  if (isSwapRole() && IS_REF) {
+    defPeer = peersAll.find((p) => p.role === 'main') || null; // 参考窗默认链到主窗口 A
+  } else {
+    const lastId = readLastLinkTarget();
+    defPeer = peersAll.find((p) => p.clientId === lastId) || (peersAll.length === 1 ? peersAll[0] : null);
+    if (!defPeer) {
+      const sorted = [...withContent].sort((a, b) => (Number(b.selAt) || 0) - (Number(a.selAt) || 0));
+      defPeer = sorted[0] || null;
+    }
+  }
+  if (defPeer) {
+    const actions = linkActionsBetween(self, defPeer);
+    if (actions.length) { await runOrConfirm(defPeer, actions); return; }
+  }
+  const candidates = [];
+  for (const p of withContent) for (const a of linkActionsBetween(self, p)) candidates.push(a);
+  if (!candidates.length) {
+    const labels = peersAll.map((p) => p.label).join('、');
+    toast(peersAll.length === 1
+      ? `「${peersAll[0].label}」还没有选中节点或文字：先在「${peersAll[0].label}」选中要链接的内容，再回来点「链到窗口」`
+      : `其它窗口（${labels}）都还没有选中节点或文字：先在任一窗口选中内容，再回来建链`, 4200);
+    return;
+  }
+  if (candidates.length === 1) { await executeLinkAction(candidates[0]); return; }
+  openLinkConfirmModal(self, peersAll, candidates[0].otherClientId || withContent[0].clientId);
+}
+
+let linkWinMenuEl = null;
+function closeLinkWinMenu() {
+  if (linkWinMenuEl) { try { linkWinMenuEl.remove(); } catch { /* ignore */ } linkWinMenuEl = null; }
+}
+async function openLinkWinMenu() {
+  if (linkWinMenuEl) { closeLinkWinMenu(); return; }
+  const self = selfWindowInfo();
+  const peersAll = await getPeerWindowInfos({ refresh: true });
+  closeLinkWinMenu();
+  const menu = make('div', 'dock-menu file-menu link-win-menu');
+  menu.id = 'linkWinMenu';
+  menu.appendChild(make('div', 'dm-label', `链到哪个窗口？（当前：${self.label}）`));
+  if (!peersAll.length) {
+    menu.appendChild(make('div', 'lw-head', '暂时没有其它窗口。先用「窗口 ▾ → 参考窗」或 Shift+单击链接打开一个参考窗口。'));
+  } else {
+    menu.appendChild(make('div', 'lw-head', '选一个窗口：只有一种链接方式时直接建立并提示；有多种时再弹确认条写明谁→谁。'));
+    for (const p of peersAll) {
+      const row = make('button', 'fm-row' + (p.role === 'main' ? ' is-main' : ''));
+      row.type = 'button';
+      row.dataset.peerId = p.clientId;
+      row.dataset.peerLetter = p.letter || '';
+      const ico = make('span', 'fm-ico');
+      ico.appendChild(wi(p.role === 'main' ? 'home' : 'window', 'no-mr'));
+      row.appendChild(ico);
+      const txt = make('span', 'fm-txt');
+      txt.appendChild(make('span', 'fm-label', p.label));
+      const prim = linkPrimaryOf(p);
+      let meta = '还没有选中节点或文字';
+      if (prim?.kind === 'text') meta = `选中文字「${shortLinkText(prim.text, 22)}」`;
+      else if (prim?.kind === 'node') meta = `选中节点「${linkNodeTopicOf(p) ? shortTopic(linkNodeTopicOf(p), 18) : '（空主题节点）'}」`;
+      txt.appendChild(make('span', 'lw-meta', `${p.mapTitle ? '《' + shortTopic(p.mapTitle, 14) + '》 · ' : ''}${meta}`));
+      row.appendChild(txt);
+      row.appendChild(make('span', 'lw-tag', p.role === 'main' ? '主窗口' : (p.role === 'embed' ? '窗格' : '参考窗')));
+      row.addEventListener('click', (e) => {
+        e.stopPropagation();
+        closeLinkWinMenu();
+        openLinkToWindowFlow({ targetClientId: p.clientId }).catch((err) => toast('建链失败：' + (err?.message || err), 3200));
+      });
+      menu.appendChild(row);
+    }
+  }
+  document.body.appendChild(menu);
+  const anchor = els.btnRefLinkPick || els.btnRefLinkHost;
+  const r = anchor?.getBoundingClientRect?.() || { left: 200, bottom: 100 };
+  const mw = menu.offsetWidth || 360;
+  const mh = menu.offsetHeight || 200;
+  menu.style.left = Math.max(8, Math.min(r.left - 100, window.innerWidth - mw - 8)) + 'px';
+  menu.style.top = Math.min(r.bottom + 6, window.innerHeight - mh - 8) + 'px';
+  linkWinMenuEl = menu;
+  const onDoc = (ev) => {
+    if (!linkWinMenuEl) { document.removeEventListener('pointerdown', onDoc, true); return; }
+    const t = ev.target instanceof Element ? ev.target : null;
+    if (linkWinMenuEl.contains(t) || t?.closest?.('#btnRefLinkPick')) return;
+    closeLinkWinMenu();
+    document.removeEventListener('pointerdown', onDoc, true);
+  };
+  const onKey = (ev) => { if (ev.key === 'Escape') { ev.stopPropagation(); closeLinkWinMenu(); } };
+  setTimeout(() => document.addEventListener('pointerdown', onDoc, true), 0);
+  document.addEventListener('keydown', onKey, true);
+  menu.__cleanup = () => document.removeEventListener('keydown', onKey, true);
+}
+
+/** 其它窗口当前选中的节点（右键文字菜单「链接到 X 窗口」用；排序按最近选中） */
+function peerLinkTargets() {
+  return peerWindowInfosSync()
+    .filter((p) => p.mapId && p.nodeId)
+    .map((p) => ({ ...p, topic: p.nodeTopic || '', label: p.label }))
+    .sort((a, b) => (Number(b.selAt) || 0) - (Number(a.selAt) || 0));
 }
 
 function peerTargetsForNode(nodeId) {
@@ -11353,13 +12215,13 @@ async function swapWithPeer(peer) {
   if (!theirs.mapId) { toast('对方窗口还没有打开图谱，无法交换显示', 2800); return false; }
   const reqId = swapReqId();
   try {
-    windowChannel.postMessage({ type: 'swap-apply', reqId, target: peer.clientId, fromLabel: IS_REF ? '参考窗口' : '主窗口', view: mine });
+    windowChannel.postMessage({ type: 'swap-apply', reqId, target: peer.clientId, fromLabel: selfWindowLabel(), view: mine });
   } catch { /* ignore */ }
   // 立刻把对方在注册表里的视图更新成「它马上就会换成的这份」（防连续点击 / 双击时仍读到旧视图）
   if (swapPeers.has(peer.clientId)) swapPeers.set(peer.clientId, { ...peer, view: mine, lastSeen: Date.now() });
   try {
     await applySwappedView(theirs);
-    toast(`已和${peer.role === 'main' ? '主窗口' : '参考窗口'}交换显示：${theirs.mapTitle || '已切换'}`, 2600);
+    toast(`已和「${peerDisplayName(peer)}」交换显示：${theirs.mapTitle || '已切换'}`, 2600);
     return true;
   } catch (err) {
     toast('交换显示失败：' + (err?.message || err), 3200);
@@ -11415,8 +12277,8 @@ async function requestSwapWindow() {
     // 主窗口点了切换：只找参考窗口（主窗口只有一个）；参考窗里点：可换主窗口或其它参考窗口
     const peers = all
       .filter((p) => p.clientId && p.clientId !== CLIENT_ID && p.view?.mapId)
-      .filter((p) => (IS_REF ? (p.role === 'main' || p.role === 'ref') : p.role === 'ref'))
-      .sort((a, b) => (a.role === 'main' ? -1 : 0) - (b.role === 'main' ? -1 : 0));
+      .filter((p) => (IS_REF ? (p.role === 'main' || p.role === 'ref') : p.role === 'ref'));
+    sortPeersByWindow(peers);
     if (!peers.length) {
       toast(IS_REF ? '没有可交换的主窗口或参考窗口' : '当前没有打开的参考窗口：先在「窗口 ▾」里新开一个参考窗口，再点「切换窗口」交换显示', 3600);
       return;
@@ -11450,7 +12312,7 @@ function sendOpenNodeToWindow(clientId, mapId, nodeId, { noFocus = true } = {}) 
       if (m && m.type === 'open-node-result' && m.reqId === reqId) finish({ ok: Boolean(m.ok), error: m.error || '' });
     };
     windowChannel.addEventListener('message', onMsg);
-    const timer = setTimeout(() => finish({ ok: false, error: '参考窗口没有响应（可能已关闭）' }), 2500);
+    const timer = setTimeout(() => finish({ ok: false, error: '目标窗口没有响应（可能已关闭）' }), 2500);
     try {
       windowChannel.postMessage({ type: 'open-node-command', reqId, target: clientId, mapId, nodeId, noFocus });
     } catch (err) {
@@ -11466,61 +12328,61 @@ function closeRefPickModal() {
 }
 
 let pendingRefPick = null;
-function openRefPickModal(refs, mapId, nodeId, topic) {
+function openRefPickModal(peers, mapId, nodeId, topic) {
   if (!els.refPickModal || !els.refPickList) return;
   pendingRefPick = { mapId, nodeId };
   els.refPickList.innerHTML = '';
-  refs.forEach((peer, idx) => {
+  peers.forEach((peer, idx) => {
     const btn = document.createElement('button');
     btn.type = 'button';
     btn.className = 'swap-item';
     btn.dataset.peerId = peer.clientId;
+    btn.dataset.letter = peer.letter || '';
     const ico = make('span', 'si-icon');
-    ico.appendChild(wi('window'));
-    const label = peerDisplayName(peer, idx);
+    ico.appendChild(wi(peer.role === 'main' ? 'home' : 'window'));
+    const label = peer.label || peerDisplayName(peer, idx);
     const main = make('span', 'si-main');
-    main.appendChild(make('div', 'si-name', `${label} ·《${peer.view?.mapTitle || '未打开图谱'}》`));
-    main.appendChild(make('div', 'si-meta', peer.view?.nodeTopic ? `当前节点：${peer.view.nodeTopic}` : '当前未选中节点'));
+    main.appendChild(make('div', 'si-name', `${label} ·《${peer.mapTitle || '未打开图谱'}》`));
+    const meta = [];
+    if (peer.nodeTopic) meta.push(`当前节点：${peer.nodeTopic}`);
+    if (peer.textSel?.text) meta.push(`保留文字：「${shortLinkText(peer.textSel.text, 16)}」`);
+    main.appendChild(make('div', 'si-meta', meta.length ? meta.join(' · ') : '当前未选中节点'));
     const go = make('span', 'si-go', '在这里显示');
     btn.append(ico, main, go);
     btn.addEventListener('click', async () => {
       closeRefPickModal();
       const res = await sendOpenNodeToWindow(peer.clientId, mapId, nodeId);
       if (res.ok) toast(`已在「${label}」显示：${shortTopic(topic, 18)}`, 2400);
-      else toast('参考窗口打开失败：' + (res.error || '窗口可能已关闭'), 3200);
+      else toast(`「${label}」打开失败：` + (res.error || '窗口可能已关闭'), 3200);
     });
     els.refPickList.appendChild(btn);
   });
   els.refPickModal.classList.remove('hidden');
 }
 
-// 统一的「在指定窗口显示」：把任意 (mapId,nodeId) 送到已打开的参考窗口，主窗口不跳转；
-// 没有参考窗口就新开一个；有多个参考窗口时弹出选择列表。topicHint 用于提示与选择框展示。
+// 统一的「在指定窗口显示」：可送到任何其它顶层窗口（A 主窗口 + B/C… 参考窗口 / 参考板窗格），当前窗口不跳转；
+// 只有一个其它窗口就直接送；有多个时弹出带字母的窗口列表；一个都没有（主窗口且没开参考窗）才新开参考窗口。
 async function showTargetInRefWindow(mapId, nodeId, topicHint = '') {
   if (!mapId || !nodeId) return;
   let topic = String(topicHint || '').trim();
   if (!topic && mapId === state.currentMapId) topic = findNodeElement(nodeId)?.nodeObj?.topic || '';
   if (!topic) topic = state.maps?.find?.((m) => m.id === mapId)?.title || '';
   const fallback = topic || '目标节点';
-  let refs = liveSwapPeers().filter((p) => p.role === 'ref' && p.clientId && p.clientId !== CLIENT_ID);
-  if (!refs.length && windowChannel && isSwapRole()) {
-    // 注册表可能还没收到刚打开的参考窗口：补问一次
-    const asked = await collectSwapPeers(160);
-    refs = asked.filter((p) => p.role === 'ref' && p.clientId && p.clientId !== CLIENT_ID);
-  }
-  if (!refs.length) {
+  const peers = await getPeerWindowInfos({ refresh: true });
+  if (!peers.length) {
+    // 没有任何其它窗口（主窗口且没开参考窗）：新开一个参考窗口来显示
     const win = openRefWindow({ mapId, nodeId });
-    if (win) toast('没有打开的参考窗口，已新开一个：' + shortTopic(fallback, 18), 2600);
+    if (win) toast('没有其它窗口可显示，已新开参考窗口：' + shortTopic(fallback, 18), 2600);
     return;
   }
-  if (refs.length === 1) {
-    const res = await sendOpenNodeToWindow(refs[0].clientId, mapId, nodeId);
-    const refName = String(refs[0]?.view?.name || '').trim();
-    if (res.ok) toast(refName ? `已在「${refName}」显示：${shortTopic(fallback, 18)}` : `已在参考窗口显示：${shortTopic(fallback, 18)}`, 2400);
-    else toast('参考窗口打开失败：' + (res.error || '窗口可能已关闭'), 3200);
+  if (peers.length === 1) {
+    const peer = peers[0];
+    const res = await sendOpenNodeToWindow(peer.clientId, mapId, nodeId);
+    if (res.ok) toast(`已在「${peer.label}」显示：${shortTopic(fallback, 18)}`, 2400);
+    else toast(`「${peer.label}」打开失败：` + (res.error || '窗口可能已关闭'), 3200);
     return;
   }
-  openRefPickModal(refs, mapId, nodeId, fallback);
+  openRefPickModal(peers, mapId, nodeId, fallback);
 }
 
 async function showNodeInRefWindow(nodeId) {
@@ -11900,16 +12762,16 @@ function initRefModeUI() {
     els.btnSwapWin?.classList.add('hidden');
     applySidebarCollapsed(true, { persist: false });
     applyInspectorCollapsed(true, { persist: false });
-    if (getHostWindow()) els.btnRefLinkHost.classList.remove('hidden');
+    if (getHostWindow()) els.linkWinWrap?.classList.remove('hidden');
     return;
   }
   let collapsed = false;
   try { collapsed = localStorage.getItem(SIDEBAR_COLLAPSE_KEY) === '1'; } catch { /* ignore */ }
   applySidebarCollapsed(collapsed, { persist: false });
   initSidebarWidth();
-  // 从其它窗口打开的参考窗可以把当前节点「链到宿主窗」
+  // 「链到窗口」分段按钮：所有顶层窗口都显示（主窗口也可以把节点/文字链到参考窗）
   initInspectorCollapse();
-  if (getHostWindow()) els.btnRefLinkHost.classList.remove('hidden');
+  if (isSwapRole()) els.linkWinWrap?.classList.remove('hidden');
   if (IS_REF && !IS_EMBED) {
     els.btnRefDock?.classList.remove('hidden');
     els.btnWinName?.classList.remove('hidden');
@@ -11969,8 +12831,8 @@ function setupReadingModeUI() {
 
 async function linkFromHost(target) {
   if (!target?.mapId || !target?.nodeId) return { ok: false, error: '目标节点无效' };
-  // 宿主窗口选中了一段文字 → 把这段文字链到目标节点（行内链接 + 双向链接）
-  const selText = currentTextSelection();
+  // 选中了一段文字（实时选区或保留的选区快照）→ 把这段文字链到目标节点（行内链接 + 双向链接）
+  const selText = effectiveTextSelection();
   if (selText) {
     if (target.mapId === state.currentMapId && target.nodeId === selText.nodeId) {
       return { ok: false, error: '不能把文字链接到它所在的节点自己' };
@@ -11997,11 +12859,15 @@ function setupHostBridge() {
         mapId: state.currentMapId,
         nodeId: state.selectedNodeId,
         topic: getSelectedNodeObj()?.topic || '',
-        mapTitle: state.title,
+        mapTitle: state.title, // 文件标题（窗口列表 / 建链确认条显示）
         clientId: CLIENT_ID,
         selAt: state.selectionAt || 0,
         isRef: IS_REF,
-        textSelected: Boolean(currentTextSelection()),
+        role: isSwapRole() ? swapRoleName() : 'embed',
+        letter: getWindowLetter(),
+        name: getWindowName(),
+        textSelected: Boolean(effectiveTextSelection()),
+        textSel: (() => { const ts = effectiveTextSelection(); return ts ? { nodeId: ts.nodeId, text: String(ts.text || '').slice(0, 120), start: ts.start, end: ts.end, at: ts.at || Date.now(), fromEdit: Boolean(ts.fromEdit) } : null; })(),
       };
     },
     addLink(target) {
@@ -13125,6 +13991,10 @@ function openGuideWindow() {
 function helpMenuItems() {
   return [
     {
+      id: 'shortcuts', icon: '📋', label: '快捷键设置…', desc: '查看 / 修改所有常用动作的快捷键（冲突提示、恢复默认、保存多套预设）', plain: true,
+      run: () => openShortcutModal(),
+    },
+    {
       id: 'guide', icon: '🚀', label: '新手指引', desc: '所有功能怎么用；内含可打开的「范例知识图谱」，一步步照着点', key: 'F1',
       main: () => openGuideWindow(), dock: () => openBeginnerGuide(), dockTitle: '把新手指引拼进主窗口作为面板',
     },
@@ -13157,11 +14027,15 @@ function openHelpMenu() {
     main.appendChild(txt);
     main.addEventListener('click', (e) => {
       e.stopPropagation();
-      const dockIt = e.shiftKey || e.altKey;
       closeHelpMenu();
-      try { dockIt ? item.dock() : item.main(); } catch (err) { toast('打开失败：' + (err.message || err)); }
+      try {
+        if (item.run) { item.run(); return; }
+        const dockIt = e.shiftKey || e.altKey;
+        dockIt ? item.dock() : item.main();
+      } catch (err) { toast('打开失败：' + (err.message || err)); }
     });
     row.appendChild(main);
+    if (item.plain || !item.dock) { menu.appendChild(row); continue; }
     const dockBtn = make('button', 'dm-sbtn wm-dock', '⧉ 拼入');
     dockBtn.type = 'button';
     dockBtn.id = 'hm-' + item.id + '-dock';
@@ -13180,6 +14054,80 @@ function openHelpMenu() {
   menu.style.top = Math.min(r.bottom + 6, window.innerHeight - menu.offsetHeight - 8) + 'px';
   helpMenuEl = menu;
 }
+// ---------------- 顶栏「更多 ▾」：把帮助（新手指引 / 使用说明 / 快捷键设置）与布局拼窗收进一个菜单，默认界面只留核心入口 ----------------
+let moreMenuEl = null;
+function closeMoreMenu() {
+  if (moreMenuEl) { try { moreMenuEl.remove(); } catch { /* ignore */ } moreMenuEl = null; }
+}
+function openMoreMenu() {
+  closeFileMenu();
+  closeTemplateMenu();
+  closeWindowMenu();
+  closeHelpMenu();
+  closeDockMenu();
+  closeMoreMenu();
+  const menu = make('div', 'dock-menu win-menu more-menu');
+  menu.appendChild(make('div', 'dm-label', '帮助与设置'));
+  // 帮助类条目（与旧「帮助」菜单一致：新手指引 / 使用说明带「⧉ 拼入」，快捷键设置是普通条目）
+  for (const item of helpMenuItems()) {
+    const main = make('button', 'dm-item wm-main');
+    main.type = 'button';
+    main.id = 'hm-' + item.id;
+    main.dataset.tip = item.desc + (item.run ? '' : '（单击 = 新窗口 · Shift+单击 = 拼进主窗口）');
+    main.appendChild(menuIconEl(item.icon, 'wm-ico'));
+    const txt = make('span', 'wm-txt');
+    txt.appendChild(make('span', 'wm-label', item.label + (item.key ? '（' + item.key + '）' : '')));
+    main.appendChild(txt);
+    main.addEventListener('click', (e) => {
+      e.stopPropagation();
+      closeMoreMenu();
+      try {
+        if (item.run) { item.run(); return; }
+        const dockIt = e.shiftKey || e.altKey;
+        dockIt ? item.dock() : item.main();
+      } catch (err) { toast('打开失败：' + (err.message || err)); }
+    });
+    if (item.plain || !item.dock) { menu.appendChild(main); continue; }
+    const row = make('div', 'wm-row');
+    row.appendChild(main);
+    const dockBtn = make('button', 'dm-sbtn wm-dock', '⧉ 拼入');
+    dockBtn.type = 'button';
+    dockBtn.id = 'hm-' + item.id + '-dock';
+    dockBtn.dataset.tip = item.dockTitle;
+    dockBtn.addEventListener('click', (e) => {
+      e.stopPropagation();
+      closeMoreMenu();
+      try { item.dock(); } catch (err) { toast('拼入失败：' + (err.message || err)); }
+    });
+    row.appendChild(dockBtn);
+    menu.appendChild(row);
+  }
+  if (dock) {
+    menu.appendChild(make('div', 'dm-sep'));
+    menu.appendChild(make('div', 'dm-label', '布局与拼窗'));
+    fillDockMenu(menu, { close: closeMoreMenu, reopen: openMoreMenu });
+  }
+  document.body.appendChild(menu);
+  const r = (els.btnMore || els.btnHelpWin).getBoundingClientRect();
+  menu.style.left = Math.max(8, Math.min(r.left, window.innerWidth - menu.offsetWidth - 8)) + 'px';
+  menu.style.top = Math.min(r.bottom + 6, window.innerHeight - menu.offsetHeight - 8) + 'px';
+  moreMenuEl = menu;
+}
+function setupMoreMenuUI() {
+  els.btnMore?.addEventListener('click', (e) => {
+    e.stopPropagation();
+    if (moreMenuEl) closeMoreMenu(); else openMoreMenu();
+  });
+  document.addEventListener('pointerdown', (e) => {
+    if (!moreMenuEl) return;
+    if (moreMenuEl.contains(e.target) || els.btnMore?.contains(e.target)) return;
+    closeMoreMenu();
+  }, true);
+  document.addEventListener('keydown', (e) => {
+    if (e.key === 'Escape' && moreMenuEl) { closeMoreMenu(); e.stopPropagation(); }
+  }, true);
+}
+
 function setupHelpMenuUI() {
   els.btnHelpWin?.addEventListener('click', (e) => {
     e.stopPropagation();
@@ -13331,6 +14279,27 @@ function openWindowMenu() {
   closeDockMenu();
   closeWindowMenu();
   const menu = make('div', 'dock-menu win-menu');
+  const addWinAction = (id, icon, label, desc, onClick) => {
+    const btn = make('button', 'dm-item wm-action');
+    btn.type = 'button';
+    btn.id = id;
+    btn.dataset.tip = desc;
+    btn.appendChild(wi(icon, 'dm-ico'));
+    btn.appendChild(make('span', 'wm-action-label', label));
+    btn.addEventListener('click', (e) => {
+      e.stopPropagation();
+      closeWindowMenu();
+      try { onClick(); } catch (err) { toast('操作失败：' + (err?.message || err)); }
+    });
+    menu.appendChild(btn);
+  };
+  menu.appendChild(make('div', 'dm-label', '窗口'));
+  addWinAction('wm-switch', 'swap', `切换窗口（${shortcutText('switch-window')}）`, '和另一个窗口交换正在看的图谱 / 选中节点（只有一个候选时直接交换，多个时弹出选择）', () => requestSwapWindow());
+  if (IS_REF && !IS_EMBED) {
+    addWinAction('wm-rename-win', 'tag', `命名这个窗口…${getWindowName() ? `（当前：${getWindowName()}）` : ''}`, '给当前参考窗口起个名字（显示在窗口列表与提示里；同时显示窗口字母 B / C…）', () => promptWindowName());
+    addWinAction('wm-dock-self', 'copy', '把本窗口拼入主窗口', '把当前参考窗口作为面板拼进主窗口（像 Unity 一样停靠 / 分屏）', () => requestDockSelfToMain());
+  }
+  menu.appendChild(make('div', 'dm-sep'));
   menu.appendChild(make('div', 'dm-label', '打开窗口 / 视口（单击新窗口 · Shift+单击 或「⧉ 拼入」= 拼进主窗口）'));
   for (const item of windowKinds()) {
     const row = make('div', 'wm-row');
@@ -13367,6 +14336,37 @@ function openWindowMenu() {
   winMenuEl = menu;
 }
 
+function requestDockSelfToMain() {
+  if (!windowChannel) { toast('当前窗口不支持跨窗口拼入', 2600); return; }
+  const reqId = 'dock-ref-' + Date.now().toString(36) + Math.random().toString(36).slice(2, 6);
+  let done = false;
+  const finish = (ok) => {
+    if (done) return;
+    done = true;
+    clearTimeout(timer);
+    windowChannel.removeEventListener('message', onMsg);
+    if (ok) {
+      toast('已拼入主窗口', 1800);
+      setTimeout(() => { try { window.close(); } catch { /* ignore */ } }, 140);
+    } else {
+      toast('未找到主窗口（主窗口可能已关闭）', 2600);
+    }
+  };
+  const onMsg = (ev) => {
+    const m = ev.data || {};
+    if (m.type === 'dock-panel-result' && m.reqId === reqId) finish(Boolean(m.ok));
+  };
+  windowChannel.addEventListener('message', onMsg);
+  const timer = setTimeout(() => finish(false), 1400);
+  try {
+    windowChannel.postMessage({
+      type: 'dock-panel-request',
+      reqId,
+      panel: { kind: 'ref', params: { mapId: state.currentMapId || null, nodeId: state.selectedNodeId || null } },
+    });
+  } catch { finish(false); }
+}
+
 function setupRefWindowEvents() {
   // 顶栏「窗口 ▾」：一个下拉菜单统一打开 参考窗 / 星空图谱 / 资料窗口（单击新窗口 · Shift+单击拼入主窗口）
   els.btnOpenWin?.addEventListener('click', (e) => {
@@ -13382,75 +14382,16 @@ function setupRefWindowEvents() {
   document.addEventListener('keydown', (e) => {
     if (e.key === 'Escape' && winMenuEl) { closeWindowMenu(); e.stopPropagation(); }
   }, true);
-  // 独立参考窗 → 作为面板拼进主窗口
-  els.btnRefDock?.addEventListener('click', () => {
-    if (!windowChannel) { toast('当前窗口不支持跨窗口拼入'); return; }
-    const btn = els.btnRefDock;
-    const reqId = 'dock-ref-' + Date.now().toString(36) + Math.random().toString(36).slice(2, 6);
-    let done = false;
-    const finish = (ok) => {
-      if (done) return;
-      done = true;
-      clearTimeout(timer);
-      windowChannel.removeEventListener('message', onMsg);
-      if (ok) {
-        btn.textContent = '已拼入主窗口';
-        setTimeout(() => { try { window.close(); } catch { /* ignore */ } }, 140);
-      } else {
-        btn.textContent = '未找到主窗口';
-        setTimeout(() => { btn.textContent = '⧉ 拼入主窗'; }, 1800);
-      }
-    };
-    const onMsg = (ev) => {
-      const m = ev.data || {};
-      if (m.type === 'dock-panel-result' && m.reqId === reqId) finish(Boolean(m.ok));
-    };
-    windowChannel.addEventListener('message', onMsg);
-    const timer = setTimeout(() => finish(false), 1200);
-    try {
-      windowChannel.postMessage({
-        type: 'dock-panel-request',
-        reqId,
-        panel: { kind: 'ref', params: { mapId: state.currentMapId || null, nodeId: state.selectedNodeId || null } },
-      });
-    } catch { finish(false); }
+  // 独立参考窗 → 作为面板拼进主窗口（入口在「窗口 ▾」菜单的「把本窗口拼入主窗口」，也供旧按钮调用）
+  els.btnRefDock?.addEventListener('click', () => requestDockSelfToMain());
+  // 链到窗口：主按钮走默认目标（参考窗默认主窗 A；主窗默认上次 / 唯一 / 最近有内容的窗口）；
+  // ▾ 打开窗口列表手动选择；单一可能直接建立，多种可能弹确认条写明「谁的文字/节点 → 谁的节点」。
+  els.btnRefLinkHost?.addEventListener('click', () => {
+    openLinkToWindowFlow().catch((err) => toast('建链失败：' + (err?.message || err), 3200));
   });
-  // 链到宿主窗：本窗口选中文字 → 链到宿主窗口选中的节点；本窗口选中节点 → 链到宿主窗口选中的文字（行内链接）或节点（双向链接）
-  els.btnRefLinkHost?.addEventListener('click', async () => {
-    const host = getHostWindow();
-    if (!host) {
-      toast('没有找到宿主窗口：请从主窗口的「参考窗」打开');
-      return;
-    }
-    let hostCtx = null;
-    try { hostCtx = host.MindLinkHost?.getContext?.() || null; } catch { hostCtx = null; }
-    const selText = currentTextSelection();
-    if (selText) {
-      // 本窗口选中了文字：文字 → 宿主窗口选中的节点
-      if (!hostCtx?.nodeId) { toast('先在宿主窗口选中要链接到的节点，再回来点这里'); return; }
-      if (hostCtx.mapId === state.currentMapId && hostCtx.nodeId === selText.nodeId) { toast('不能把文字链接到它所在的节点自己'); return; }
-      const res = await addInlineLink(selText, { mapId: hostCtx.mapId, nodeId: hostCtx.nodeId, topic: hostCtx.topic || '' });
-      if (res.ok) toast(`已把选中的文字链接到主窗口的「${shortTopic(hostCtx.topic)}」（单击文字可跳过去）`, 3000);
-      else toast('链接失败：' + res.error, 3200);
-      return;
-    }
-    if (!state.currentMapId || !state.selectedNodeId) {
-      toast('先在当前窗口选中一个节点或一段文字，再链接到主窗口');
-      return;
-    }
-    const node = getSelectedNodeObj();
-    const target = { mapId: state.currentMapId, nodeId: state.selectedNodeId, topic: node?.topic || '' };
-    try {
-      const res = await host.MindLinkHost.addLink(target);
-      if (res?.ok) {
-        if (res.linkedTo === 'text') toast(`已把主窗口选中的文字链接到「${shortTopic(target.topic)}」`, 3000);
-        // 节点→节点：宿主窗口的 addLink 已经提示，这里不重复 toast
-      } else {
-        toast(res?.error || '链接失败', 3200);
-      }
-    } catch (err) {
-      toast('链接失败：' + err.message, 3200);
-    }
+  els.btnRefLinkPick?.addEventListener('click', (e) => {
+    e.stopPropagation();
+    openLinkWinMenu().catch(() => {});
   });
 }
 
@@ -13963,6 +14904,11 @@ function setupWindowChannel() {
   windowChannel.addEventListener('message', (ev) => {
     const msg = ev.data;
     if (!msg || typeof msg !== 'object') return;
+    // 其它窗口请求在「本窗口选中的文字」上建立行内链接（跨窗口建链时由源窗口落地富文本修改）
+    if (msg.type === 'link-inline-request' && msg.target === CLIENT_ID) {
+      handleRemoteInlineLinkRequest(msg);
+      return;
+    }
     // 主窗口 ↔ 参考窗口交换显示：实时注册表（各窗口状态变化 / 心跳 / 新窗口加入）
     if ((msg.type === 'swap-view' || msg.type === 'swap-hello') && msg.clientId) {
       if (msg.clientId === CLIENT_ID) return;
@@ -14009,7 +14955,7 @@ function setupWindowChannel() {
         }
         postSwapMessage({ type: 'swap-applied', reqId, clientId: CLIENT_ID, ok });
         if (ok) {
-          toast(`已与${fromLabel}交换显示：${view.mapTitle || '已切换'}`, 2600);
+          toast(`已与「${fromLabel}」交换显示：${view.mapTitle || '已切换'}`, 2600);
           try { window.focus(); } catch { /* ignore */ }
         }
       }).catch(() => {});
@@ -14571,13 +15517,8 @@ function closeDockMenu() {
   if (dockMenuEl) { dockMenuEl.remove(); dockMenuEl = null; }
 }
 
-function openDockMenu() {
-  closeFileMenu();
-  closeHelpMenu();
-  closeWindowMenu();
-  closeDockMenu();
+function fillDockMenu(menu, { close = closeDockMenu, reopen = openDockMenu } = {}) {
   if (!dock) return;
-  const menu = make('div', 'dock-menu');
   const addLabel = (text) => menu.appendChild(make('div', 'dm-label', text));
   const addSep = () => menu.appendChild(make('div', 'dm-sep'));
   // 菜单行统一「soft-clay 图标 + 文字」，说明只在悬停时出现（data-tip）
@@ -14587,7 +15528,7 @@ function openDockMenu() {
     b.appendChild(wi(icon, 'dm-ico'));
     b.appendChild(document.createTextNode(text));
     if (tip) b.dataset.tip = tip;
-    b.addEventListener('click', (e) => { e.stopPropagation(); closeDockMenu(); fn(); });
+    b.addEventListener('click', (e) => { e.stopPropagation(); close(); fn(); });
     menu.appendChild(b);
     return b;
   };
@@ -14614,7 +15555,7 @@ function openDockMenu() {
       it.appendChild(document.createTextNode(pr.name));
       it.dataset.tip = '读取这个布局';
       it.addEventListener('click', (e) => {
-        e.stopPropagation(); closeDockMenu();
+        e.stopPropagation(); close();
         if (dock.applyPreset(pr.name)) toast(`已读取布局「${pr.name}」`);
       });
       row.appendChild(it);
@@ -14625,8 +15566,8 @@ function openDockMenu() {
       del.addEventListener('click', (e) => {
         e.stopPropagation();
         dock.deletePreset(pr.name);
-        closeDockMenu();
-        openDockMenu();
+        close();
+        reopen();
         toast(`已删除布局「${pr.name}」`);
       });
       row.appendChild(del);
@@ -14640,8 +15581,19 @@ function openDockMenu() {
     dock.reset();
     toast('已重置为默认布局（只留知识图谱）');
   }, '关闭所有附加面板，知识图谱重新铺满主窗口', 'dm-danger');
+}
+
+function openDockMenu() {
+  closeFileMenu();
+  closeHelpMenu();
+  closeWindowMenu();
+  closeDockMenu();
+  if (!dock) return;
+  const menu = make('div', 'dock-menu');
+  fillDockMenu(menu, { close: closeDockMenu, reopen: openDockMenu });
   document.body.appendChild(menu);
-  const r = els.btnDock.getBoundingClientRect();
+  const anchor = els.btnDock || els.btnMore;
+  const r = anchor?.getBoundingClientRect?.() || { left: 200, bottom: 100 };
   menu.style.left = Math.max(8, Math.min(r.left, window.innerWidth - menu.offsetWidth - 8)) + 'px';
   menu.style.top = Math.min(r.bottom + 6, window.innerHeight - menu.offsetHeight - 8) + 'px';
   dockMenuEl = menu;
@@ -16806,24 +17758,13 @@ function bindEvents() {
   }, true);
 
   document.addEventListener('keydown', (e) => {
-    // 折叠 / 展开快捷键（所有窗口一致）
-    if ((e.ctrlKey || e.metaKey) && !e.altKey && e.code === 'Slash') {
-      // Ctrl+/ 留给折叠；带 Shift 展开（Ctrl+Shift+/ 即 Ctrl+?）
-      e.preventDefault();
-      if (e.shiftKey) expandSubtree();
-      else collapseSubtree();
-      return;
-    }
+    // 可配置快捷键（Ctrl+K 搜索 / F 聚焦 / H 专注 / B 书签 / Ctrl+/ 折叠展开 / Ctrl+S 保存 / F1 指引 / Alt+K 切换窗口 / Alt+L 链到窗口…）
+    // 统一在 window 捕获阶段的快捷键注册表里处理（见 setupShortcutSettingsUI / onShortcutKeydownCapture）；这里只保留固定快捷键。
     if ((e.ctrlKey || e.metaKey) && e.altKey && e.code === 'Slash') {
       e.preventDefault();
       if (e.shiftKey) expandAllSecondary();
       else collapseAllSecondary();
       return;
-    }
-    if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'k') {
-      e.preventDefault();
-      els.searchInput.focus();
-      els.searchInput.select();
     }
     // Shift+E：把当前选中节点的视频在独立资料窗口打开（可拖到另一块屏幕；拖回主窗口自动拼合）
     if (e.shiftKey && !e.ctrlKey && !e.metaKey && !e.altKey && (e.key === 'E' || e.key === 'e')) {
@@ -16835,36 +17776,7 @@ function bindEvents() {
         return;
       }
     }
-    // H：专注 / 取消专注（只显示当前选中节点和它的子节点；再按 H 或 Esc 取消）
-    if (!e.ctrlKey && !e.metaKey && !e.altKey && !e.shiftKey && (e.key === 'h' || e.key === 'H')) {
-      const aeH = document.activeElement;
-      const typingH = aeH && (aeH.tagName === 'INPUT' || aeH.tagName === 'TEXTAREA' || aeH.isContentEditable || aeH.id === 'input-box');
-      if (!typingH && !document.querySelector('#input-box') && !isMindMenuOpen()) {
-        e.preventDefault();
-        toggleMindFocusMode();
-        return;
-      }
-    }
-    // F：快速聚焦到选中节点（再按 F 回到整体）；输入框 / 正在编辑节点文字时不触发
-    if (!e.ctrlKey && !e.metaKey && !e.altKey && (e.key === 'f' || e.key === 'F')) {
-      const ae = document.activeElement;
-      const typing = ae && (ae.tagName === 'INPUT' || ae.tagName === 'TEXTAREA' || ae.isContentEditable || ae.id === 'input-box');
-      if (!typing && !document.querySelector('#input-box')) {
-        e.preventDefault();
-        focusSelectedPart();
-        return;
-      }
-    }
-    // B：把当前选中节点 + 当前缩放位置存为书签；Alt+←/→ 翻书签页
-    if (!e.ctrlKey && !e.metaKey && !e.altKey && !e.key?.startsWith?.('Arrow') && (e.key === 'b' || e.key === 'B') && !e.shiftKey) {
-      const ae = document.activeElement;
-      const typing = ae && (ae.tagName === 'INPUT' || ae.tagName === 'TEXTAREA' || ae.isContentEditable || ae.id === 'input-box');
-      if (!typing && !document.querySelector('#input-box') && !isMindMenuOpen() && BOOKMARKS_ENABLED) {
-        e.preventDefault();
-        addBookmarkAtCurrentView();
-        return;
-      }
-    }
+    // 固定快捷键：Alt+←/→ 翻书签页（可配置动作见 SHORTCUT_ACTIONS）
     if (e.altKey && (e.key === 'ArrowLeft' || e.key === 'ArrowRight') && state.currentMapId) {
       const ae = document.activeElement;
       const typing = ae && (ae.tagName === 'INPUT' || ae.tagName === 'TEXTAREA' || ae.isContentEditable);
@@ -16898,22 +17810,6 @@ function bindEvents() {
         toast('已退出编辑模式：图片单击恢复放大、视频单击恢复播放', 2400);
       }
       hideSearchResults();
-    }
-    if ((e.ctrlKey || e.metaKey) && !e.altKey && e.key.toLowerCase() === 'o') {
-      e.preventDefault();
-      openWeaveFile();
-      return;
-    }
-    if ((e.ctrlKey || e.metaKey) && !e.altKey && e.key.toLowerCase() === 's') {
-      e.preventDefault();
-      if (e.shiftKey) { saveMapAsFile(); return; }
-      manualSave();
-      return;
-    }
-    if (e.key === 'F1') {
-      e.preventDefault();
-      if (IS_EMBED || IS_REF) openGuideWindow(); else openDockPanel('guide');
-      return;
     }
   });
 
@@ -16976,6 +17872,7 @@ async function reloadCurrentMapFromServer(mapId, { preserveView = true, reason =
     state.bookmarks = Array.isArray(rec.bookmarks) ? rec.bookmarks : [];
     if (state.bookmarkPage >= Math.max(1, Math.ceil(state.bookmarks.length / BOOKMARK_PAGE_SIZE))) state.bookmarkPage = 0;
     els.mapTitle.textContent = rec.title;
+    updateDocumentTitle();
     try { dock?.setTitle('map', rec.title ? '知识图谱 · ' + rec.title : '知识图谱'); } catch { /* ignore */ }
     renderBookmarks();
     const data = rec.data;
@@ -17010,7 +17907,7 @@ async function reloadCurrentMapFromServer(mapId, { preserveView = true, reason =
   } finally {
     state.silent = false;
   }
-  if (reason === 'external') toast('另一个窗口修改了这份 Weave，已同步', 2000);
+  if (reason === 'external' && Date.now() > linkUiToastGuardUntil) toast('另一个窗口修改了这份 Weave，已同步', 2000);
 }
 
 let externalApplying = false;
@@ -17063,6 +17960,7 @@ async function handleRemoteMapDeleted(id) {
   state.histIndex = -1;
   state.lastFocus = null;
   els.mapTitle.textContent = '未打开 Weave';
+  updateDocumentTitle();
   els.emptyState.classList.remove('hidden');
   showInspectorEmpty();
   updateNavButtons();
@@ -17531,8 +18429,336 @@ function setupMultiSelectUI() {
   }, true);
 }
 
+// ============================================================
+// 快捷键：可配置动作注册表 + 捕获阶段分发 + 设置弹窗 / 预设（默认：Alt+K 切换窗口 · Alt+L 链到窗口 · Alt+O 指定窗口显示当前节点 · Alt+R 阅读模式）
+// ============================================================
+const SHORTCUT_ACTIONS = [
+  { id: 'switch-window', group: '窗口', label: '切换窗口', desc: '和另一个窗口交换正在看的图谱 / 选中节点（多个候选时弹出选择）', defaultKey: 'Alt+K', allowInInput: false, allowInModal: false, run: () => requestSwapWindow() },
+  { id: 'link-window', group: '窗口', label: '链到窗口', desc: '用当前选中的文字 / 节点与其它窗口建链：默认主窗 A；只有一种方式直接建立，多种方式弹确认条', defaultKey: 'Alt+L', allowInInput: false, allowInModal: false, run: () => openLinkToWindowFlow() },
+  { id: 'send-node-window', group: '窗口', label: '在指定窗口显示当前节点', desc: '把当前选中的节点送到另一个窗口显示（当前窗口不跳转；没有其它窗口时新开参考窗）', defaultKey: 'Alt+O', allowInInput: false, allowInModal: false, run: () => { if (!state.selectedNodeId) { toast('先选中一个节点', 2200); return; } showNodeInRefWindow(state.selectedNodeId); } },
+  { id: 'toggle-reading', group: '窗口', label: '阅读模式开关', desc: '收起右侧节点面板与编辑控件，只保留跳转 / 搜索 / 折叠 / 书签；再按退出', defaultKey: 'Alt+R', allowInInput: false, allowInModal: false, run: () => setReadingMode(!state.readingMode) },
+  { id: 'global-search', group: '常用', label: '全局搜索', desc: '聚焦搜索框并全选（支持 tag: / in: / -排除 / "短语" / OR）', defaultKey: 'Ctrl+K', allowInInput: true, allowInModal: false, run: () => { els.searchInput.focus(); els.searchInput.select(); } },
+  { id: 'save', group: '常用', label: '保存当前图谱', desc: '立即保存（平时也会自动保存；Ctrl+S）', defaultKey: 'Ctrl+S', allowInInput: true, allowInModal: true, run: () => manualSave() },
+  { id: 'save-as', group: '常用', label: '另存为 .lcyx', desc: '把当前图谱另存为单文件 .lcyx（兼容旧 .neuron / .mlpack 备份）', defaultKey: 'Ctrl+Shift+S', allowInInput: true, allowInModal: true, run: () => saveMapAsFile() },
+  { id: 'open-file', group: '常用', label: '打开 .lcyx / 备份…', desc: '打开单文件 .lcyx（兼容旧备份）', defaultKey: 'Ctrl+O', allowInInput: true, allowInModal: true, run: () => openWeaveFile() },
+  { id: 'focus-node', group: '画布', label: '聚焦选中节点', desc: '把选中节点居中放大（再按一次回整体）', defaultKey: 'F', allowInInput: false, allowInModal: false, run: () => focusSelectedPart() },
+  { id: 'mind-focus', group: '画布', label: '专注模式', desc: '只显示当前选中节点和它的子节点（再按一次或 Esc 退出）', defaultKey: 'H', allowInInput: false, allowInModal: false, run: () => toggleMindFocusMode() },
+  { id: 'add-bookmark', group: '画布', label: '存为书签', desc: '把当前选中节点 + 缩放位置存成底部书签（主窗口专属）', defaultKey: 'B', allowInInput: false, allowInModal: false, run: () => { if (!BOOKMARKS_ENABLED) { toast('书签是主窗口专属功能', 2200); return; } addBookmarkAtCurrentView(); } },
+  { id: 'fold-branch', group: '画布', label: '折叠当前分支', desc: '折叠选中节点以下的子树', defaultKey: 'Ctrl+/', allowInInput: false, allowInModal: false, run: () => collapseSubtree() },
+  { id: 'unfold-branch', group: '画布', label: '展开当前分支', desc: '展开选中节点以下的子树', defaultKey: 'Ctrl+Shift+/', allowInInput: false, allowInModal: false, run: () => expandSubtree() },
+  { id: 'help-guide', group: '帮助', label: '新手指引', desc: '打开新手指引（主窗口里拼成面板；参考窗里新开窗口）', defaultKey: 'F1', allowInInput: true, allowInModal: false, run: () => { if (IS_EMBED || IS_REF) openGuideWindow(); else openDockPanel('guide'); } },
+];
+const SHORTCUT_GROUP_ORDER = ['窗口', '常用', '画布', '帮助'];
+let shortcutState = { bindings: {}, presets: {}, activePreset: DEFAULT_PRESET_NAME };
+let shortcutRecording = null; // { actionId }
+let shortcutModalEl = null;
+let shortcutModalCleanup = null;
+
+function initShortcuts() {
+  let raw = null;
+  try { raw = localStorage.getItem(SHORTCUTS_STORAGE_KEY); } catch { /* ignore */ }
+  shortcutState = parseShortcutState(raw, SHORTCUT_ACTIONS);
+  updateShortcutLabels();
+  window.addEventListener('storage', (e) => {
+    if (e.key !== SHORTCUTS_STORAGE_KEY) return;
+    shortcutState = parseShortcutState(e.newValue, SHORTCUT_ACTIONS);
+    updateShortcutLabels();
+    if (shortcutModalEl) renderShortcutModal();
+  });
+}
+function persistShortcuts() {
+  try { localStorage.setItem(SHORTCUTS_STORAGE_KEY, serializeShortcutState(shortcutState)); } catch { /* ignore */ }
+  updateShortcutLabels();
+}
+function shortcutKeyOf(actionId) { return shortcutState.bindings[actionId] || ''; }
+function shortcutText(actionId) { return comboLabel(shortcutKeyOf(actionId)) || '未设置'; }
+function updateShortcutLabels() {
+  try {
+    if (els.btnSwapWin) els.btnSwapWin.title = `和参考窗口交换显示（${shortcutText('switch-window')}）：把本窗口与参考窗口正在看的图谱 / 节点互换（只有一个参考窗口时直接交换；有多个时弹出选择）`;
+    if (els.searchInput) els.searchInput.placeholder = `搜索 Weave  ${shortcutText('global-search')}`;
+    if (els.btnRefLinkHost) els.btnRefLinkHost.title = `跨窗口建链（${shortcutText('link-window')}）：默认和主窗口建链；右侧 ▾ 可选择其它窗口。只有一种可能时直接建立，多种可能时弹出确认条`;
+    if (els.btnReadMode) {
+      const base = state?.readingMode ? '退出阅读模式：恢复右侧节点面板与编辑控件' : '阅读模式：收起右侧节点面板与编辑控件（拖动 / 缩放手柄 / 文字编辑），只保留跳转、搜索、展开折叠、书签；再点一次退出';
+      els.btnReadMode.title = `${base}（${shortcutText('toggle-reading')}）`;
+    }
+  } catch { /* ignore */ }
+}
+function shortcutIsTyping(e) {
+  const isField = (el) => Boolean(el && (el.tagName === 'INPUT' || el.tagName === 'TEXTAREA' || el.tagName === 'SELECT' || el.isContentEditable));
+  return isField(document.activeElement) || isField(e?.target) || Boolean(document.getElementById('input-box'));
+}
+function onShortcutKeydownCapture(e) {
+  if (e.isComposing || shortcutRecording) return;
+  const combo = comboFromEvent(e);
+  if (!combo) return;
+  const actionId = resolveActionForCombo(shortcutState.bindings, combo, SHORTCUT_ACTIONS);
+  if (!actionId) return;
+  const action = SHORTCUT_ACTIONS.find((a) => a.id === actionId);
+  if (!action) return;
+  if (shortcutIsTyping(e) && !action.allowInInput) return;
+  if (document.querySelector('.modal:not(.hidden), #linkConfirmModal, .mind-elixir-menu') && !action.allowInModal) return;
+  e.preventDefault();
+  e.stopPropagation();
+  e.stopImmediatePropagation();
+  try {
+    const ret = action.run(e);
+    if (ret && typeof ret.catch === 'function') ret.catch((err) => toast('快捷键执行失败：' + (err?.message || err), 2800));
+  } catch (err) {
+    toast('快捷键执行失败：' + (err?.message || err), 2800);
+  }
+}
+function onShortcutRecordKey(e) {
+  if (!shortcutRecording) return;
+  e.preventDefault();
+  e.stopPropagation();
+  e.stopImmediatePropagation();
+  const actionId = shortcutRecording.actionId;
+  if (e.key === 'Escape') { shortcutRecording = null; renderShortcutModal(); return; }
+  if ((e.key === 'Backspace' || e.key === 'Delete') && !e.ctrlKey && !e.altKey && !e.metaKey && !e.shiftKey) {
+    shortcutRecording = null;
+    applyShortcutBinding(actionId, '');
+    renderShortcutModal();
+    return;
+  }
+  if (isModifierKey(e.key)) return; // 只按了修饰键：继续等主键
+  const combo = comboFromEvent(e);
+  if (!combo) return;
+  shortcutRecording = null;
+  applyShortcutBinding(actionId, combo);
+  if (shortcutModalEl) renderShortcutModal();
+}
+function applyShortcutBinding(actionId, combo) {
+  const action = SHORTCUT_ACTIONS.find((a) => a.id === actionId);
+  if (!action) return false;
+  const norm = combo ? normalizeCombo(combo) : '';
+  if (combo && !norm) { toast('这个按键不能用作快捷键', 2200); return false; }
+  const conflictId = norm ? findConflict(shortcutState.bindings, actionId, norm, SHORTCUT_ACTIONS) : '';
+  if (conflictId) {
+    const other = SHORTCUT_ACTIONS.find((a) => a.id === conflictId);
+    toast(`「${norm}」已经分配给「${other?.label || conflictId}」了：先改掉那一个，或换一个组合键`, 3400);
+    return false;
+  }
+  shortcutState.bindings = { ...shortcutState.bindings, [actionId]: norm };
+  const isDefault = sameBindings(shortcutState.bindings, defaultBindings(SHORTCUT_ACTIONS), SHORTCUT_ACTIONS);
+  shortcutState.activePreset = isDefault ? DEFAULT_PRESET_NAME : '';
+  persistShortcuts();
+  return true;
+}
+function applyShortcutPreset(name) {
+  if (name === DEFAULT_PRESET_NAME) {
+    shortcutState.bindings = defaultBindings(SHORTCUT_ACTIONS);
+  } else if (shortcutState.presets[name]) {
+    shortcutState.bindings = sanitizeBindings(shortcutState.presets[name], SHORTCUT_ACTIONS);
+  } else {
+    return;
+  }
+  shortcutState.activePreset = name;
+  persistShortcuts();
+  if (shortcutModalEl) renderShortcutModal();
+  toast(`已应用快捷键方案「${name}」`, 2200);
+}
+function resetAllShortcuts() {
+  shortcutState.bindings = defaultBindings(SHORTCUT_ACTIONS);
+  shortcutState.activePreset = DEFAULT_PRESET_NAME;
+  shortcutRecording = null;
+  persistShortcuts();
+  if (shortcutModalEl) renderShortcutModal();
+  toast('已恢复默认快捷键', 2200);
+}
+async function saveShortcutPreset() {
+  if (shortcutModalEl) shortcutModalEl.classList.add('hidden');
+  let name = null;
+  try {
+    name = await libAskText({
+      title: '保存快捷键预设',
+      label: '预设名称（同名会覆盖）',
+      value: '',
+      placeholder: '例如：我的常用 / 笔记本',
+      hint: '保存当前所有动作的按键分配；之后可在「快捷键设置」的预设列表里一键应用或删除。',
+      okText: '保存预设',
+    });
+  } finally {
+    if (shortcutModalEl) { shortcutModalEl.classList.remove('hidden'); renderShortcutModal(); }
+  }
+  if (name === null) return;
+  const nm = String(name).trim().slice(0, 24);
+  if (!nm) { toast('预设名称不能为空', 2200); return; }
+  if (nm === DEFAULT_PRESET_NAME) { toast('「默认方案」不能覆盖，换一个名字', 2600); return; }
+  shortcutState.presets = { ...shortcutState.presets, [nm]: { ...shortcutState.bindings } };
+  shortcutState.activePreset = nm;
+  persistShortcuts();
+  if (shortcutModalEl) renderShortcutModal();
+  toast(`已保存快捷键预设「${nm}」`, 2400);
+}
+function deleteShortcutPreset(name) {
+  if (!shortcutState.presets[name]) return;
+  const next = { ...shortcutState.presets };
+  delete next[name];
+  shortcutState.presets = next;
+  if (shortcutState.activePreset === name) {
+    shortcutState.activePreset = sameBindings(shortcutState.bindings, defaultBindings(SHORTCUT_ACTIONS), SHORTCUT_ACTIONS) ? DEFAULT_PRESET_NAME : '';
+  }
+  persistShortcuts();
+  if (shortcutModalEl) renderShortcutModal();
+  toast(`已删除快捷键预设「${name}」`, 2200);
+}
+function closeShortcutModal() {
+  shortcutRecording = null;
+  if (shortcutModalCleanup) { try { shortcutModalCleanup(); } catch { /* ignore */ } shortcutModalCleanup = null; }
+  if (shortcutModalEl) { try { shortcutModalEl.remove(); } catch { /* ignore */ } shortcutModalEl = null; }
+}
+function renderShortcutModal() {
+  if (!shortcutModalEl) return;
+  const box = shortcutModalEl.querySelector('.sc-box');
+  if (!box) return;
+  box.innerHTML = '';
+  const head = make('div', 'sc-head');
+  const title = make('div', 'sc-title', '快捷键设置');
+  head.appendChild(title);
+  const closeBtn = make('button', 'icon-btn', '×');
+  closeBtn.type = 'button'; closeBtn.title = '关闭（Esc）';
+  closeBtn.addEventListener('click', closeShortcutModal);
+  head.appendChild(closeBtn);
+  box.appendChild(head);
+
+  const top = make('div', 'sc-top');
+  const activeLabel = make('div', 'sc-active');
+  activeLabel.dataset.role = 'active-preset';
+  activeLabel.append('当前方案：');
+  activeLabel.appendChild(make('b', '', shortcutState.activePreset || '自定义'));
+  top.appendChild(activeLabel);
+  const savePresetBtn = make('button', 'btn', '＋ 保存为预设…');
+  savePresetBtn.type = 'button'; savePresetBtn.id = 'scSavePreset';
+  savePresetBtn.title = '把当前所有按键分配存成一个命名预设（以后一键切回）';
+  savePresetBtn.addEventListener('click', () => { shortcutRecording = null; saveShortcutPreset().catch((err) => toast('保存预设失败：' + (err?.message || err), 2800)); });
+  top.appendChild(savePresetBtn);
+  const resetBtn = make('button', 'btn', '恢复默认');
+  resetBtn.type = 'button'; resetBtn.id = 'scResetAll';
+  resetBtn.title = '把所有动作恢复成默认快捷键';
+  resetBtn.addEventListener('click', () => resetAllShortcuts());
+  top.appendChild(resetBtn);
+  box.appendChild(top);
+
+  const scroll = make('div', 'sc-scroll');
+  for (const group of SHORTCUT_GROUP_ORDER) {
+    const actions = SHORTCUT_ACTIONS.filter((a) => a.group === group);
+    if (!actions.length) continue;
+    scroll.appendChild(make('div', 'sc-group-title', group));
+    for (const action of actions) {
+      const row = make('div', 'sc-row');
+      row.dataset.actionId = action.id;
+      const main = make('div', 'sc-row-main');
+      main.appendChild(make('span', 'sc-row-label', action.label));
+      main.appendChild(make('span', 'sc-row-desc', action.desc + `（默认：${action.defaultKey}）`));
+      row.appendChild(main);
+      const recording = shortcutRecording?.actionId === action.id;
+      const keyBtn = make('button', 'sc-key-btn' + (recording ? ' recording' : '') + (!shortcutKeyOf(action.id) && !recording ? ' unbound' : ''), recording ? '按下新快捷键…' : (shortcutKeyOf(action.id) || '未设置'));
+      keyBtn.type = 'button';
+      keyBtn.dataset.actionId = action.id;
+      keyBtn.title = recording ? '按下新的组合键（Esc 取消，Backspace 清除绑定）' : '点击后按下新的组合键（可与 Ctrl / Alt / Shift 组合）';
+      keyBtn.addEventListener('click', () => {
+        shortcutRecording = { actionId: action.id };
+        renderShortcutModal();
+      });
+      row.appendChild(keyBtn);
+      const clearBtn = make('button', 'sc-mini', '×');
+      clearBtn.type = 'button';
+      clearBtn.dataset.clearAction = action.id;
+      clearBtn.title = '清除这个动作的快捷键（不分配按键）';
+      clearBtn.disabled = !shortcutKeyOf(action.id);
+      clearBtn.addEventListener('click', () => {
+        shortcutRecording = null;
+        applyShortcutBinding(action.id, '');
+        renderShortcutModal();
+      });
+      row.appendChild(clearBtn);
+      const defBtn = make('button', 'sc-mini', '↺');
+      defBtn.type = 'button';
+      defBtn.dataset.resetAction = action.id;
+      defBtn.title = `恢复这个动作的默认快捷键（${action.defaultKey}）`;
+      defBtn.disabled = shortcutKeyOf(action.id) === normalizeCombo(action.defaultKey);
+      defBtn.addEventListener('click', () => {
+        shortcutRecording = null;
+        const def = normalizeCombo(action.defaultKey);
+        if (def) {
+          const conflictId = findConflict(shortcutState.bindings, action.id, def, SHORTCUT_ACTIONS);
+          if (conflictId) {
+            const other = SHORTCUT_ACTIONS.find((a) => a.id === conflictId);
+            toast(`默认键「${def}」当前被「${other?.label || conflictId}」占用：先改掉那个动作`, 3200);
+            return;
+          }
+        }
+        applyShortcutBinding(action.id, action.defaultKey || '');
+        renderShortcutModal();
+      });
+      row.appendChild(defBtn);
+      scroll.appendChild(row);
+    }
+  }
+  box.appendChild(scroll);
+
+  const presetsBox = make('div', 'sc-presets');
+  presetsBox.appendChild(make('div', 'sc-presets-title', '预设方案（保存当前按键分配，之后一键应用；所有窗口实时同步）'));
+  const presetNames = [DEFAULT_PRESET_NAME, ...Object.keys(shortcutState.presets || {})];
+  for (const name of presetNames) {
+    const row = make('div', 'sc-preset' + (shortcutState.activePreset === name ? ' is-active' : ''));
+    row.dataset.presetName = name;
+    row.appendChild(make('span', 'sc-preset-name', name));
+    if (shortcutState.activePreset === name) row.appendChild(make('span', 'sc-preset-badge', '使用中'));
+    const applyBtn = make('button', 'btn', shortcutState.activePreset === name ? '重新应用' : '应用');
+    applyBtn.type = 'button';
+    applyBtn.dataset.applyPreset = name;
+    applyBtn.addEventListener('click', () => { shortcutRecording = null; applyShortcutPreset(name); });
+    row.appendChild(applyBtn);
+    if (name !== DEFAULT_PRESET_NAME) {
+      const delBtn = make('button', 'btn', '删除');
+      delBtn.type = 'button';
+      delBtn.dataset.deletePreset = name;
+      delBtn.addEventListener('click', () => { shortcutRecording = null; deleteShortcutPreset(name); });
+      row.appendChild(delBtn);
+    }
+    presetsBox.appendChild(row);
+  }
+  box.appendChild(presetsBox);
+
+  const foot = make('div', 'sc-foot');
+  foot.appendChild(make('div', 'sc-hint', shortcutRecording
+    ? `正在录制「${SHORTCUT_ACTIONS.find((a) => a.id === shortcutRecording.actionId)?.label || ''}」：按下新组合键（Esc 取消 · Backspace 清除）`
+    : '点按键按钮后按下新组合键即可修改；冲突会被拦下并提示。Esc 关闭。'));
+  const doneBtn = make('button', 'btn primary', '完成');
+  doneBtn.type = 'button';
+  doneBtn.id = 'scDone';
+  doneBtn.addEventListener('click', closeShortcutModal);
+  foot.appendChild(doneBtn);
+  box.appendChild(foot);
+}
+function openShortcutModal() {
+  closeShortcutModal();
+  const modal = make('div', 'modal');
+  modal.id = 'shortcutModal';
+  const box = make('div', 'modal-box sc-box');
+  modal.appendChild(box);
+  document.body.appendChild(modal);
+  shortcutModalEl = modal;
+  const onKey = (e) => {
+    if (e.key === 'Escape' && !shortcutRecording) { e.preventDefault(); e.stopPropagation(); closeShortcutModal(); }
+  };
+  document.addEventListener('keydown', onKey, true);
+  modal.addEventListener('pointerdown', (e) => { if (e.target === modal) closeShortcutModal(); });
+  shortcutModalCleanup = () => document.removeEventListener('keydown', onKey, true);
+  shortcutState.bindings = sanitizeBindings(shortcutState.bindings, SHORTCUT_ACTIONS);
+  renderShortcutModal();
+}
+function setupShortcutSettingsUI() {
+  window.addEventListener('keydown', onShortcutRecordKey, true);
+  window.addEventListener('keydown', onShortcutKeydownCapture, true);
+}
+
 async function boot() {
   if (IS_DOCWIN) document.body.classList.add('docwin-mode');
+  initWindowLetter();
+  setupWindowLetterSync();
+  initShortcuts();
   initRefModeUI();
   initHoverTips();
   bindEvents();
@@ -17542,6 +18768,7 @@ async function boot() {
   initDock();
   setupPromptModal();
   setupWindowChannel();
+  setupTextSelectionKeep();
   setupSwapWindowUI();
   setupNodePreviewHover();
   setupReadingModeUI();
@@ -17568,6 +18795,8 @@ async function boot() {
   setupMountResUI();
   setupQuickAccessUI();
   setupHelpMenuUI();
+  setupMoreMenuUI();
+  setupShortcutSettingsUI();
   setupMapItemMenuUI();
   setupSidebarUI();
   loadVaultInfo();
@@ -17598,6 +18827,7 @@ async function boot() {
       await openMap(paramMapId, { nodeId: paramNodeId || null, pushHistory: true, focus: Boolean(paramNodeId) });
     } else if (IS_REF) {
       els.mapTitle.textContent = '参考窗口';
+      updateDocumentTitle();
       els.emptyState.classList.remove('hidden');
       const titleEl = els.emptyState.querySelector('.empty-title');
       const subEl = els.emptyState.querySelector('.empty-sub');
@@ -17624,6 +18854,8 @@ async function boot() {
   window.__mindlink = {
     get state() { return state; },
     get mind() { return mind; },
+    get shortcutState() { return JSON.parse(JSON.stringify(shortcutState)); },
+    getLinkPeers: () => peerWindowInfosSync(),
     openExternally,
     activateMaterial,
     toggleInlineImgZoom,

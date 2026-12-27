@@ -204,13 +204,13 @@ try {
     assert(ir.status === 200 && Buffer.from(await ir.arrayBuffer()).equals(Buffer.from(pngBytes)), '粘贴图片内容不符');
     return `带图节点 + 子节点已粘贴（${pasted.image.width}x${pasted.image.height}）`;
   });
-  await step('DT6', '桌面版内置 帮助 ▾ / 新手指引 guide.html / 使用说明 /help（Windows 版）与新版星空图谱数据接口', async () => {
+  await step('DT6', '桌面版内置 更多 ▾（帮助 / 快捷键设置 / 布局拼窗） / 新手指引 guide.html / 使用说明 /help（Windows 版）与新版星空图谱数据接口', async () => {
     const info = await page.evaluate(async () => {
       const help = await fetch('/help').then((r) => r.text());
       const guide = await fetch('/static/guide.html').then((r) => r.text());
       const dom = await fetch('/api/graph?scope=domains').then((r) => r.json());
       const gpage = await fetch('/graph').then((r) => r.text());
-      const btn = document.getElementById('btnHelpWin')?.textContent?.trim() || '';
+      const btn = document.getElementById('btnMore')?.textContent?.trim() || '';
       return {
         btn,
         helpOk: /Weave 使用说明/.test(help) && /双链图谱/.test(help) && /Windows 桌面版/.test(help) && !/网页版/.test(help) && help.length > 5000,
@@ -222,11 +222,11 @@ try {
         gpageOk: /id="gScope"/.test(gpage) && /graph\.js/.test(gpage),
       };
     });
-    assert(/帮助/.test(info.btn), '桌面版缺少「帮助 ▾」菜单：' + info.btn);
+    assert(/更多/.test(info.btn), '桌面版缺少「更多 ▾」菜单（帮助 / 快捷键设置 / 布局拼窗）：' + info.btn);
     assert(info.helpOk, '桌面版 /help（Windows 版使用说明）未打包或内容异常：' + JSON.stringify({ ok: info.helpOk, len: info.helpLen }));
     assert(info.guideOk, '桌面版新手指引 /static/guide.html 未打包或内容异常：' + JSON.stringify({ ok: info.guideOk, len: info.guideLen }));
     assert(info.scope === 'domains' && info.domains >= 1 && info.gpageOk, '桌面版星空图谱资源异常：' + JSON.stringify(info));
-    return `帮助 ▾ 菜单 + 新手指引 ${Math.round(info.guideLen / 1024)}KB + /help ${Math.round(info.helpLen / 1024)}KB + 领域总览 ${info.domains} 个领域`;
+    return `更多 ▾ 菜单（含帮助 / 快捷键设置 / 布局拼窗）+ 新手指引 ${Math.round(info.guideLen / 1024)}KB + /help ${Math.round(info.helpLen / 1024)}KB + 领域总览 ${info.domains} 个领域`;
   });
   await step('DT7', '桌面版独立资料窗口：视频 Shift+E / ⤢ 默认弹成真顶层 docwin 窗口（主窗口不弹面板）→ 独立窗口加书签落盘 → 「⧉ 拼入主窗口」把资料面板拼回主窗口并关闭独立窗口', async () => {
     await page.goto(`${BASE}/?mapId=${meta.id}`, { waitUntil: 'domcontentloaded' });

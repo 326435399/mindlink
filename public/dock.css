@@ -219,7 +219,7 @@ body.embed .search-scope-btn { height: 22px; padding: 0 4px; }
 }
 
 /* 嵌入面板（参考视图 / 说明 / 星空图谱 作为停靠面板时）隐藏不需要的顶栏按钮 */
-body.embed #btnOpenWin, body.embed #btnHelpWin, body.embed #btnDock, body.embed #btnTemplate,
+body.embed #btnOpenWin, body.embed #btnMore, body.embed #btnTemplate,
 body.embed #btnNewFolder, body.embed .vault-foot,
 body.embed #topbar .nav { display: none !important; }
 /* 停靠面板 / 内嵌视图顶栏很窄：不显示顶栏快捷访问（主窗口与独立参考窗仍可用） */

@@ -683,6 +683,7 @@ async function main() {
     const b = await n.boundingBox();
     await page.mouse.click(b.x + 10, b.y + b.height / 2);
     await sleep(250);
+    await page.evaluate(() => { const d = document.getElementById('nodeNote')?.closest('details'); if (d) d.open = true; });
     await page.click('#nodeNote');
     await page.keyboard.type('这是真实浏览器输入的备注：吸附与捕捉');
     await page.click('#mapTitle');
@@ -1925,7 +1926,7 @@ async function main() {
       await p.evaluate(() => window.__dock.reset());
       await sleep(500);
       // 布局菜单 + 快捷分屏
-      await p.evaluate(() => document.getElementById('btnDock').click()); await sleep(250);
+      await p.evaluate(() => document.getElementById('btnMore').click()); await sleep(250);
       const menuItems = await p.evaluate(() => [...document.querySelectorAll('.dock-menu .dm-item')].map((b) => b.textContent));
       assert(menuItems.some((t) => /保存当前布局/.test(t)) && menuItems.some((t) => /左知识图谱 · 右星空图谱/.test(t)) && menuItems.some((t) => /重置为默认布局/.test(t)), '布局菜单项缺失：' + JSON.stringify(menuItems));
       const layoutIcons = await p.evaluate(() => [...document.querySelectorAll('.dock-menu .dm-item')].map((b) => ({ icon: b.querySelector('.wi') ? getComputedStyle(b.querySelector('.wi')).backgroundImage : '', tip: b.dataset.tip || '', text: b.textContent })));
@@ -1994,17 +1995,17 @@ async function main() {
       await p.evaluate(() => window.__mindlink.openDockPanel('help')); await sleep(1000);
       sum = await p.evaluate(() => window.__dock.summary());
       assert(sum.groups.length >= 2 && sum.panels.some((x) => x.kind === 'help'), '拼入使用说明面板失败：' + JSON.stringify(sum));
-      await p.evaluate(() => document.getElementById('btnDock').click()); await sleep(250);
+      await p.evaluate(() => document.getElementById('btnMore').click()); await sleep(250);
       await p.evaluate(() => [...document.querySelectorAll('.dock-menu .dm-item')].find((b) => /保存当前布局/.test(b.textContent))?.click());
       await p.waitForFunction(() => !document.getElementById('promptModal').classList.contains('hidden'), { timeout: 3000 });
       await p.evaluate(() => { document.getElementById('promptInput').value = '带鱼屏布局'; });
       await p.evaluate(() => document.getElementById('promptOk')?.click()); await sleep(500);
       assert(await p.evaluate(() => window.__dock.listPresets().some((x) => x.name === '带鱼屏布局')), '布局未保存为命名方案');
-      await p.evaluate(() => document.getElementById('btnDock').click()); await sleep(250);
+      await p.evaluate(() => document.getElementById('btnMore').click()); await sleep(250);
       await p.evaluate(() => [...document.querySelectorAll('.dock-menu .dm-item')].find((b) => /重置为默认布局/.test(b.textContent))?.click()); await sleep(700);
       sum = await p.evaluate(() => window.__dock.summary());
       assert(sum.groups.length === 1 && sum.groups[0].tabs.length === 1 && sum.groups[0].tabs[0] === 'map' && sum.floats.length === 0 && sum.panels.length === 1, '重置布局未恢复默认（只留知识图谱）：' + JSON.stringify(sum));
-      await p.evaluate(() => document.getElementById('btnDock').click()); await sleep(250);
+      await p.evaluate(() => document.getElementById('btnMore').click()); await sleep(250);
       const presetNames = await p.evaluate(() => [...document.querySelectorAll('.dock-menu .dm-preset .dm-item')].map((b) => b.textContent));
       assert(presetNames.some((t) => /带鱼屏布局/.test(t)), '布局菜单中没有已保存方案：' + JSON.stringify(presetNames));
       await p.evaluate(() => [...document.querySelectorAll('.dock-menu .dm-preset .dm-item')].find((b) => /带鱼屏布局/.test(b.textContent))?.click()); await sleep(1100);
@@ -2027,10 +2028,10 @@ async function main() {
         frames: document.querySelectorAll('iframe.dock-frame').length,
         tabsVisible: [...document.querySelectorAll('.dock-tabs')].filter((t) => getComputedStyle(t).display !== 'none').length,
         bookmarkBarHidden: document.getElementById('bookmarkBar').classList.contains('hidden'),
-        btnDock: getComputedStyle(document.getElementById('btnDock')).display,
+        btnMore: getComputedStyle(document.getElementById('btnMore')).display,
         btnOpenWin: getComputedStyle(document.getElementById('btnOpenWin')).display,
       }));
-      assert(innerSum.embed && innerSum.panels.length === 1 && innerSum.panels[0] === 'map' && innerSum.frames === 0 && innerSum.tabsVisible === 0 && innerSum.bookmarkBarHidden && innerSum.btnDock === 'none' && innerSum.btnOpenWin === 'none',
+      assert(innerSum.embed && innerSum.panels.length === 1 && innerSum.panels[0] === 'map' && innerSum.frames === 0 && innerSum.tabsVisible === 0 && innerSum.bookmarkBarHidden && innerSum.btnMore === 'none' && innerSum.btnOpenWin === 'none',
         '停靠参考视图内不应嵌套主窗口的停靠面板（应只显示知识图谱并进入嵌入模式）：' + JSON.stringify(innerSum));
       const nestedGuard = await rf.evaluate(() => { const r = window.__mindlink.openDockPanel('ref', {}); return { blocked: r === null, panels: window.__dock.summary().panels.map((x) => x.kind) }; });
       assert(nestedGuard.blocked && nestedGuard.panels.length === 1, '参考视图内应禁止再嵌套参考视图：' + JSON.stringify(nestedGuard));
@@ -2167,7 +2168,7 @@ async function main() {
       await p.waitForFunction(() => window.__mindlink && window.__dock && document.querySelectorAll('#map .me-tpc').length >= 3, { timeout: 15000 });
       await p.evaluate(() => window.__dock.reset());
       await sleep(500);
-      await p.evaluate(() => document.getElementById('btnDock').click()); await sleep(250);
+      await p.evaluate(() => document.getElementById('btnMore').click()); await sleep(250);
       const menuTexts = await p.evaluate(() => [...document.querySelectorAll('.dock-menu .dm-item')].map((b) => b.textContent));
       const must = ['只知识图谱（默认铺满）', '左知识图谱 · 右星空图谱', '左知识图谱 · 右参考视图', '左知识图谱 · 右上资料窗口 · 右下星空图谱', '左知识图谱 · 右上资料窗口 · 右下参考视图', '左知识图谱 · 右上星空图谱 · 右下参考视图', '三栏（带鱼屏）：左知识图谱 · 中参考视图 · 右星空图谱', '资料窗口（内嵌查看窗口）'];
       const missing = must.filter((m) => !menuTexts.some((t) => t.includes(m)));
@@ -2247,7 +2248,7 @@ async function main() {
       const solo = await p.evaluate(() => window.__dock.summary());
       assert(solo.groups.length === 1 && solo.groups[0].tabs.length === 1 && solo.groups[0].tabs[0] === 'map' && solo.panels.length === 1 && solo.floats.length === 0, '只知识图谱模板未清空附加面板：' + JSON.stringify(solo));
       // 菜单「资料窗口（内嵌查看窗口）」：直接多出一个停靠的资料窗口槽位，Shift+单击图片进它
-      await p.evaluate(() => document.getElementById('btnDock').click()); await sleep(250);
+      await p.evaluate(() => document.getElementById('btnMore').click()); await sleep(250);
       await p.evaluate(() => [...document.querySelectorAll('.dock-menu .dm-item')].find((b) => /资料窗口（内嵌查看窗口）/.test(b.textContent))?.click());
       await sleep(1000);
       const slot2 = await p.evaluate(() => ({ slot: !!document.querySelector('.dock-panel .docp-slot'), kinds: window.__dock.summary().panels.map((x) => x.kind), groups: window.__dock.summary().groups.length }));
@@ -2334,7 +2335,7 @@ async function main() {
       for (let i = 0; i < 30; i++) { rf = p.frames().find((f) => f !== p.mainFrame() && f.url().includes('embed=1') && f.url().includes('ref=1')); if (rf) break; await sleep(200); }
       assert(rf, '嵌入参考视图 iframe 未加载');
       await rf.waitForFunction(() => window.__mindlink && window.__dock, { timeout: 15000 });
-      const embedBtns = await rf.evaluate(() => ({ open: getComputedStyle(document.getElementById('btnOpenWin')).display, dock: getComputedStyle(document.getElementById('btnDock')).display }));
+      const embedBtns = await rf.evaluate(() => ({ open: getComputedStyle(document.getElementById('btnOpenWin')).display, dock: getComputedStyle(document.getElementById('btnMore')).display }));
       assert(embedBtns.open === 'none' && embedBtns.dock === 'none', '嵌入视图应隐藏「窗口 ▾」「布局 ▾」按钮：' + JSON.stringify(embedBtns));
       await p.evaluate(() => window.__dock.reset());
       return '窗口菜单 3 项（参考窗/星空图谱/资料窗口）· 说明+⧉拼入 · 资料窗口浮动/停靠 · Shift+单击拼入星空图谱 · 拼入参考视图 · 新窗口星空图谱 · Esc/点外关闭 · 嵌入隐藏 OK';
@@ -2441,19 +2442,24 @@ async function main() {
       const p = await newPage(`${mutBase}/?mapId=${ids.zhishi}`);
       await p.waitForFunction(() => window.__mindlink && window.__dock && document.querySelectorAll('#map .me-tpc').length > 0, { timeout: 15000 });
       await p.evaluate(() => window.__dock.reset()); await sleep(500);
-      // 顶栏：帮助 ▾ 取代单独「说明」按钮
-      const top = await p.evaluate(() => ({ btn: document.getElementById('btnHelpWin')?.textContent?.trim(), old: !!document.getElementById('btnHelp'), order: [...document.querySelectorAll('#topbar .actions .btn:not(.hidden)')].map((b) => b.textContent.trim()).filter((t) => !/新建|导入|打开|另存|导出/.test(t)) }));
-      assert(top.btn === '帮助 ▾' && !top.old, '顶栏应为「帮助 ▾」菜单（旧「说明」按钮移除）：' + JSON.stringify(top));
-      await p.click('#btnHelpWin'); await sleep(250);
-      const menu = await p.evaluate(() => ({
-        open: !!document.querySelector('.help-menu'),
-        rows: [...document.querySelectorAll('.help-menu .wm-row')].map((r) => ({ kind: r.dataset.kind, label: r.querySelector('.wm-label')?.textContent || '', desc: r.querySelector('.wm-main')?.dataset.tip || '', visibleDesc: Boolean(r.querySelector('.wm-desc')), dock: r.querySelector('.wm-dock')?.textContent || '' })),
+      // 顶栏：默认只留核心入口，帮助 / 布局收进「更多 ▾」菜单（旧 帮助 / 布局 / 切换窗口 按钮移除）
+      const top = await p.evaluate(() => ({
+        btn: document.getElementById('btnMore')?.textContent?.trim(), old: !!document.getElementById('btnHelp') || !!document.getElementById('btnHelpWin') || !!document.getElementById('btnDock') || !!document.getElementById('btnSwapWin'),
+        order: [...document.querySelectorAll('#topbar .actions .btn:not(.hidden)')].map((b) => b.textContent.trim()).filter((t) => !/新建|导入|打开|另存|导出/.test(t)),
       }));
-      assert(menu.open && menu.rows.length === 2 && menu.rows[0].kind === 'guide' && /新手指引（F1）/.test(menu.rows[0].label) && menu.rows[1].kind === 'help' && /使用说明/.test(menu.rows[1].label) && menu.rows.every((r) => /拼入/.test(r.dock) && r.desc && !r.visibleDesc), '帮助菜单应含 新手指引 / 使用说明（带拼入按钮与悬停说明）：' + JSON.stringify(menu));
+      assert(/更多/.test(top.btn) && !top.old, '顶栏应把帮助/布局收进「更多 ▾」菜单（旧按钮移除）：' + JSON.stringify(top));
+      await p.click('#btnMore'); await sleep(250);
+      const menu = await p.evaluate(() => ({
+        open: !!document.querySelector('.more-menu'),
+        rows: [...document.querySelectorAll('.more-menu .wm-row')].map((r) => ({ kind: r.querySelector('.wm-main')?.id?.replace('hm-', '') || '', label: r.querySelector('.wm-label')?.textContent || '', desc: r.querySelector('.wm-main')?.dataset.tip || '', visibleDesc: Boolean(r.querySelector('.wm-desc')), dock: r.querySelector('.wm-dock')?.textContent || '' })),
+        shortcuts: !!document.querySelector('#hm-shortcuts'),
+        dockItems: document.querySelectorAll('.more-menu .dm-item').length,
+      }));
+      assert(menu.open && menu.rows.length === 2 && menu.rows[0].kind === 'guide' && /新手指引（F1）/.test(menu.rows[0].label) && menu.rows[1].kind === 'help' && /使用说明/.test(menu.rows[1].label) && menu.rows.every((r) => /拼入/.test(r.dock) && r.desc && !r.visibleDesc) && menu.shortcuts && menu.dockItems > 6, '「更多」菜单应含 新手指引 / 使用说明（带拼入按钮与悬停说明）+ 快捷键设置 + 布局拼窗：' + JSON.stringify(menu));
       await p.keyboard.press('Escape'); await sleep(200);
-      assert(await p.evaluate(() => !document.querySelector('.help-menu')), 'Esc 未关闭帮助菜单');
+      assert(await p.evaluate(() => !document.querySelector('.more-menu')), 'Esc 未关闭更多菜单');
       // 帮助 → 新手指引 · ⧉ 拼入 = 主窗口里作为面板打开
-      await p.click('#btnHelpWin'); await sleep(220);
+      await p.click('#btnMore'); await sleep(220);
       const gbox = await p.evaluate(() => { const r = document.querySelector('#hm-guide-dock').getBoundingClientRect(); return { x: r.left + r.width / 2, y: r.top + r.height / 2 }; });
       await p.mouse.click(gbox.x, gbox.y); await sleep(800);
       let gfr = null;
@@ -2509,20 +2515,20 @@ async function main() {
       await p.evaluate(() => window.__dock.reset()); await sleep(450);
       // 帮助菜单：单击「新手指引」= 独立指引窗口；单击「使用说明」= /help 窗口；⧉ 拼入 使用说明 = 停靠说明面板
       const beforePages = (await browser.pages()).length;
-      await p.click('#btnHelpWin'); await sleep(220);
+      await p.click('#btnMore'); await sleep(220);
       await p.click('#hm-guide'); await sleep(700);
       let gwin = null;
       for (let i = 0; i < 30; i++) { gwin = (await browser.pages()).find((q) => q !== p && /\/static\/guide\.html/.test(q.url())); if (gwin) break; await sleep(200); }
       assert(gwin && (await browser.pages()).length === beforePages + 1, '帮助菜单「新手指引」单击未打开独立指引窗口');
       await gwin.close();
       await p.bringToFront();
-      await p.click('#btnHelpWin'); await sleep(220);
+      await p.click('#btnMore'); await sleep(220);
       await p.click('#hm-help-dock'); await sleep(1000);
       let hfr = null;
       for (let i = 0; i < 30; i++) { hfr = p.frames().find((f) => f !== p.mainFrame() && /\/help/.test(f.url())); if (hfr) break; await sleep(200); }
       assert(hfr && await p.evaluate(() => window.__dock.summary().panels.some((x) => x.kind === 'help')), '帮助菜单「使用说明 · ⧉ 拼入」未停靠为说明面板');
       await p.bringToFront();
-      await p.click('#btnHelpWin'); await sleep(220);
+      await p.click('#btnMore'); await sleep(220);
       await p.click('#hm-help'); await sleep(800);
       let hwin = null;
       for (let i = 0; i < 30; i++) { hwin = (await browser.pages()).find((q) => q !== p && /\/help$/.test(new URL(q.url()).pathname)); if (hwin) break; await sleep(200); }
@@ -3419,6 +3425,7 @@ async function main() {
       assert(tagState.chips.includes('#新标签') && tagState.tagDom.includes('新标签'), '标签未加到面板 / 节点 DOM：' + JSON.stringify(tagState));
 
       // 编辑别名：逗号分隔一次加两个
+      await p.evaluate(() => { const d = document.getElementById('nodeAliasInput')?.closest('details'); if (d) d.open = true; });
       await p.click('#nodeAliasInput');
       await p.type('#nodeAliasInput', '别名甲, 别名乙');
       await p.keyboard.press('Enter');
@@ -3805,7 +3812,7 @@ async function main() {
         const dt = new DataTransfer(); dt.items.add(file);
         document.dispatchEvent(new ClipboardEvent('paste', { clipboardData: dt, bubbles: true, cancelable: true }));
         await new Promise((r) => setTimeout(r, 1300));
-        return { toast: document.getElementById('toast')?.textContent || '', imgBox: document.getElementById('nodeImageBox')?.innerText || '' };
+        return { toast: document.getElementById('toast')?.textContent || '', imgBox: document.getElementById('nodeImageBox')?.textContent || '' };
       });
       assert(/已嵌入图片/.test(pasted.toast) && /64×48/.test(pasted.imgBox), '粘贴截图到子节点失败：' + JSON.stringify(pasted));
       // 编辑节点标题（#input-box）时粘贴截图也能贴进该节点
@@ -3821,7 +3828,7 @@ async function main() {
         const dt = new DataTransfer(); dt.items.add(new File([blob], 'shot2.png', { type: 'image/png' }));
         (document.getElementById('input-box') || document).dispatchEvent(new ClipboardEvent('paste', { clipboardData: dt, bubbles: true, cancelable: true }));
         await new Promise((r) => setTimeout(r, 1300));
-        return { hasInput, inputAfter: Boolean(document.getElementById('input-box')), imgBox: document.getElementById('nodeImageBox')?.innerText || '' };
+        return { hasInput, inputAfter: Boolean(document.getElementById('input-box')), imgBox: document.getElementById('nodeImageBox')?.textContent || '' };
       });
       assert(editPasted.hasInput && !editPasted.inputAfter && /40×30/.test(editPasted.imgBox), '编辑标题时粘贴截图失败：' + JSON.stringify(editPasted));
       await sleep(500);
@@ -4463,6 +4470,7 @@ async function main() {
       assert(JSON.stringify(rec.data.nodeData.children.find((n) => n.id === 'bc').iconTags) === JSON.stringify(['ask']), '移除标签未落盘：' + JSON.stringify(rec.data.nodeData.children.find((n) => n.id === 'bc').iconTags));
 
       await clickNodeText('bb');
+      await p.evaluate(() => { const d = document.getElementById('nodeBadges')?.closest('details'); if (d) d.open = true; });
       const panel = await p.evaluate(() => ({
         text: document.getElementById('nodeBadges')?.innerText || '',
         imgs: [...document.querySelectorAll('#nodeBadges img')].map((i) => i.getAttribute('src')),
@@ -4756,7 +4764,7 @@ async function main() {
       await noGlyphs(p, '主窗口默认界面');
       // 1) 五个顶栏菜单：每个可见菜单都打开，每行按钮都要有 .wi 图标，且不含旧 emoji
       const menuCounts = {};
-      for (const [btn, name] of [['#btnFile', '文件'], ['#btnTemplate', '模板'], ['#btnOpenWin', '窗口'], ['#btnHelpWin', '帮助'], ['#btnDock', '布局']]) {
+      for (const [btn, name] of [['#btnFile', '文件'], ['#btnTemplate', '模板'], ['#btnOpenWin', '窗口'], ['#btnMore', '更多（帮助+布局）']]) {
         await p.click(btn); await sleep(380);
         const m = await p.evaluate(() => {
           const v = (el) => { const r = el.getBoundingClientRect(); const st = getComputedStyle(el); return r.width > 0 && r.height > 0 && st.display !== 'none' && st.visibility !== 'hidden' && st.opacity !== '0'; };
@@ -4909,6 +4917,7 @@ async function main() {
       const cardCenter = (name) => p.evaluate((nm) => { const c = [...document.querySelectorAll('#map .ml-folder-card')].find((x) => (x.textContent || '').includes(nm)); if (!c) return null; const r = c.getBoundingClientRect(); return { x: r.left + r.width / 2, y: r.top + r.height / 2 }; }, name);
 
       // 1) 添加第一个文件夹资源：右侧「＋ 文件夹位置」→ 弹窗 → 路径 + 名称 → 落盘
+      await p.evaluate(() => { const d = document.getElementById('btnAddFolder')?.closest('details'); if (d) d.open = true; });
       await p.click('#btnAddFolder');
       await waitModal(true);
       assert((await p.$eval('#folderModalTitle', (e) => e.textContent.trim())) === '添加文件夹位置', '添加弹窗标题不对');
@@ -4973,6 +4982,7 @@ async function main() {
 
       // 6) 同一节点再加第二个文件夹（dirC「素材库」）：两张卡片 + 右侧两行
       await sleep(300);
+      await p.evaluate(() => { const d = document.getElementById('btnAddFolder')?.closest('details'); if (d) d.open = true; });
       await p.click('#btnAddFolder');
       await waitModal(true);
       await setFolderForm(dirC, '素材库');
@@ -5987,6 +5997,7 @@ async function main() {
       const readToast = () => p.evaluate(() => (document.querySelector('.toast')?.textContent || document.querySelector('#toast')?.textContent || '').trim());
 
       // 1) 添加弹窗：校验非法协议（本地校验，弹窗保持），再填「名称 + 不带协议网址」→ 自动补 https:// 并落盘
+      await p.evaluate(() => { const d = document.getElementById('btnAddWebLink')?.closest('details'); if (d) d.open = true; });
       await p.click('#btnAddWebLink');
       await waitLinkModal(true);
       assert((await p.$eval('#linkModalTitle', (e) => e.textContent.trim())) === '添加网页链接', '添加网页链接弹窗标题不对');
@@ -6070,6 +6081,7 @@ async function main() {
       assert(ci2 && ci2.meta === '网页链接 · ' + url3 && ci2.title.includes(url3), '编辑后卡片与右侧行应显示新网址：' + JSON.stringify(ci2));
 
       // 6) 添加第二条（不填名称）：默认显示域名；同节点支持多个网页链接
+      await p.evaluate(() => { const d = document.getElementById('btnAddWebLink')?.closest('details'); if (d) d.open = true; });
       await p.click('#btnAddWebLink');
       await waitLinkModal(true);
       await setLinkForm('', `docs.example.net/guide/${tok}`);
@@ -7164,13 +7176,15 @@ async function main() {
       await p.reload({ waitUntil: 'domcontentloaded' });
       await p.waitForFunction(() => window.MindLinkHost && document.querySelectorAll('#map .me-tpc').length === 3, { timeout: 15000, polling: 100 });
       await sleep(500);
-      // 0) 按钮位置：紧跟「文件」按钮；参考窗里也可见
+      // 0) 「切换窗口」收进「窗口 ▾」菜单（默认顶栏不再单列按钮）；参考窗里也可见
+      await p.evaluate(() => document.getElementById('btnOpenWin').click());
+      await sleep(180);
       const btnInfo = await p.evaluate(() => ({
-        exists: Boolean(document.getElementById('btnSwapWin')),
-        afterFile: document.getElementById('btnFile')?.nextElementSibling?.id === 'btnSwapWin',
-        text: (document.getElementById('btnSwapWin')?.textContent || '').trim(),
+        old: Boolean(document.getElementById('btnSwapWin')),
+        item: document.getElementById('wm-switch')?.textContent || '',
       }));
-      assert(btnInfo.exists && btnInfo.afterFile && /切换窗口/.test(btnInfo.text), '「切换窗口」按钮不在「文件」旁边：' + JSON.stringify(btnInfo));
+      assert(!btnInfo.old && /切换窗口/.test(btnInfo.item), '「切换窗口」应在「窗口 ▾」菜单里（旧独立按钮移除）：' + JSON.stringify(btnInfo));
+      await p.keyboard.press('Escape'); await sleep(150);
       // 主窗口选中 A 节点
       await p.evaluate(() => { const t = [...document.querySelectorAll('#map .me-tpc')].find((el) => el.nodeObj?.id === 'swa'); window.__mindlink.mind.selectNode(t, false); });
       await sleep(120);
@@ -7178,10 +7192,15 @@ async function main() {
       await r1.goto(`${mutBase}/?ref=1&mapId=${mapB.id}&nodeId=swb`, { waitUntil: 'domcontentloaded' });
       await r1.waitForFunction(() => window.MindLinkHost && document.querySelectorAll('#map .me-tpc').length === 3, { timeout: 15000 });
       await sleep(600);
-      const r1Btn = await r1.evaluate(() => ({ exists: Boolean(document.getElementById('btnSwapWin')), hidden: document.getElementById('btnSwapWin')?.classList.contains('hidden') }));
-      assert(r1Btn.exists && !r1Btn.hidden, '参考窗口里没有「切换窗口」按钮：' + JSON.stringify(r1Btn));
+      await r1.evaluate(() => document.getElementById('btnOpenWin').click());
+      await sleep(180);
+      const r1Btn = await r1.evaluate(() => ({ item: document.getElementById('wm-switch')?.textContent || '', moreRef: Boolean(document.getElementById('wm-rename-win')) }));
+      assert(/切换窗口/.test(r1Btn.item) && r1Btn.moreRef, '参考窗口的「窗口 ▾」菜单里没有切换窗口 / 命名窗口：' + JSON.stringify(r1Btn));
+      await r1.keyboard.press('Escape'); await sleep(150);
       // 1) 只有一个参考窗：点击 → 直接交换（不弹选择框）
-      await p.evaluate(() => document.getElementById('btnSwapWin').click());
+      await p.evaluate(() => document.getElementById('btnOpenWin').click());
+      await sleep(160);
+      await p.evaluate(() => document.getElementById('wm-switch').click());
       await p.waitForFunction((mid) => window.__mindlink.state.currentMapId === mid, { timeout: 12000, polling: 100 }, mapB.id);
       await r1.waitForFunction((mid) => window.__mindlink.state.currentMapId === mid, { timeout: 12000, polling: 100 }, mapA.id);
       await sleep(300);
@@ -7194,7 +7213,9 @@ async function main() {
       await r2.goto(`${mutBase}/?ref=1&mapId=${mapC.id}&nodeId=swc`, { waitUntil: 'domcontentloaded' });
       await r2.waitForFunction(() => window.MindLinkHost && document.querySelectorAll('#map .me-tpc').length === 2, { timeout: 15000 });
       await sleep(600);
-      await p.evaluate(() => document.getElementById('btnSwapWin').click());
+      await p.evaluate(() => document.getElementById('btnOpenWin').click());
+      await sleep(160);
+      await p.evaluate(() => document.getElementById('wm-switch').click());
       await p.waitForFunction(() => !document.getElementById('swapModal').classList.contains('hidden'), { timeout: 8000, polling: 100 });
       const chooser = await p.evaluate(() => ({
         items: [...document.querySelectorAll('#swapList .swap-item')].map((b) => ({ role: b.dataset.role, text: (b.textContent || '').replace(/\s+/g, ' ').trim() })),
@@ -7490,7 +7511,7 @@ async function main() {
       const r1 = await selRightPoint(pA);
       assert(r1, '主窗口选区丢失');
       const m1 = await openRich(pA, r1.x, r1.y);
-      assert(m1.peers.some((t) => /链接到参考窗口「目标节点B」/.test(t)) && m1.hasPeerIcon, '右键菜单未列出参考窗口选中的节点：' + JSON.stringify(m1));
+      assert(m1.peers.some((t) => /链接到\s*B 参考窗口「目标节点B」/.test(t)) && m1.hasPeerIcon, '右键菜单未列出参考窗口选中的节点（带窗口字母 B）：' + JSON.stringify(m1));
       assert(m1.items.includes('移除链接') && m1.items.includes('清除格式'), '富文本菜单缺少移除链接 / 清除格式：' + JSON.stringify(m1));
       assert(await pA.evaluate(() => document.getElementById('linkPicker') === null && document.getElementById('rmLink') === null), '旧搜索添加链接选择器应已移除');
       assert(await clickPeer(pA, '目标节点B'), '找不到「链接到参考窗口「目标节点B」」菜单项');
@@ -7537,8 +7558,8 @@ async function main() {
       const r2 = await selRightPoint(pB);
       assert(r2, '参考窗口选区丢失');
       const m2 = await openRich(pB, r2.x, r2.y);
-      assert(m2.peers.some((t) => /链接到主窗口「目标节点A」/.test(t)) && m2.hasPeerIcon, '参考窗口右键菜单未列出主窗口选中的节点：' + JSON.stringify(m2));
-      assert(await clickPeer(pB, '目标节点A'), '找不到「链接到主窗口「目标节点A」」菜单项');
+      assert(m2.peers.some((t) => /链接到\s*A 主窗口「目标节点A」/.test(t)) && m2.hasPeerIcon, '参考窗口右键菜单未列出主窗口选中的节点：' + JSON.stringify(m2));
+      assert(await clickPeer(pB, '目标节点A'), '找不到「链接到 A 主窗口「目标节点A」」菜单项');
       await pB.waitForFunction(() => {
         const el = [...document.querySelectorAll('#map .me-tpc')].find((x) => x.nodeObj?.id === 'b1');
         return [...(el?.querySelectorAll('.text .ml-ilink') || [])].some((a) => a.textContent === '参考文字B');
@@ -7595,7 +7616,7 @@ async function main() {
       assert(await dragSelect(pB, 'b1', '参考文字B') === '参考文字B', '再次拖选文字不对');
       const r4 = await selRightPoint(pB);
       const m4 = await openRich(pB, r4.x, r4.y);
-      assert(m4.peers.some((t) => /链接到主窗口「目标节点A」/.test(t)), '再次右键未列出主窗口选中节点：' + JSON.stringify(m4));
+      assert(m4.peers.some((t) => /链接到\s*A 主窗口「目标节点A」/.test(t)), '再次右键未列出主窗口选中节点：' + JSON.stringify(m4));
       assert(await clickPeer(pB, '目标节点A'), '再次点击跨窗链接项失败');
       await pollUntil(
         async () => ({ a: await nodeRecord(mapA, 'a2'), b: await nodeRecord(mapB, 'b1') }),
@@ -8059,7 +8080,7 @@ async function main() {
       const mainAfter2 = await p.evaluate(() => window.__mindlink.state.selectedNodeId);
       assert(mainAfter2 === 'wb', '主窗口选中节点应保持在原节点（不跳转）：' + mainAfter2);
       const toast2 = await p.evaluate(() => document.getElementById('toast')?.textContent || '');
-      assert(/已在参考窗口显示/.test(toast2), '单个参考窗口刷新后应有提示：' + toast2);
+      assert(/已在「B 参考窗口」显示/.test(toast2), '单个参考窗口刷新后应有提示（带窗口字母 B）：' + toast2);
       // 3) 再开第二个参考窗口 → 右键应弹出选择列表
       ref2 = await browser.newPage();
       await ref2.setViewport({ width: 1100, height: 820 });
@@ -8235,7 +8256,7 @@ async function main() {
         return {
           rows, topbar: tb, vw: innerWidth,
           brand: R('#brand'), nav: R('.nav'), title: R('#mapTitle'), search: R('.search-wrap'), saveStatus: R('#saveStatus'), save: R('#btnSave'), scopeBtn: R('#searchScopeBtn'),
-          quick: R('#quickBar'), file: R('#btnFile'), swap: R('#btnSwapWin'), template: R('#btnTemplate'), openWin: R('#btnOpenWin'), help: R('#btnHelpWin'), dock: R('#btnDock'),
+          quick: R('#quickBar'), fav: R('#btnFav'), file: R('#btnFile'), template: R('#btnTemplate'), openWin: R('#btnOpenWin'), more: R('#btnMore'),
           mapTop: R('#mapPanel')?.t ?? null,
           scrollW: document.getElementById('topbar').scrollWidth, clientW: document.getElementById('topbar').clientWidth,
           countRows: rows.length,
@@ -8249,12 +8270,12 @@ async function main() {
         assert(r && Math.abs(r.y - row1Cy) < 16, `第一排缺少或未对齐 ${k}：` + JSON.stringify(r));
       }
       const row2Cy = layout.rows[1].t + layout.rows[1].h / 2;
-      for (const k of ['quick', 'file', 'swap', 'template', 'openWin', 'help', 'dock']) {
+      for (const k of ['quick', 'fav', 'file', 'template', 'openWin', 'more']) {
         const r = layout[k];
         assert(r && r.w > 0 && Math.abs(r.y - row2Cy) < 16, `第二排缺少或未对齐 ${k}：` + JSON.stringify(r));
       }
       assert(layout.scopeBtn && layout.scopeBtn.l >= layout.search.l && layout.scopeBtn.r <= layout.search.r + 1, '搜索范围按钮应在搜索框内');
-      for (const k of ['brand', 'nav', 'title', 'search', 'saveStatus', 'save', 'quick', 'dock', 'file']) {
+      for (const k of ['brand', 'nav', 'title', 'search', 'saveStatus', 'save', 'quick', 'more', 'file']) {
         const r = layout[k];
         assert(r.l >= -1 && r.r <= layout.vw + 1, `顶栏元素 ${k} 超出视口：` + JSON.stringify(r));
       }
@@ -8262,7 +8283,7 @@ async function main() {
       assert(layout.mapTop >= layout.topbar.b - 2, '画布应位于两排顶栏下方：mapTop=' + layout.mapTop + ' topbarBottom=' + layout.topbar.b);
       assert(layout.topbar.h >= 76 && layout.topbar.h <= 96, '两排顶栏高度异常：' + layout.topbar.h);
       assert(layout.save.r <= layout.vw && layout.search.r <= layout.saveStatus.l + 2, '第一排搜索与保存区布局异常');
-      return `两排顶栏 ${Math.round(layout.topbar.h)}px（${layout.rows.map((r) => Math.round(r.h)).join(' + ')}）✓ · 第一排 品牌/导航/标题/搜索/保存 ✓ · 第二排 快捷访问 + 6 个功能菜单 ✓ · 无重叠 / 无溢出 ✓`;
+      return `两排顶栏 ${Math.round(layout.topbar.h)}px（${layout.rows.map((r) => Math.round(r.h)).join(' + ')}）✓ · 第一排 品牌/导航/标题/搜索/保存 ✓ · 第二排 快捷访问 + 收藏 / 文件 / 模板 / 窗口 / 更多（帮助+布局收进更多）✓ · 无重叠 / 无溢出 ✓`;
     } finally {
       await p.close().catch(() => {});
       await mutApi('/api/maps/' + mapId, { method: 'DELETE' }).catch(() => {});
@@ -9289,7 +9310,9 @@ async function main() {
         return { x: r.left + Math.min(30, r.width / 2), y: r.top + Math.min(r.height / 2, 18) };
       }, id);
       const renameWin = async (page, name) => {
-        await page.evaluate(() => document.getElementById('btnWinName')?.click());
+        await page.evaluate(() => document.getElementById('btnOpenWin').click());
+        await sleep(160);
+        await page.evaluate(() => document.getElementById('wm-rename-win')?.click());
         await page.waitForFunction(() => !document.getElementById('libModal').classList.contains('hidden'), { timeout: 3000, polling: 100 });
         await page.evaluate((nm) => {
           const i = document.querySelector('#libModalBody input');
@@ -9297,7 +9320,7 @@ async function main() {
           i.dispatchEvent(new Event('input', { bubbles: true }));
           document.getElementById('libModalOk')?.click();
         }, name);
-        await page.waitForFunction((nm) => document.getElementById('btnWinNameText')?.textContent === nm, { timeout: 3000, polling: 100 }, name);
+        await page.waitForFunction((nm) => window.MindLinkHost?.getContext?.().name === nm, { timeout: 3000, polling: 100 }, name);
       };
       p = await browser.newPage();
       await p.setViewport({ width: 1440, height: 900 });
@@ -9312,10 +9335,16 @@ async function main() {
       await refB.goto(`${mutBase}/?ref=1&mapId=${mapId}&nodeId=wn1`, { waitUntil: 'domcontentloaded' });
       await waitUntilReady(refB, 3);
       await sleep(400);
-      const mainBtn = await p.evaluate(() => { const b = document.getElementById('btnWinName'); return { hidden: !b || b.classList.contains('hidden'), w: b?.getBoundingClientRect().width || 0 }; });
-      assert(mainBtn.hidden || mainBtn.w === 0, '主窗口不应显示参考窗口命名按钮：' + JSON.stringify(mainBtn));
-      const refBtn = await refA.evaluate(() => { const b = document.getElementById('btnWinName'); return { hidden: b?.classList.contains('hidden'), text: document.getElementById('btnWinNameText')?.textContent || '' }; });
-      assert(refBtn.hidden === false && refBtn.text === '命名窗口', '参考窗口顶栏应显示「命名窗口」按钮：' + JSON.stringify(refBtn));
+      await p.evaluate(() => document.getElementById('btnOpenWin').click());
+      await sleep(160);
+      const mainMenu = await p.evaluate(() => ({ rename: !!document.getElementById('wm-rename-win'), dock: !!document.getElementById('wm-dock-self'), oldBtn: !!document.getElementById('btnWinName') }));
+      assert(!mainMenu.rename && !mainMenu.dock && !mainMenu.oldBtn, '主窗口不应出现参考窗口的命名 / 拼入入口：' + JSON.stringify(mainMenu));
+      await p.keyboard.press('Escape'); await sleep(140);
+      await refA.evaluate(() => document.getElementById('btnOpenWin').click());
+      await sleep(160);
+      const refBtn = await refA.evaluate(() => ({ item: document.getElementById('wm-rename-win')?.textContent || '', dock: !!document.getElementById('wm-dock-self') }));
+      assert(/命名这个窗口/.test(refBtn.item) && refBtn.dock, '参考窗口的「窗口 ▾」菜单应有「命名这个窗口…」「把本窗口拼入主窗口」：' + JSON.stringify(refBtn));
+      await refA.keyboard.press('Escape'); await sleep(140);
       // 给两个参考窗口命名
       await renameWin(refA, '全览');
       await renameWin(refB, '动画梳理');
@@ -9326,8 +9355,11 @@ async function main() {
       // 刷新参考窗：window.name 保留名称
       await refA.reload({ waitUntil: 'domcontentloaded' });
       await waitUntilReady(refA, 3);
-      const afterReload = await refA.evaluate(() => ({ text: document.getElementById('btnWinNameText')?.textContent || '', title: document.getElementById('btnWinName')?.title || '', active: document.getElementById('btnWinName')?.classList.contains('active') }));
-      assert(afterReload.text === '全览' && afterReload.active && /全览/.test(afterReload.title), '刷新后窗口名称应保留：' + JSON.stringify(afterReload));
+      await refA.evaluate(() => document.getElementById('btnOpenWin').click());
+      await sleep(160);
+      const afterReload = await refA.evaluate(() => ({ name: window.MindLinkHost?.getContext?.().name || '', item: document.getElementById('wm-rename-win')?.textContent || '' }));
+      await refA.keyboard.press('Escape'); await sleep(120);
+      assert(afterReload.name === '全览' && /全览/.test(afterReload.item), '刷新后窗口名称应保留（菜单显示当前：全览）：' + JSON.stringify(afterReload));
       await p.waitForFunction(() => {
         const names = window.__mindlink.getSwapPeers().filter((x) => x.role === 'ref').map((x) => x.view?.name || '');
         return names.includes('全览') && names.includes('动画梳理');
@@ -10473,6 +10505,417 @@ async function main() {
     } finally {
       await p?.evaluate(() => { try { localStorage.removeItem('weave.readPositions.v1'); } catch { /* ignore */ } }).catch(() => {});
       await p?.close().catch(() => {});
+      await mutApi('/api/maps/' + mapId, { method: 'DELETE' }).catch(() => {});
+    }
+  });
+
+  await step('C90', '窗口标识 A/B/C 与子窗口不再变子窗口：主窗 A、参考窗按打开顺序 B/C/D（关闭释放补空位、刷新保留）；参考窗右键「在指定窗口显示」候选含主窗 A，可直接送回主窗显示（不新开子窗口、主窗外其它窗不变）', async () => {
+    for (const q of await browser.pages()) await q.close().catch(() => {});
+    const m = await mutApi('/api/maps', jsonOpt('POST', { title: '窗口标识测试图', folder: '' }));
+    const mapId = m.id;
+    let p = null, r1 = null, r2 = null, r3 = null;
+    try {
+      await mutApi('/api/maps/' + mapId, jsonOpt('PUT', {
+        title: '窗口标识测试图',
+        data: { nodeData: { id: 'wr', topic: '窗口标识根', expanded: true, children: [
+          { id: 'wn1', topic: '窗口标识甲' },
+          { id: 'wn2', topic: '窗口标识乙' },
+        ] }, direction: 1 },
+        links: {},
+      }));
+      p = await newPage(`${mutBase}/?mapId=${mapId}`);
+      await waitUntilReady(p, 3);
+      await p.evaluate(() => { try { localStorage.removeItem('weave.windowLetters.v1'); localStorage.removeItem('weave.linkTarget.v1'); localStorage.removeItem('weave.shortcuts.v1'); sessionStorage.clear(); } catch { /* ignore */ } });
+      await p.reload({ waitUntil: 'domcontentloaded' });
+      await waitUntilReady(p, 3);
+      await p.waitForFunction(() => document.getElementById('winBadgeLetter')?.textContent === 'A', { timeout: 5000, polling: 100 });
+      const pInfo = await p.evaluate(() => ({ letter: document.getElementById('winBadgeLetter')?.textContent || '', name: document.getElementById('winBadgeName')?.textContent || '', title: document.title, css: document.getElementById('winBadge')?.className || '' }));
+      assert(pInfo.letter === 'A' && /主窗口/.test(pInfo.name) && /^\[A\]/.test(pInfo.title), '主窗口应为 A 并显示徽章 / 标题前缀：' + JSON.stringify(pInfo));
+
+      r1 = await newPage(`${mutBase}/?ref=1&mapId=${mapId}&nodeId=wn1`);
+      await waitUntilReady(r1, 3);
+      await r1.waitForFunction(() => document.getElementById('winBadgeLetter')?.textContent === 'B', { timeout: 6000, polling: 100 });
+      r2 = await newPage(`${mutBase}/?ref=1&mapId=${mapId}&nodeId=wn2`);
+      await waitUntilReady(r2, 3);
+      await r2.waitForFunction(() => document.getElementById('winBadgeLetter')?.textContent === 'C', { timeout: 6000, polling: 100 });
+      const r1Info = await r1.evaluate(() => ({ letter: document.getElementById('winBadgeLetter')?.textContent || '', name: document.getElementById('winBadgeName')?.textContent || '', title: document.title }));
+      assert(r1Info.letter === 'B' && /参考窗口/.test(r1Info.name) && /^\[B\]/.test(r1Info.title), '第一个参考窗应为 B：' + JSON.stringify(r1Info));
+
+      // 参考窗 1：右键节点 → 在指定窗口显示 → 候选 = 主窗口 A + 参考窗 C（带字母）；选 A 送回主窗口显示，不新开窗口
+      await r1.bringToFront();
+      await r1.evaluate(([mid, nid]) => window.__mindlink.jumpTo(mid, nid), [mapId, 'wn1']);
+      await sleep(500);
+      const nb = await r1.evaluate(() => {
+        const el = [...document.querySelectorAll('#map .me-tpc')].find((x) => x.nodeObj?.id === 'wn1');
+        const r = el.getBoundingClientRect();
+        return { x: r.left + Math.min(24, r.width / 2), y: r.top + r.height / 2 };
+      });
+      await r1.mouse.click(nb.x, nb.y, { button: 'right' });
+      await sleep(650);
+      await r1.waitForFunction(() => { const it = document.getElementById('ml-ctx-sendref'); const me = it?.closest('.context-menu'); return !!it && !!me && !me.hidden; }, { timeout: 5000, polling: 100 });
+      await r1.evaluate(() => document.getElementById('ml-ctx-sendref').click());
+      await r1.waitForFunction(() => { const m = document.getElementById('refPickModal'); return m && !m.classList.contains('hidden') && document.querySelectorAll('#refPickList .swap-item').length === 2; }, { timeout: 6000, polling: 100 });
+      const pick = await r1.evaluate(() => [...document.querySelectorAll('#refPickList .swap-item')].map((x) => ({ letter: x.dataset.letter || '', text: (x.textContent || '').replace(/\s+/g, ' ').trim() })));
+      assert(pick.length === 2 && pick.some((x) => x.letter === 'A' && /A 主窗口/.test(x.text)) && pick.some((x) => x.letter === 'C' && /C 参考窗口/.test(x.text)), '参考窗的「在指定窗口显示」候选应包含主窗 A 与参考窗 C（带字母）：' + JSON.stringify(pick));
+      const pagesBefore = (await browser.pages()).length;
+      await r1.evaluate(() => document.querySelector('#refPickList .swap-item[data-letter="A"]')?.click());
+      await p.waitForFunction((id) => window.__mindlink?.state?.selectedNodeId === id, { timeout: 8000, polling: 100 }, 'wn1');
+      await sleep(350);
+      assert((await browser.pages()).length === pagesBefore, '参考窗选主窗 A 显示不应新开窗口（子窗口问题已修）');
+      const pAfter = await p.evaluate(() => ({ map: window.__mindlink.state.currentMapId, sel: window.__mindlink.state.selectedNodeId }));
+      assert(pAfter.map === mapId && pAfter.sel === 'wn1', '主窗口 A 应切到目标节点 wn1：' + JSON.stringify(pAfter));
+      const r2Sel = await r2.evaluate(() => window.__mindlink?.state?.selectedNodeId || '');
+      assert(r2Sel === 'wn2', '参考窗 C 不应被切走：' + r2Sel);
+      const toastR1 = await r1.evaluate(() => document.getElementById('toast')?.textContent || '');
+      assert(/已在「A 主窗口」显示/.test(toastR1), '参考窗送回主窗后的提示应带 A 主窗口：' + toastR1);
+
+      // 关闭参考窗 C → 字母释放；新开的参考窗补空位拿到 C（主窗仍 A、ref1 仍 B）
+      await r2.close(); r2 = null;
+      await sleep(600);
+      r3 = await newPage(`${mutBase}/?ref=1&mapId=${mapId}&nodeId=wn2`);
+      await waitUntilReady(r3, 3);
+      await r3.waitForFunction(() => document.getElementById('winBadgeLetter')?.textContent === 'C', { timeout: 6000, polling: 100 });
+      const pPeers = await p.evaluate(() => (window.__mindlink.getSwapPeers() || []).map((x) => ({ role: x.role, letter: x.view?.letter || '', name: x.view?.name || '' })));
+      assert(pPeers.some((x) => x.role === 'ref' && x.letter === 'B') && pPeers.some((x) => x.role === 'ref' && x.letter === 'C'), '窗口列表 / 注册表应带字母 B、C：' + JSON.stringify(pPeers));
+      return '主窗 A / 参考窗 B、C 徽章与标题 [A]/[B]/[C] ✓ · 参考窗「在指定窗口显示」候选含主窗 A + 参考窗 C（带字母）✓ · 选 A 送回主窗显示不新开窗口（主窗 wn1、C 仍 wn2）✓ · 关闭 C 后新参考窗补位 C ✓';
+    } finally {
+      for (const q of [r3, r2, r1, p]) await q?.close().catch(() => {});
+      await mutApi('/api/maps/' + mapId, { method: 'DELETE' }).catch(() => {});
+    }
+  });
+
+  await step('C91', '选区保留 + 链到窗口：主窗选中文字后切到参考窗节点，主窗选区不丢（快照 + 顶栏提示）→ 参考窗点「链到窗口」默认主窗 A，单一姿势直接建行内链接并写明谁→谁；两边都有文字时 Alt+L 弹确认条列出全部候选（含方向），点选后按所选方向建链', async () => {
+    for (const q of await browser.pages()) await q.close().catch(() => {});
+    const m = await mutApi('/api/maps', jsonOpt('POST', { title: '链到窗口测试图', folder: '' }));
+    const mapId = m.id;
+    let p = null, r1 = null;
+    try {
+      const topicA = '先把动画选项调好再调播放';
+      const topicC = '参考里的文字片段也要能当源';
+      await mutApi('/api/maps/' + mapId, jsonOpt('PUT', {
+        title: '链到窗口测试图',
+        data: { nodeData: { id: 'lr', topic: '链窗口根', expanded: true, children: [
+          { id: 'la', topic: topicA },
+          { id: 'lb', topic: '参考目标节点' },
+          { id: 'lc', topic: topicC, note: '副注' },
+        ] }, direction: 1 },
+        links: {},
+      }));
+      const selectNodeText = async (pg, nodeId, needle) => {
+        await pg.bringToFront();
+        await pg.evaluate(([mid, nid]) => window.__mindlink.jumpTo(mid, nid), [mapId, nodeId]);
+        await pg.waitForFunction((nid) => window.__mindlink?.state?.selectedNodeId === nid, { timeout: 6000, polling: 100 }, nodeId);
+        await sleep(300);
+        const got = await pg.evaluate(([nid, needle]) => {
+          const el = [...document.querySelectorAll('#map .me-tpc')].find((x) => x.nodeObj?.id === nid);
+          const textEl = el?.querySelector(':scope > .text');
+          if (!textEl) return '';
+          const walker = document.createTreeWalker(textEl, NodeFilter.SHOW_TEXT);
+          let full = ''; const nodes = []; let n;
+          while ((n = walker.nextNode())) { nodes.push({ node: n, at: full.length }); full += n.nodeValue; }
+          const start = full.indexOf(needle); if (start < 0) return '';
+          const end = start + needle.length;
+          const range = document.createRange(); let started = false, ended = false;
+          for (const it of nodes) {
+            const a = Math.max(start - it.at, 0), b = Math.min(end - it.at, it.node.nodeValue.length);
+            if (!started && start < it.at + it.node.nodeValue.length) { range.setStart(it.node, a); started = true; }
+            if (started && !ended && end <= it.at + it.node.nodeValue.length) { range.setEnd(it.node, b); ended = true; break; }
+          }
+          if (!started || !ended) return '';
+          const sel = window.getSelection(); sel.removeAllRanges(); sel.addRange(range);
+          document.dispatchEvent(new Event('selectionchange'));
+          return sel.toString();
+        }, [nodeId, needle]);
+        assert(got === needle, '选区未建立：' + JSON.stringify({ nodeId, needle, got }));
+        await sleep(320);
+      };
+      p = await newPage(`${mutBase}/?mapId=${mapId}`);
+      await waitUntilReady(p, 4);
+      await p.evaluate(() => { try { localStorage.removeItem('weave.windowLetters.v1'); localStorage.removeItem('weave.linkTarget.v1'); } catch { /* ignore */ } });
+      // 1) 主窗选中文字「动画选项」
+      await selectNodeText(p, 'la', '动画选项');
+      const snap0 = await p.evaluate(() => window.__mindlink.state.textSel && { nodeId: window.__mindlink.state.textSel.nodeId, text: window.__mindlink.state.textSel.text });
+      assert(snap0 && snap0.nodeId === 'la' && snap0.text === '动画选项', '主窗选中文字后应生成选区快照：' + JSON.stringify(snap0));
+
+      // 2) 打开参考窗并选中节点「参考目标节点」→ 此时主窗失焦，选区快照仍在、顶栏出现「已保留文字选区」
+      r1 = await newPage(`${mutBase}/?ref=1&mapId=${mapId}`);
+      await waitUntilReady(r1, 4);
+      await r1.bringToFront();
+      await sleep(500);
+      const keep = await p.evaluate(() => ({ snap: window.__mindlink.state.textSel && window.__mindlink.state.textSel.text, focused: document.hasFocus(), chipHidden: document.getElementById('selKeepChip')?.classList.contains('hidden'), chipText: document.getElementById('selKeepText')?.textContent || '' }));
+      assert(keep.snap === '动画选项' && !keep.chipHidden && /动画选项/.test(keep.chipText), '切到参考窗后主窗选区应保留并在顶栏提示：' + JSON.stringify(keep));
+      await r1.evaluate(([mid, nid]) => window.__mindlink.jumpTo(mid, nid), [mapId, 'lb']);
+      await sleep(350);
+      await r1.evaluate(() => {
+        const el = [...document.querySelectorAll('#map .me-tpc')].find((x) => x.nodeObj?.id === 'lb');
+        const r = el.getBoundingClientRect();
+        return { x: r.left + 6, y: r.top + r.height / 2 };
+      }).then(async (pt) => { await r1.mouse.click(pt.x, pt.y); });
+      await r1.waitForFunction(() => window.__mindlink?.state?.selectedNodeId === 'lb', { timeout: 5000, polling: 100 });
+      // ▾ 菜单：列出其它窗口（带字母 + 当前内容）
+      await r1.evaluate(() => document.getElementById('btnRefLinkPick').click());
+      await r1.waitForFunction(() => !!document.querySelector('#linkWinMenu .fm-row'), { timeout: 4000, polling: 100 });
+      const menuRows = await r1.evaluate(() => [...document.querySelectorAll('#linkWinMenu .fm-row')].map((x) => ({ letter: x.dataset.peerLetter || '', text: (x.textContent || '').replace(/\s+/g, ' ').trim() })));
+      assert(menuRows.length === 1 && menuRows[0].letter === 'A' && /A 主窗口/.test(menuRows[0].text) && /文字/.test(menuRows[0].text), '链到窗口 ▾ 菜单应列出 A 主窗口及它保留的文字：' + JSON.stringify(menuRows));
+      await r1.keyboard.press('Escape'); await sleep(200);
+
+      // 3) 参考窗点「链到窗口」主按钮 → 默认主窗 A；唯一姿势 = A 的文字 → B 的节点，直接建
+      await r1.evaluate(() => document.getElementById('btnRefLinkHost').click());
+      await p.waitForFunction((mid) => {
+        const el = [...document.querySelectorAll('#map .me-tpc')].find((x) => x.nodeObj?.id === 'la');
+        return (el?.nodeObj?.rich || []).some((r) => r && r.l === `mindlink://${mid}:lb` && String(r.t || '').includes('动画选项'));
+      }, { timeout: 9000, polling: 120 }, mapId);
+      await sleep(700);
+      const toast1 = await r1.evaluate(() => document.getElementById('toast')?.textContent || '');
+      assert(/已建立链接：.*A 主窗口.*的文字「动画选项」.*→.*B 参考窗口.*的节点「参考目标节点」/.test(toast1), '直接建链的提示应写明谁的文字→谁的节点：' + toast1);
+      const rec1 = await mutApi('/api/maps/' + mapId);
+      const nodeA = rec1.data.nodeData.children.find((n) => n.id === 'la');
+      const linkRun = (nodeA.rich || []).find((r) => r && r.l === `mindlink://${mapId}:lb`);
+      assert(linkRun && String(linkRun.t || '').includes('动画选项'), '主窗文字应落盘为行内链接指向 lb：' + JSON.stringify(nodeA.rich));
+      assert((rec1.links?.la || []).some((l) => l.to === `${mapId}:lb`), '双向链接条目应写入 la 出链：' + JSON.stringify(rec1.links?.la));
+      const mainDom = await p.evaluate(() => ({ links: [...document.querySelectorAll('#map .me-tpc .ml-ilink[data-ml-link]')].map((a) => ({ href: a.dataset.mlLink, text: a.textContent })), snap: window.__mindlink.state.textSel }));
+      assert(mainDom.links.some((l) => l.href === `mindlink://${mapId}:lb` && /动画选项/.test(l.text)), '主窗节点文字应渲染成可点击文字链接：' + JSON.stringify(mainDom.links));
+      assert(mainDom.snap === null, '用掉的选区快照应清空（避免旧选区继续挂着）：' + JSON.stringify(mainDom.snap));
+
+      // 4) 两边都有文字 → Alt+L 弹确认条，列出 3 种候选（方向明确），点选「A 的文字 → B 的节点」建立
+      await selectNodeText(p, 'la', '调好再调');
+      await selectNodeText(r1, 'lc', '参考里的文字');
+      await r1.bringToFront();
+      await sleep(300);
+      await r1.keyboard.down('Alt'); await r1.keyboard.press('KeyL'); await r1.keyboard.up('Alt');
+      await r1.waitForFunction(() => !!document.getElementById('linkConfirmModal'), { timeout: 5000, polling: 100 });
+      const panel = await r1.evaluate(() => ({
+        cards: [...document.querySelectorAll('#linkConfirmModal .lc-card')].map((c) => ({ self: c.classList.contains('self'), text: (c.textContent || '').replace(/\s+/g, ' ').trim() })),
+        actions: [...document.querySelectorAll('#linkConfirmModal .lc-action')].map((b) => ({ idx: b.dataset.actionIdx, kind: b.dataset.actionKind, text: (b.textContent || '').replace(/\s+/g, ' ').trim() })),
+      }));
+      assert(panel.cards.length === 2 && panel.cards[0].self && /B 参考窗口/.test(panel.cards[0].text) && /A 主窗口/.test(panel.cards[1].text), '确认条应并排显示当前窗 B 与对方窗 A 的内容：' + JSON.stringify(panel.cards));
+      assert(panel.actions.length === 3, '两边都有文字时应列出 3 种候选（B文字→A节点 / A文字→B节点 / 节点↔节点）：' + JSON.stringify(panel.actions));
+      assert(/B 参考窗口.*的文字「参考里的文字」.*→.*A 主窗口.*的节点/.test(panel.actions[0].text) && /A 主窗口.*的文字「调好再调」.*→.*B 参考窗口.*的节点/.test(panel.actions[1].text) && /节点.*↔.*节点/.test(panel.actions[2].text), '候选句子应明确方向与内容：' + JSON.stringify(panel.actions));
+      await r1.evaluate(() => document.querySelector('#linkConfirmModal .lc-action[data-action-idx="1"]')?.click());
+      await r1.waitForFunction(() => !document.getElementById('linkConfirmModal'), { timeout: 3000, polling: 100 });
+      await p.waitForFunction((mid) => {
+        const el = [...document.querySelectorAll('#map .me-tpc')].find((x) => x.nodeObj?.id === 'la');
+        return (el?.nodeObj?.rich || []).some((r) => r && r.l === `mindlink://${mid}:lc` && String(r.t || '').includes('调好再调'));
+      }, { timeout: 9000, polling: 120 }, mapId);
+      await sleep(700);
+      const toast2 = await r1.evaluate(() => document.getElementById('toast')?.textContent || '');
+      assert(/已建立链接：.*A 主窗口.*的文字「调好再调」.*→.*B 参考窗口.*的节点「参考里的文字片段也要能当源」/.test(toast2), '确认条建链后的提示应复述所选方向：' + toast2);
+      const rec2 = await mutApi('/api/maps/' + mapId);
+      const nodeA2 = rec2.data.nodeData.children.find((n) => n.id === 'la');
+      assert((nodeA2.rich || []).filter((r) => r && r.l).length >= 2, 'la 应保留两条行内链接（动画选项 / 调好再调）：' + JSON.stringify(nodeA2.rich));
+      assert((rec2.links?.la || []).some((l) => l.to === `${mapId}:lc`), '第二次建链应指向 lc：' + JSON.stringify(rec2.links?.la));
+      return '主窗选字 → 快照保留 + 切窗后顶栏提示 ✓ · ▾ 菜单列出 A 主窗口及保留文字 ✓ · 参考窗主按钮默认主窗 A、唯一姿势直接建行内链接并写明 A 文字→B 节点 ✓ · 归一化清除快照 ✓ · 双边都有文字时 Alt+L 弹确认条（3 候选 / 方向完整）✓ · 点选 A 文字→B 节点后主窗文字再加一条行内链接且落盘 ✓';
+    } finally {
+      for (const q of [r1, p]) await q?.evaluate(() => { try { localStorage.removeItem('weave.readPositions.v1'); } catch { /* ignore */ } }).catch(() => {});
+      for (const q of [r1, p]) await q?.close().catch(() => {});
+      await mutApi('/api/maps/' + mapId, { method: 'DELETE' }).catch(() => {});
+    }
+  });
+
+  await step('C92', '快捷键设置与预设：帮助/更多 → 快捷键设置… 列出常用动作（Alt+K 切换窗口 / Alt+L 链到窗口 / Alt+O 指定窗口显示 / Alt+R 阅读模式…）；改键生效且旧键失效；冲突被拦下；单条/全部恢复默认；保存命名预设、应用预设恢复绑定、刷新保留、删除预设', async () => {
+    for (const q of await browser.pages()) await q.close().catch(() => {});
+    const m1 = await mutApi('/api/maps', jsonOpt('POST', { title: '快捷键交换图一', folder: '' }));
+    const m2 = await mutApi('/api/maps', jsonOpt('POST', { title: '快捷键交换图二', folder: '' }));
+    let p = null;
+    try {
+      await mutApi('/api/maps/' + m1.id, jsonOpt('PUT', { title: '快捷键交换图一', data: { nodeData: { id: 'kr1', topic: '键一', expanded: true, children: [{ id: 'k1', topic: '快捷键一' }, { id: 'k1b', topic: '快捷键一乙' }] }, direction: 1 }, links: {} }));
+      await mutApi('/api/maps/' + m2.id, jsonOpt('PUT', { title: '快捷键交换图二', data: { nodeData: { id: 'kr2', topic: '键二', expanded: true, children: [{ id: 'k2', topic: '快捷键二' }] }, direction: 1 }, links: {} }));
+      p = await newPage(`${mutBase}/?mapId=${m1.id}`);
+      await waitUntilReady(p, 3);
+      await p.evaluate(() => { try { localStorage.removeItem('weave.shortcuts.v1'); } catch { /* ignore */ } });
+      await p.reload({ waitUntil: 'domcontentloaded' });
+      await waitUntilReady(p, 3);
+      await sleep(300);
+      // 打开 更多 → 快捷键设置
+      await p.evaluate(() => document.getElementById('btnMore').click());
+      await sleep(200);
+      assert(await p.evaluate(() => !!document.getElementById('hm-shortcuts')), '更多菜单缺少「快捷键设置…」');
+      await p.evaluate(() => document.getElementById('hm-shortcuts').click());
+      await p.waitForFunction(() => !!document.getElementById('shortcutModal') && document.querySelectorAll('#shortcutModal .sc-row').length >= 12, { timeout: 4000, polling: 100 });
+      const init = await p.evaluate(() => ({
+        rows: [...document.querySelectorAll('#shortcutModal .sc-row')].map((r) => ({ id: r.dataset.actionId, key: r.querySelector('.sc-key-btn')?.textContent || '', label: r.querySelector('.sc-row-label')?.textContent || '' })),
+        active: document.querySelector('#shortcutModal [data-role="active-preset"]')?.textContent || '',
+      }));
+      const keyOf = (id) => init.rows.find((r) => r.id === id)?.key || '';
+      assert(keyOf('switch-window') === 'Alt+K' && keyOf('link-window') === 'Alt+L' && keyOf('send-node-window') === 'Alt+O' && keyOf('toggle-reading') === 'Alt+R' && keyOf('global-search') === 'Ctrl+K', '默认快捷键列表不对：' + JSON.stringify(init.rows));
+      assert(/默认方案/.test(init.active), '初始当前方案应为默认方案：' + init.active);
+
+      // 冲突：把「链到窗口」录成 Ctrl+S（已被保存占用）→ 拦下
+      await p.click('#shortcutModal .sc-key-btn[data-action-id="link-window"]');
+      await p.waitForFunction(() => document.querySelector('#shortcutModal .sc-key-btn[data-action-id="link-window"]')?.classList.contains('recording'), { timeout: 2000, polling: 80 });
+      await p.keyboard.down('Control'); await p.keyboard.press('KeyS'); await p.keyboard.up('Control');
+      await sleep(300);
+      const conflict = await p.evaluate(() => ({ key: document.querySelector('#shortcutModal .sc-key-btn[data-action-id="link-window"]')?.textContent || '', toast: document.getElementById('toast')?.textContent || '', binding: window.__mindlink.shortcutState.bindings['link-window'] }));
+      assert(conflict.key === 'Alt+L' && conflict.binding === 'Alt+L' && /已经分配给/.test(conflict.toast), '冲突按键应被拦下并提示：' + JSON.stringify(conflict));
+
+      // 改键：切换窗口 Alt+K → Alt+J
+      await p.click('#shortcutModal .sc-key-btn[data-action-id="switch-window"]');
+      await sleep(120);
+      await p.keyboard.down('Alt'); await p.keyboard.press('KeyJ'); await p.keyboard.up('Alt');
+      await sleep(300);
+      const afterBind = await p.evaluate(() => ({ key: document.querySelector('#shortcutModal .sc-key-btn[data-action-id="switch-window"]')?.textContent || '', st: window.__mindlink.shortcutState, saved: JSON.parse(localStorage.getItem('weave.shortcuts.v1') || '{}') }));
+      assert(afterBind.key === 'Alt+J' && afterBind.st.bindings['switch-window'] === 'Alt+J' && afterBind.st.activePreset === '' && afterBind.saved.bindings?.['switch-window'] === 'Alt+J', '改键后应立即生效并落盘（当前方案变自定义）：' + JSON.stringify(afterBind));
+      await p.evaluate(() => document.getElementById('scDone').click());
+      await sleep(200);
+
+      // 新键生效：打开参考窗后按 Alt+J 交换显示
+      const r1 = await newPage(`${mutBase}/?ref=1&mapId=${m2.id}`);
+      await waitUntilReady(r1, 2);
+      await r1.waitForFunction(() => window.__mindlink.getSwapPeers().some((x) => x.role === 'ref' && x.view?.letter === 'B'), { timeout: 5000, polling: 100 }).catch(() => {});
+      await p.bringToFront();
+      await p.waitForFunction(() => window.__mindlink.getSwapPeers().some((x) => x.role === 'ref' && x.view?.mapId), { timeout: 7000, polling: 120 });
+      await sleep(250);
+      // 旧键 Alt+K 已不再触发交换（仍停在 m1）
+      await p.keyboard.down('Alt'); await p.keyboard.press('KeyK'); await p.keyboard.up('Alt');
+      await sleep(600);
+      assert(await p.evaluate(() => window.__mindlink.state.currentMapId) === m1.id, '改键后旧键 Alt+K 不应再触发切换窗口');
+      await p.keyboard.down('Alt'); await p.keyboard.press('KeyJ'); await p.keyboard.up('Alt');
+      await p.waitForFunction((mid) => window.__mindlink.state.currentMapId === mid, { timeout: 9000, polling: 120 }, m2.id);
+      await r1.waitForFunction((mid) => window.__mindlink.state.currentMapId === mid, { timeout: 9000, polling: 120 }, m1.id);
+      await r1.close();
+
+      // 单条恢复默认 + 保存预设 / 应用 / 刷新保留 / 删除
+      await p.evaluate(() => document.getElementById('btnMore').click());
+      await sleep(180);
+      await p.evaluate(() => document.getElementById('hm-shortcuts').click());
+      await p.waitForFunction(() => !!document.getElementById('shortcutModal'), { timeout: 3000, polling: 100 });
+      await p.click('#shortcutModal [data-reset-action="switch-window"]');
+      await sleep(250);
+      let st = await p.evaluate(() => window.__mindlink.shortcutState);
+      assert(st.bindings['switch-window'] === 'Alt+K' && st.activePreset === '默认方案', '单条恢复默认后应回到 Alt+K / 默认方案：' + JSON.stringify(st));
+      // 保存预设「我的方案」
+      await p.click('#scSavePreset');
+      await p.waitForFunction(() => !document.getElementById('libModal').classList.contains('hidden'), { timeout: 3000, polling: 100 });
+      await p.evaluate(() => { const i = document.querySelector('#libModalBody input'); i.value = '我的方案'; i.dispatchEvent(new Event('input', { bubbles: true })); document.getElementById('libModalOk').click(); });
+      await p.waitForFunction(() => !!document.querySelector('#shortcutModal .sc-preset[data-preset-name="我的方案"]'), { timeout: 4000, polling: 100 });
+      await p.evaluate(() => { const i = document.querySelector('#libModalBody input'); if (i) i.value = '我的方案'; });
+      st = await p.evaluate(() => window.__mindlink.shortcutState);
+      assert(st.presets['我的方案'] && st.presets['我的方案']['switch-window'] === 'Alt+K' && st.activePreset === '我的方案', '保存预设后应记录当前绑定并选中该预设：' + JSON.stringify(st));
+      // 再改 save → Ctrl+Alt+S（变自定义）
+      await p.click('#shortcutModal .sc-key-btn[data-action-id="save"]');
+      await sleep(100);
+      await p.keyboard.down('Control'); await p.keyboard.down('Alt'); await p.keyboard.press('KeyS'); await p.keyboard.up('Alt'); await p.keyboard.up('Control');
+      await sleep(280);
+      st = await p.evaluate(() => window.__mindlink.shortcutState);
+      assert(st.bindings.save === 'Ctrl+Alt+S' && st.activePreset === '', '改 save 后应为自定义：' + JSON.stringify(st));
+      // 应用预设 → save 恢复 Ctrl+S，active 我的方案
+      await p.click('#shortcutModal .sc-preset[data-preset-name="我的方案"] [data-apply-preset]');
+      await sleep(250);
+      st = await p.evaluate(() => window.__mindlink.shortcutState);
+      assert(st.bindings.save === 'Ctrl+S' && st.activePreset === '我的方案', '应用预设后应恢复预设绑定：' + JSON.stringify(st));
+      // 刷新保留预设与当前方案
+      await p.evaluate(() => document.getElementById('scDone').click());
+      await p.reload({ waitUntil: 'domcontentloaded' });
+      await waitUntilReady(p, 2);
+      await sleep(300);
+      st = await p.evaluate(() => window.__mindlink.shortcutState);
+      assert(st.activePreset === '我的方案' && st.presets['我的方案'] && st.bindings.save === 'Ctrl+S', '刷新后应保留预设与当前方案：' + JSON.stringify(st));
+      // 删除预设
+      await p.evaluate(() => document.getElementById('btnMore').click());
+      await sleep(180);
+      await p.evaluate(() => document.getElementById('hm-shortcuts').click());
+      await p.waitForFunction(() => !!document.querySelector('#shortcutModal .sc-preset[data-preset-name="我的方案"]'), { timeout: 3000, polling: 100 });
+      await p.click('#shortcutModal [data-delete-preset="我的方案"]');
+      await sleep(250);
+      st = await p.evaluate(() => window.__mindlink.shortcutState);
+      assert(!st.presets['我的方案'] && st.activePreset === '默认方案', '删除预设后应移除并回到默认方案：' + JSON.stringify(st));
+      return '快捷键设置列出 14 个常用动作（默认 Alt+K/L/O/R）✓ · 冲突 Ctrl+S 被拦下并提示 ✓ · 改键 Alt+K→Alt+J 立即生效落盘（旧键失效、新键交换窗口）✓ · 单条恢复默认 ✓ · 保存预设「我的方案」/ 改键变自定义 / 应用预设恢复 / 刷新保留 / 删除预设 ✓';
+    } finally {
+      for (const q of await browser.pages()) await q.evaluate(() => { try { localStorage.removeItem('weave.shortcuts.v1'); } catch { /* ignore */ } }).catch(() => {});
+      for (const q of await browser.pages()) await q.close().catch(() => {});
+      await mutApi('/api/maps/' + m1.id, { method: 'DELETE' }).catch(() => {});
+      await mutApi('/api/maps/' + m2.id, { method: 'DELETE' }).catch(() => {});
+    }
+  });
+
+  await step('C93', '界面精简（默认清爽、常用显眼、其余折叠）：第二排默认只留 收藏(图标) / 文件 / 模板 / 窗口 / 更多（帮助、快捷键、布局拼窗全收进「更多」）；切换窗口 / 命名窗口 / 拼入主窗收进「窗口 ▾」；节点面板默认只展开 主题 / 标签 / 备注 / 跳转链接，别名 / 图示标签 / 图片 / 音视频文档 / 反向链接默认折叠可点开；无横向溢出', async () => {
+    for (const q of await browser.pages()) await q.close().catch(() => {});
+    const m = await mutApi('/api/maps', jsonOpt('POST', { title: '界面精简测试图', folder: '' }));
+    const mapId = m.id;
+    let p = null, r1 = null;
+    try {
+      await mutApi('/api/maps/' + mapId, jsonOpt('PUT', {
+        title: '界面精简测试图',
+        data: { nodeData: { id: 'ur', topic: '精简根', expanded: true, children: [
+          { id: 'u1', topic: '精简节点一', note: '备注' },
+          { id: 'u2', topic: '精简节点二' },
+        ] }, direction: 1 },
+        links: {},
+      }));
+      p = await newPage(`${mutBase}/?mapId=${mapId}`);
+      await waitUntilReady(p, 3);
+      await sleep(300);
+      const topo = await p.evaluate(() => {
+        const vis = (el) => { if (!el) return false; const r = el.getBoundingClientRect(); const cs = getComputedStyle(el); return r.width > 0 && r.height > 0 && cs.display !== 'none' && cs.visibility !== 'hidden'; };
+        const row2 = [...document.querySelectorAll('#topbar .actions-menu .btn')].filter(vis).map((b) => b.id);
+        const row1 = [...document.querySelectorAll('#topbar .actions-main .btn')].filter(vis).map((b) => b.id);
+        return {
+          row2, row1,
+          removed: ['btnSwapWin', 'btnHelpWin', 'btnDock', 'btnWinName', 'btnRefDock'].filter((id) => document.getElementById(id)),
+          more: document.getElementById('btnMore')?.textContent?.trim() || '',
+          overflow: document.getElementById('topbar').scrollWidth - document.getElementById('topbar').clientWidth,
+          favIconOnly: document.getElementById('btnFav')?.querySelector('.wi-sparkle') ? true : false,
+          readIconOnly: document.getElementById('btnReadMode')?.classList.contains('btn-icon-only'),
+        };
+      });
+      assert(JSON.stringify(topo.row2) === JSON.stringify(['btnFav', 'btnFile', 'btnTemplate', 'btnOpenWin', 'btnMore']), '第二排默认可见按钮应只有 收藏 / 文件 / 模板 / 窗口 / 更多：' + JSON.stringify(topo.row2));
+      assert(topo.removed.length === 0 && /更多/.test(topo.more) && topo.overflow <= 2 && topo.favIconOnly && topo.readIconOnly, '顶栏精简不彻底 / 溢出：' + JSON.stringify(topo));
+      assert(topo.row1.includes('btnSave') && topo.row1.includes('btnReadMode'), '第一排常用按钮（保存 / 阅读模式）应仍显眼：' + JSON.stringify(topo.row1));
+
+      // 节点面板默认折叠状态
+      await p.evaluate(() => window.__mindlink.jumpTo(window.__mindlink.state.currentMapId, 'u1'));
+      await sleep(450);
+      const insp = await p.evaluate(() => {
+        const secs = [...document.querySelectorAll('#inspectorBody details.insp-sec')].map((d) => ({ label: d.querySelector('summary')?.textContent?.trim() || '', open: d.open }));
+        const vis = (sel) => { const el = document.querySelector(sel); if (!el) return false; if (typeof el.checkVisibility === 'function') return el.checkVisibility({ contentVisibilityAuto: true, opacityProperty: true, visibilityProperty: true }); return el.getClientRects().length > 0; };
+        return {
+          secs,
+          openLabels: secs.filter((s) => s.open).map((s) => s.label),
+          closedLabels: secs.filter((s) => !s.open).map((s) => s.label),
+          folderBtnVisible: vis('#btnAddFolder'),
+          aliasInputVisible: vis('#nodeAliasInput'),
+          pickImgVisible: vis('#btnPickImage'),
+          backLinksVisible: vis('#backLinks'),
+          noteVisible: vis('#nodeNote'),
+          outLinksVisible: vis('#outLinks'),
+        };
+      });
+      assert(insp.secs.length === 9 && JSON.stringify(insp.openLabels) === JSON.stringify(['主题', '标签', '备注', '跳转链接（出链）']), '节点面板默认应只展开 4 个常用区：' + JSON.stringify(insp));
+      assert(['别名', '图示标签', '图片 / GIF', '视频 / 音频 / 文档 / 文件夹 / 网页链接', '反向链接'].every((k) => insp.closedLabels.some((x) => x.includes(k))), '其余 5 个区应默认折叠：' + JSON.stringify(insp.closedLabels));
+      assert(!insp.folderBtnVisible && !insp.aliasInputVisible && !insp.pickImgVisible && !insp.backLinksVisible && insp.noteVisible && insp.outLinksVisible, '折叠区内的控件默认不应可见，常用区应可见：' + JSON.stringify(insp));
+      // 点开「图片 / GIF」标题 → 折叠区展开、按钮可见
+      await p.evaluate(() => { const s = [...document.querySelectorAll('#inspectorBody details.insp-sec summary')].find((x) => /图片/.test(x.textContent || '')); s?.click(); });
+      await sleep(150);
+      const expanded = await p.evaluate(() => { const cv = (sel) => { const el = document.querySelector(sel); return !!(el && (typeof el.checkVisibility === 'function' ? el.checkVisibility({ contentVisibilityAuto: true, opacityProperty: true, visibilityProperty: true }) : el.getClientRects().length)); }; return { imgOpen: document.querySelector('#btnPickImage')?.closest('details')?.open, imgBtnVisible: cv('#btnPickImage'), folderVisible: cv('#btnAddFolder') }; });
+      assert(expanded.imgOpen && expanded.imgBtnVisible && !expanded.folderVisible, '点开图片区后应只展开该区：' + JSON.stringify(expanded));
+
+      // 更多菜单：帮助 + 快捷键 + 布局拼窗全在里面
+      await p.evaluate(() => document.getElementById('btnMore').click());
+      await sleep(220);
+      const more = await p.evaluate(() => {
+        const m = document.querySelector('.more-menu');
+        if (!m) return null;
+        return { ids: ['hm-guide', 'hm-help', 'hm-shortcuts'].filter((id) => m.querySelector('#' + id)), labels: [...m.querySelectorAll('.dm-item')].map((x) => (x.textContent || '').replace(/\s+/g, ' ').trim()), sections: [...m.querySelectorAll('.dm-label')].map((x) => x.textContent.trim()) };
+      });
+      assert(more && more.ids.length === 3 && more.sections.some((x) => /帮助/.test(x)) && more.sections.some((x) => /布局/.test(x)) && more.labels.some((x) => /星空图谱/.test(x)) && more.labels.some((x) => /重置为默认布局/.test(x)), '「更多」菜单应合并帮助/快捷键设置与布局拼窗：' + JSON.stringify(more));
+      await p.keyboard.press('Escape'); await sleep(180);
+
+      // 窗口菜单：主窗有切换窗口、无参考窗专属项；参考窗有切换 / 命名 / 拼入
+      await p.evaluate(() => document.getElementById('btnOpenWin').click());
+      await sleep(200);
+      const wmMain = await p.evaluate(() => ({ sw: document.getElementById('wm-switch')?.textContent || '', rename: !!document.getElementById('wm-rename-win'), dockSelf: !!document.getElementById('wm-dock-self'), kinds: document.querySelectorAll('.win-menu .wm-row').length }));
+      assert(/切换窗口/.test(wmMain.sw) && !wmMain.rename && !wmMain.dockSelf && wmMain.kinds === 3, '主窗口「窗口 ▾」应只有切换窗口 + 3 种窗口入口：' + JSON.stringify(wmMain));
+      await p.keyboard.press('Escape'); await sleep(150);
+      r1 = await newPage(`${mutBase}/?ref=1&mapId=${mapId}`);
+      await waitUntilReady(r1, 3);
+      await r1.evaluate(() => document.getElementById('btnOpenWin').click());
+      await sleep(220);
+      const wmRef = await r1.evaluate(() => ({ sw: !!document.getElementById('wm-switch'), rename: /命名这个窗口/.test(document.getElementById('wm-rename-win')?.textContent || ''), dockSelf: /拼入主窗口/.test(document.getElementById('wm-dock-self')?.textContent || '') }));
+      assert(wmRef.sw && wmRef.rename && wmRef.dockSelf, '参考窗口「窗口 ▾」应有 切换窗口 / 命名这个窗口 / 拼入主窗口：' + JSON.stringify(wmRef));
+      await r1.keyboard.press('Escape');
+      return '第二排默认仅 收藏(图标) / 文件 / 模板 / 窗口 / 更多 ✓ · 切换窗口、命名窗口、拼入主窗收进「窗口 ▾」✓ · 帮助 / 快捷键设置 / 布局拼窗合并进「更多 ▾」✓ · 节点面板默认只展开 主题/标签/备注/跳转链接，其余 5 区折叠可点开 ✓ · 顶栏无溢出 ✓';
+    } finally {
+      for (const q of [r1, p]) await q?.close().catch(() => {});
       await mutApi('/api/maps/' + mapId, { method: 'DELETE' }).catch(() => {});
     }
   });
