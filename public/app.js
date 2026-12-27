@@ -86,6 +86,8 @@ const $ = (id) => document.getElementById(id);
 const els = {
   brand: $('brand'),
   btnSave: $('btnSave'),
+  btnReadMode: $('btnReadMode'),
+  btnWinName: $('btnWinName'),
   btnFile: $('btnFile'),
   btnSwapWin: $('btnSwapWin'),
   swapModal: $('swapModal'),
@@ -297,6 +299,9 @@ const state = {
   lastFocus: null, // { nodeId, scale } 用于 F 键在「聚焦选中」与「回到全局」间切换
   pendingExternalMapId: null, // 另一个窗口保存了当前图，等本地空下来再同步
   autoFitView: true, // 画布是否处于「自动适应」状态（停靠面板 / 视口尺寸变化时自动重新适应）
+  readingMode: false, // 阅读模式：隐藏右侧节点面板与编辑控件 / 拖动热点（见 setReadingMode）
+  readingPrevInspCollapsed: null, // 进入阅读模式前右侧面板是否收起（退出时恢复）
+  restoringView: false, // 正在恢复上次阅读位置（期间不写回位置记录）
   enhancePending: false, // 画布隐藏期间有待套用的节点增强（图片/富文本/角标等），显示时补上
   bookmarks: [], // 当前文件的底部书签页（随知识图谱文件保存）
   bookmarkPage: 0, // 书签栏当前页（每页 BOOKMARK_PAGE_SIZE 个）
@@ -1724,6 +1729,7 @@ function applyCanvasView(x, y, scale) {
   c.style.transformOrigin = VIEW_ORIGIN;
   c.style.transform = formatCanvasTransform(x, y, s); // 归一化：坐标不出现科学计数法
   mind.scaleVal = s;
+  scheduleReadPosSave(); // 缩放 / 平移变化后记录阅读位置（防抖；恢复视图期间自动跳过）
 }
 
 function zoomCanvasTo(next, pivot) {
@@ -2080,6 +2086,7 @@ function clampMindMenu(list) {
 
 /** 改节点文字 / 给没有文字的纯资源节点补文字（右键菜单「编辑文字」与 F2 同效；空文字节点双击底部提示条也会进这里） */
 function startNodeTextEdit(nodeId) {
+  if (state.readingMode) { toast('阅读模式中不能编辑文字：先点顶栏「退出阅读」再编辑', 2400); return false; }
   if (!mind || !nodeId) return false;
   const el = findNodeElement(nodeId);
   if (!el?.nodeObj) { toast('节点不存在', 2400); return false; }
@@ -3217,7 +3224,7 @@ async function fetchMapRecord(mapId, { force = false } = {}) {
 }
 
 // ---------------- 打开 / 跳转 / 历史 ----------------
-async function openMap(mapId, { nodeId = null, pushHistory = true, focus = false, syncLibFolder = true, fromMapId = null, hitTerms = null } = {}) {
+async function openMap(mapId, { nodeId = null, pushHistory = true, focus = false, syncLibFolder = true, fromMapId = null, hitTerms = null, restoreView = true } = {}) {
   try {
     const flushed = await flushSave();
     if (!flushed.ok) {
@@ -3259,18 +3266,31 @@ async function openMap(mapId, { nodeId = null, pushHistory = true, focus = false
     renderMapList();
 
     const data = rec.data;
-    if (nodeId) expandPath(data.nodeData, nodeId);
+    // 无显式 nodeId 打开时：恢复这张图上次的阅读位置（节点 + 缩放 + 平移；设置 restoreView:false 可跳过）
+    const restorePos = (!nodeId && restoreView) ? readPositionOf(rec.id) : null;
+    const restoreNodeId = restorePos?.nodeId && nodeExistsInTree(data.nodeData, restorePos.nodeId) ? restorePos.nodeId : null;
+    const targetNodeId = nodeId || restoreNodeId;
+    if (targetNodeId) expandPath(data.nodeData, targetNodeId);
+    state.restoringView = Boolean(restorePos);
     await mountMind(data);
+    if (state.readingMode) { try { mind?.disableEdit?.(); } catch { /* ignore */ } }
 
     state.lastFocus = null;
-    if (nodeId) {
+    if (restorePos) applyReadPosition(restorePos, restoreNodeId);
+    state.restoringView = false;
+    if (targetNodeId) {
       await nextFrame();
-      const el = findNodeElement(nodeId);
+      const el = findNodeElement(targetNodeId);
       if (el) {
-        state.selectedNodeId = nodeId;
-        mind.selectNode(el);
-        if (focus) focusNodeElement(el, { silent: true });
-        else mind.scrollIntoView(el, true);
+        state.selectedNodeId = targetNodeId;
+        if (restorePos) {
+          // 恢复阅读位置：只选中节点，不聚焦 / 不滚动（保留恢复的缩放与平移）
+          try { mind.clearSelection(); mind.selectNodes(el); } catch { try { mind.selectNode(el); } catch { /* ignore */ } }
+        } else {
+          mind.selectNode(el);
+          if (focus) focusNodeElement(el, { silent: true });
+          else mind.scrollIntoView(el, true);
+        }
         el.classList.add('pulse');
         setTimeout(() => el.classList.remove('pulse'), 1800);
         renderInspector();
@@ -3281,7 +3301,7 @@ async function openMap(mapId, { nodeId = null, pushHistory = true, focus = false
     } else {
       showInspectorEmpty();
     }
-    if (pushHistory) pushHistoryEntry({ mapId: rec.id, nodeId: nodeId || null });
+    if (pushHistory) pushHistoryEntry({ mapId: rec.id, nodeId: targetNodeId || null });
     updateNavButtons();
     setSaveStatus('已保存');
     // 停靠工作区联动：知识图谱标签标题、跟随当前文件的星空图谱面板、底部书签栏
@@ -3477,6 +3497,101 @@ function applySearchHitHighlight(el, terms, { scroll = true } = {}) {
   }
   clearTimeout(searchHitHighlightTimer);
   searchHitHighlightTimer = setTimeout(clearSearchHitHighlight, 9000);
+}
+
+// ---------------- 上次阅读位置（每张知识图谱记住上次选中节点 + 缩放 + 平移；无打开参数时恢复） ----------------
+const READ_POS_KEY = 'weave.readPositions.v1';
+const READ_POS_MAX = 200;
+let readPosTimer = 0;
+function loadReadPositions() {
+  try {
+    const o = JSON.parse(localStorage.getItem(READ_POS_KEY) || '{}');
+    return o && typeof o === 'object' && !Array.isArray(o) ? o : {};
+  } catch { return {}; }
+}
+function readPositionOf(mapId) {
+  if (!mapId) return null;
+  const p = loadReadPositions()[mapId];
+  if (!p || typeof p !== 'object') return null;
+  const scale = Number(p.scale);
+  if (!Number.isFinite(scale) || scale <= 0) return null;
+  return {
+    nodeId: typeof p.nodeId === 'string' && p.nodeId ? p.nodeId : null,
+    scale,
+    x: Number(p.x),
+    y: Number(p.y),
+    at: Number(p.at) || 0,
+  };
+}
+function nodeExistsInTree(root, id) {
+  if (!root || !id) return false;
+  const stack = [root];
+  while (stack.length) {
+    const n = stack.pop();
+    if (!n) continue;
+    if (String(n.id) === String(id)) return true;
+    for (const c of n.children || []) stack.push(c);
+  }
+  return false;
+}
+function applyReadPosition(pos, nodeId = null) {
+  if (!pos || !mind) return false;
+  const lo = Number(mind.scaleMin) || 0.3;
+  const hi = Number(mind.scaleMax) || 2.4;
+  const scale = Math.min(hi, Math.max(lo, Number(pos.scale) || 1));
+  const x = Number(pos.x);
+  const y = Number(pos.y);
+  state.autoFitView = false; // 恢复的视图是用户的阅读位置：不要让停靠面板 / 视口尺寸回调再自动 fit 覆盖
+  state.rootCenterPending = false;
+  if (Number.isFinite(x) && Number.isFinite(y)) {
+    applyCanvasView(x, y, scale);
+  } else {
+    try { mind.scale(scale); } catch { /* ignore */ }
+    if (nodeId) {
+      const el = findNodeElement(nodeId);
+      if (el) { try { mind.scrollIntoView(el, true); } catch { /* ignore */ } }
+    }
+  }
+  try { mind.bus.fire('scale', scale); } catch { /* ignore */ }
+  return true;
+}
+function flushReadPosSave() {
+  clearTimeout(readPosTimer);
+  readPosTimer = 0;
+  if (state.restoringView || !state.currentMapId || !mind) return;
+  try {
+    const mapId = state.currentMapId;
+    const tr = readCanvasView();
+    const scale = Number(tr.scale || mind.scaleVal || 1);
+    if (!Number.isFinite(scale) || scale <= 0) return;
+    const sel = state.selectedNodeId && findNodeElement(state.selectedNodeId) ? state.selectedNodeId : null;
+    const all = loadReadPositions();
+    all[mapId] = {
+      nodeId: sel,
+      scale: Number(scale.toFixed(4)),
+      x: Math.round(Number(tr.x) || 0),
+      y: Math.round(Number(tr.y) || 0),
+      at: Date.now(),
+    };
+    const ids = Object.keys(all);
+    if (ids.length > READ_POS_MAX) {
+      ids.sort((a, b) => (Number(all[a]?.at) || 0) - (Number(all[b]?.at) || 0));
+      for (const id of ids.slice(0, ids.length - READ_POS_MAX)) delete all[id];
+    }
+    localStorage.setItem(READ_POS_KEY, JSON.stringify(all));
+  } catch { /* ignore */ }
+}
+function scheduleReadPosSave() {
+  if (state.restoringView || !state.currentMapId || !mind) return;
+  clearTimeout(readPosTimer);
+  readPosTimer = setTimeout(flushReadPosSave, 700);
+}
+function setupReadPositionTracking() {
+  document.addEventListener('pointerup', () => scheduleReadPosSave(), true);
+  document.addEventListener('wheel', () => scheduleReadPosSave(), { passive: true, capture: true });
+  document.addEventListener('visibilitychange', () => { if (document.hidden) flushReadPosSave(); });
+  window.addEventListener('pagehide', flushReadPosSave);
+  window.addEventListener('beforeunload', flushReadPosSave);
 }
 
 // 聚焦：把某个节点放大到「看得清」的尺度并居中（参考窗口默认用它；主窗口按 F 触发）
@@ -3756,6 +3871,7 @@ function showInspectorEmpty() {
 }
 
 function renderInspector() {
+  scheduleReadPosSave(); // 选中节点变化后记录阅读位置（防抖）
   const nodeId = state.selectedNodeId;
   if (!nodeId || !mind) return showInspectorEmpty();
   const el = findNodeElement(nodeId);
@@ -5392,6 +5508,11 @@ function setupEditLiveResize() {
 
 function syncImageResizer() {
   if (!mind || !els.map) return;
+  if (state.readingMode) {
+    // 阅读模式：移除图片 / 视频的缩放手柄（拖动热点）
+    for (const h of els.map.querySelectorAll('.img-resizer, .media-resizer')) h.remove();
+    return;
+  }
   const selected = els.map.querySelector('.me-tpc.selected');
   const edit = Boolean(state.editMode);
   // 图片：平时只给选中的图片节点手柄；编辑模式给所有图片节点手柄
@@ -10922,6 +11043,54 @@ function startSwapPresence() {
   setTimeout(() => broadcastSwapView(), 0);
 }
 
+// ---------------- 参考窗口命名（window.name 保存，每个窗口独立且刷新保留） ----------------
+const WIN_NAME_PREFIX = 'weave-win:';
+function getWindowName() {
+  try {
+    const n = String(window.name || '');
+    return n.startsWith(WIN_NAME_PREFIX) ? n.slice(WIN_NAME_PREFIX.length).trim().slice(0, 20) : '';
+  } catch { return ''; }
+}
+function peerDisplayName(peer, idx = -1) {
+  const nm = String(peer?.view?.name || '').trim();
+  if (nm) return nm;
+  if (peer?.role === 'main') return '主窗口';
+  return idx >= 0 ? `参考窗口 ${idx + 1}` : '参考窗口';
+}
+function updateWinNameButton() {
+  const btn = els.btnWinName;
+  if (!btn) return;
+  const name = getWindowName();
+  const label = btn.querySelector('#btnWinNameText');
+  if (label) label.textContent = name || '命名窗口';
+  btn.classList.toggle('active', Boolean(name));
+  btn.title = name
+    ? `这个窗口的名字：「${name}」——点击修改或清除（切换窗口 / 在指定窗口显示的窗口列表会显示这个名字）`
+    : '给这个参考窗口起个名字（例如：全览 / 动画梳理）；切换窗口与在指定窗口显示的窗口列表会显示这个名字';
+}
+function setWindowName(name) {
+  const clean = String(name || '').replace(/\s+/g, ' ').trim().slice(0, 20);
+  try { window.name = clean ? WIN_NAME_PREFIX + clean : ''; } catch { /* ignore */ }
+  updateWinNameButton();
+  broadcastSwapView();
+  return clean;
+}
+async function promptWindowName() {
+  const cur = getWindowName();
+  const name = await libAskText({
+    title: '给这个参考窗口命名',
+    label: '窗口名称（留空 = 恢复默认「参考窗口 N」）',
+    value: cur,
+    placeholder: '例如：全览 / 动画梳理',
+    hint: '只用于「切换窗口」「在指定窗口显示」等窗口列表的显示与提示，不影响图谱内容；名字随这个窗口保留（刷新后仍在）。',
+    required: false,
+    okText: '保存名称',
+  });
+  if (name === null) return;
+  const saved = setWindowName(name);
+  toast(saved ? `窗口已命名为「${saved}」` : '已清除窗口名称（恢复默认「参考窗口 N」）', 2400);
+}
+
 function currentViewState() {
   const nodeEl = state.selectedNodeId ? findNodeElement(state.selectedNodeId) : null;
   return {
@@ -10930,6 +11099,7 @@ function currentViewState() {
     nodeId: nodeEl?.nodeObj ? state.selectedNodeId : null,
     nodeTopic: nodeEl?.nodeObj ? String(nodeEl.nodeObj.topic || '').slice(0, 60) : '',
     selAt: state.selectionAt || 0,
+    name: getWindowName(),
   };
 }
 
@@ -11085,7 +11255,7 @@ function openSwapChooser(candidates) {
     const ico = make('span', 'si-icon');
     ico.appendChild(wi(peer.role === 'main' ? 'home' : 'window'));
     const main = make('span', 'si-main');
-    const label = peer.role === 'main' ? '主窗口' : `参考窗口 ${idx + 1}`;
+    const label = peerDisplayName(peer, idx);
     main.appendChild(make('div', 'si-name', `${label} ·《${peer.view?.mapTitle || '未打开图谱'}》`));
     main.appendChild(make('div', 'si-meta', peer.view?.nodeTopic ? `当前节点：${peer.view.nodeTopic}` : '未选中节点'));
     const go = make('span', 'si-go', '交换显示');
@@ -11178,15 +11348,16 @@ function openRefPickModal(refs, mapId, nodeId, topic) {
     btn.dataset.peerId = peer.clientId;
     const ico = make('span', 'si-icon');
     ico.appendChild(wi('window'));
+    const label = peerDisplayName(peer, idx);
     const main = make('span', 'si-main');
-    main.appendChild(make('div', 'si-name', `参考窗口 ${idx + 1} ·《${peer.view?.mapTitle || '未打开图谱'}》`));
+    main.appendChild(make('div', 'si-name', `${label} ·《${peer.view?.mapTitle || '未打开图谱'}》`));
     main.appendChild(make('div', 'si-meta', peer.view?.nodeTopic ? `当前节点：${peer.view.nodeTopic}` : '当前未选中节点'));
     const go = make('span', 'si-go', '在这里显示');
     btn.append(ico, main, go);
     btn.addEventListener('click', async () => {
       closeRefPickModal();
       const res = await sendOpenNodeToWindow(peer.clientId, mapId, nodeId);
-      if (res.ok) toast(`已在参考窗口 ${idx + 1} 显示：${shortTopic(topic, 18)}`, 2400);
+      if (res.ok) toast(`已在「${label}」显示：${shortTopic(topic, 18)}`, 2400);
       else toast('参考窗口打开失败：' + (res.error || '窗口可能已关闭'), 3200);
     });
     els.refPickList.appendChild(btn);
@@ -11215,7 +11386,7 @@ async function showTargetInRefWindow(mapId, nodeId, topicHint = '') {
   }
   if (refs.length === 1) {
     const res = await sendOpenNodeToWindow(refs[0].clientId, mapId, nodeId);
-    if (res.ok) toast(`已在参考窗口显示：${shortTopic(fallback, 18)}`, 2400);
+    if (res.ok) toast(`已在「${peerDisplayName(refs[0], 0)}」显示：${shortTopic(fallback, 18)}`, 2400);
     else toast('参考窗口打开失败：' + (res.error || '窗口可能已关闭'), 3200);
     return;
   }
@@ -11491,6 +11662,7 @@ function clearNativeTextSelection() {
 function setupSwapWindowUI() {
   startSwapPresence();
   els.btnSwapWin?.addEventListener('click', () => { requestSwapWindow().catch((err) => toast('切换显示失败：' + (err?.message || err), 3000)); });
+  els.btnWinName?.addEventListener('click', () => { promptWindowName().catch(() => {}); });
   els.swapClose?.addEventListener('click', closeSwapChooser);
   els.swapCancel?.addEventListener('click', closeSwapChooser);
   els.swapModal?.addEventListener('click', (e) => { if (e.target === els.swapModal) closeSwapChooser(); });
@@ -11608,7 +11780,61 @@ function initRefModeUI() {
   // 从其它窗口打开的参考窗可以把当前节点「链到宿主窗」
   initInspectorCollapse();
   if (getHostWindow()) els.btnRefLinkHost.classList.remove('hidden');
-  if (IS_REF && !IS_EMBED) els.btnRefDock?.classList.remove('hidden');
+  if (IS_REF && !IS_EMBED) {
+    els.btnRefDock?.classList.remove('hidden');
+    els.btnWinName?.classList.remove('hidden');
+    updateWinNameButton();
+  }
+}
+
+// ---------------- 阅读模式：收起右侧节点面板 / 编辑按钮 / 拖动热点，只保留跳转、搜索、展开折叠、书签 ----------------
+function setReadingMode(on) {
+  const next = Boolean(on);
+  state.readingMode = next;
+  document.body.classList.toggle('reading-mode', next);
+  if (next) {
+    state.readingPrevInspCollapsed = Boolean(state.inspCollapsed);
+    if (!state.inspCollapsed) applyInspectorCollapsed(true, { persist: false });
+    if (state.editMode) { try { setEditMode(false); } catch { /* ignore */ } }
+    try { closeRichMenu(); closeImgMenu(); closeMediaRowMenu(); closeAssetMenu(); hideNodePreview(); } catch { /* ignore */ }
+    try { mind?.disableEdit?.(); } catch { /* ignore */ }
+    if (mind) { try { mind.dragged = null; } catch { /* ignore */ } }
+  } else {
+    const prev = state.readingPrevInspCollapsed;
+    state.readingPrevInspCollapsed = null;
+    if (prev === false) applyInspectorCollapsed(false, { persist: false });
+    try { mind?.enableEdit?.(); } catch { /* ignore */ }
+  }
+  const btn = els.btnReadMode;
+  if (btn) {
+    btn.classList.toggle('active', next);
+    btn.classList.toggle('primary', next);
+    btn.setAttribute('aria-pressed', String(next));
+    const lbl = btn.querySelector('.rd-label');
+    if (lbl) lbl.textContent = next ? '退出阅读' : '阅读模式';
+    btn.title = next ? '退出阅读模式：恢复右侧节点面板与编辑控件' : '阅读模式：收起右侧节点面板与编辑控件（拖动 / 缩放手柄 / 文字编辑），只保留跳转、搜索、展开折叠、书签；再点一次退出';
+  }
+  try { syncImageResizer(); } catch { /* ignore */ }
+  try { applyNodeEnhancements(); } catch { /* ignore */ }
+  toast(next
+    ? '阅读模式：已收起右侧节点面板与编辑控件（拖动 / 缩放 / 文字编辑已停用；跳转、搜索、展开折叠、书签照常）'
+    : '已退出阅读模式：编辑控件已恢复', 2600);
+}
+function setupReadingModeUI() {
+  els.btnReadMode?.addEventListener('click', () => setReadingMode(!state.readingMode));
+  // 阅读模式下在画布上按编辑类按键（Delete/Backspace/Enter/F2/Tab）不触发 MindElixir 的删节点 / 新建节点 / 编辑文字
+  document.addEventListener('keydown', (e) => {
+    if (!state.readingMode) return;
+    const ae = document.activeElement;
+    const typing = ae && (ae.tagName === 'INPUT' || ae.tagName === 'TEXTAREA' || ae.isContentEditable || ae.id === 'input-box');
+    if (typing) return;
+    if (document.querySelector('.modal:not(.hidden)') || document.querySelector('.mind-elixir-menu')) return;
+    const k = e.key;
+    if (k === 'Delete' || k === 'Backspace' || k === 'Enter' || k === 'F2' || k === 'Tab') {
+      e.preventDefault();
+      e.stopImmediatePropagation();
+    }
+  }, true);
 }
 
 async function linkFromHost(target) {
@@ -14915,6 +15141,7 @@ function clipboardImageFile(cd) {
 let nodeDragState = null;
 
 function xmindNodeDragAllowed(e) {
+  if (state.readingMode) return null; // 阅读模式：禁用拖动节点换父节点（仍可单击选中 / 跳转）
   if (!mind || e.button !== 0 || e.pointerType === 'touch') return null;
   if (e.altKey || e.ctrlKey || e.metaKey || e.shiftKey) return null; // Alt+拖选文字；Ctrl/Shift 多选交给库
   if (document.getElementById('input-box')) return null; // 正在编辑标题
@@ -16380,6 +16607,8 @@ async function boot() {
   setupWindowChannel();
   setupSwapWindowUI();
   setupNodePreviewHover();
+  setupReadingModeUI();
+  setupReadPositionTracking();
   setupLiveDraftSync();
   setupEmptyTopicCommit();
   setupEditLiveResize();

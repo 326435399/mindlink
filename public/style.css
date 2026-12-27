@@ -222,6 +222,17 @@ button, input, textarea { font: inherit; color: inherit; }
 .sf-group.collapsed .sf-items { display: none; }
 .sf-group + .sf-group .sf-head { border-top: 1px dashed var(--border); padding-top: 4px; }
 
+/* 阅读模式：只保留跳转、搜索、展开折叠、书签；收起右侧节点面板 / 编辑按钮 / 拖动热点 */
+body.reading-mode #inspector { display: none !important; }
+body.reading-mode #edgeInspToggle { display: none !important; }
+body.reading-mode .img-resizer,
+body.reading-mode .media-resizer,
+body.reading-mode .ml-vtools,
+body.reading-mode #ml-ctx-edittext,
+body.reading-mode #ml-ctx-paste-resource { display: none !important; }
+body.reading-mode #input-box { display: none !important; }
+.btn.active { background: var(--accent-soft); border-color: var(--accent); color: var(--accent); }
+
 /* 链接目标悬停预览卡（标题 / 所在文件 / 备注摘录 / 首图；只展示原文不做摘要） */
 .np-card {
   position: fixed; z-index: 4300; width: 300px; max-width: min(340px, calc(100vw - 16px));
