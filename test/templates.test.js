@@ -40,6 +40,61 @@ test('个人模板库：每个模板都能生成结构完整的 MindElixir 知�
   assert.equal(findTemplate('nope'), null);
 });
 
+test('内置模板带节点增强：重要程度 / 图示标签 / 标签 / 别名（清洗非法值），新模板「精读笔记」展示当前能力', () => {
+  // 内置模板里的 priority / iconTags / tags / aliases 都是当前编辑器认识的合法值
+  const VALID_ICON_TAGS = ['hot', 'warn', 'ask', 'idea', 'star'];
+  let sawPriority = 0, sawIconTags = 0, sawTags = 0;
+  for (const tpl of PERSONAL_TEMPLATES) {
+    const data = buildTemplateData(tpl);
+    const stack = [data.nodeData];
+    while (stack.length) {
+      const n = stack.pop();
+      for (const c of n.children || []) stack.push(c);
+      if (n.priority !== undefined) {
+        sawPriority += 1;
+        assert.ok(Number.isInteger(n.priority) && n.priority >= 1 && n.priority <= 5, `模板 ${tpl.id} 的 priority 非法：${n.priority}`);
+      }
+      if (n.iconTags !== undefined) {
+        sawIconTags += 1;
+        assert.ok(Array.isArray(n.iconTags) && n.iconTags.length > 0 && n.iconTags.every((k) => VALID_ICON_TAGS.includes(k)), `模板 ${tpl.id} 的 iconTags 非法：${JSON.stringify(n.iconTags)}`);
+        assert.equal(new Set(n.iconTags).size, n.iconTags.length, `模板 ${tpl.id} iconTags 有重复`);
+      }
+      if (n.tags !== undefined) {
+        sawTags += 1;
+        assert.ok(Array.isArray(n.tags) && n.tags.length > 0 && n.tags.every((t) => typeof t === 'string' && t.trim() && !/^#/.test(t)), `模板 ${tpl.id} 的 tags 非法：${JSON.stringify(n.tags)}`);
+        // 服务端 / 搜索读取 tags 时接受字符串或 { text } 两种形态
+        assert.ok(n.tags.every((t) => typeof t === 'string'));
+      }
+    }
+  }
+  assert.ok(sawPriority >= 8 && sawIconTags >= 8 && sawTags >= 2, `内置模板应体现重要程度/图示标签/标签能力：${JSON.stringify({ sawPriority, sawIconTags, sawTags })}`);
+
+  // 新模板：精读笔记（文章 / 网页 / 论文）
+  const dr = findTemplate('deep-reading');
+  assert.ok(dr && dr.icon === '📖' && /精读/.test(dr.name) && /tag:|悬停预览|复制引用/.test(dr.desc), '应内置「精读笔记」模板并在描述里说明新能力');
+  const dd = buildTemplateData(dr);
+  assert.deepEqual(dd.nodeData.tags, ['精读']);
+  assert.deepEqual(dd.nodeData.aliases, ['精读笔记', '文献笔记']);
+  const flat = [];
+  (function walk(n) { flat.push(n); for (const c of n.children || []) walk(c); })(dd.nodeData);
+  assert.ok(flat.some((n) => n.priority === 5 && n.iconTags?.includes('star')), '精读笔记应有核心 + 常看的重要节点');
+  assert.ok(flat.some((n) => n.tags?.includes('待查') && n.iconTags?.includes('ask')), '精读笔记应有「待查」标签 + 疑问图示');
+  assert.ok(flat.filter((n) => typeof n.note === 'string' && n.note.length > 10).length >= 3, '精读笔记应有若干提示备注');
+
+  // toNode 清洗：非法 priority / iconTags / 重复 tags / 前后空白 / 开头的 #
+  const cleaned = buildTemplateData({
+    name: '清洗测试', rootTags: ['  标签甲 ', '标签甲', '#标签乙', ''], priority: 9, iconTags: ['hot', 'hot', 'nope', 'star'],
+    children: [{ topic: '子', tags: [{ text: '对象标签' }], priority: 2, aliases: ['别名一', '别名一'] }],
+  });
+  assert.deepEqual(cleaned.nodeData.tags, ['标签甲', '标签乙']);
+  assert.equal(cleaned.nodeData.priority, undefined, '非法 priority 应被丢弃');
+  assert.deepEqual(cleaned.nodeData.iconTags, ['hot', 'star']);
+  const child = cleaned.nodeData.children[0];
+  assert.deepEqual(child.tags, ['对象标签']);
+  assert.equal(child.priority, 2);
+  assert.deepEqual(child.aliases, ['别名一']);
+});
+
 // ---------------- 自定义模板（保存当前图谱为模板）：克隆 / 链接重映射 / 清理附件 / 服务端存取 ----------------
 import fs from 'node:fs';
 import os from 'node:os';

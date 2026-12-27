@@ -4576,7 +4576,7 @@ async function main() {
           hasVisibleDesc: Boolean(m.querySelector('.fm-desc')),
         };
       });
-      assert(menu && menu.builtin.length === 13, '内置模板条目数不对（应为 13 个 = 原有 12 个 + 视频学习模板；音频 / 文档模板已移除）：' + JSON.stringify(menu));
+      assert(menu && menu.builtin.length === 14, '内置模板条目数不对（应为 14 个 = 12 个通用 + 视频学习 + 精读笔记）：' + JSON.stringify(menu));
       assert(menu.hasEmpty && menu.hasSave && menu.del === 0, '自定义模板空态 / 保存入口不对：' + JSON.stringify(menu));
       assert(/ui-[a-z-]+\.png/.test(menu.firstIcon || ''), '模板菜单行缺少 soft-clay 图标：' + menu.firstIcon);
       assert(menu.firstTitle.length > 4 && !menu.hasVisibleDesc, '模板行说明应只在鼠标悬停时显示（data-tip，不常驻 fm-desc）：' + JSON.stringify(menu));
@@ -4588,8 +4588,10 @@ async function main() {
       const built = await p.evaluate(() => ({
         nodes: document.querySelectorAll('#map .me-tpc').length,
         menu: Boolean(document.querySelector('.template-menu')),
+        badges: document.querySelectorAll('#map .ml-ibadges .ml-ib').length,
       }));
       assert(built.nodes >= 10 && !built.menu, '内置模板新建失败：' + JSON.stringify(built));
+      assert(built.badges >= 8, '读书笔记模板应自带重要程度 / 图示标签徽章（≥8 个）：' + JSON.stringify(built));
       const list1 = await mutApi('/api/maps');
       const madeBook = (list1.maps || []).find((m) => m.title === '读书笔记');
       assert(madeBook && madeBook.nodeCount >= 10, '内置模板新图未落盘：' + JSON.stringify(madeBook));
@@ -4597,7 +4599,7 @@ async function main() {
       // 3b) 视频学习模板（新增模板里唯一保留的）：示例视频拆成 0–1 秒 / 1–2 秒两个片段子节点，两段各有视频感受
       await p.click('#btnTemplate'); await sleep(350);
       const tplBuiltinIds = await p.evaluate(() => [...document.querySelectorAll('.template-menu .fm-row')].map((r) => r.id));
-      assert(tplBuiltinIds.includes('tm-builtin-video-note') && !tplBuiltinIds.includes('tm-builtin-audio-note') && !tplBuiltinIds.includes('tm-builtin-doc-reading'), '模板菜单应只保留视频学习（去掉音频 / 文档精读）：' + JSON.stringify(tplBuiltinIds));
+      assert(tplBuiltinIds.includes('tm-builtin-video-note') && tplBuiltinIds.includes('tm-builtin-deep-reading') && !tplBuiltinIds.includes('tm-builtin-audio-note'), '模板菜单应包含视频学习 + 精读笔记（没有音频模板）：' + JSON.stringify(tplBuiltinIds));
       await p.click('#tm-builtin-video-note');
       await p.waitForFunction(() => document.getElementById('mapTitle')?.textContent === '视频学习笔记', { timeout: 15000 });
       await sleep(1300);
@@ -4706,7 +4708,7 @@ async function main() {
       assert(stillThere && stillThere.nodeCount === 4, '删除模板误伤已创建的新图');
       await p.keyboard.press('Escape'); await sleep(150);
       assert(await p.evaluate(() => !document.querySelector('.template-menu')), 'Esc 未关闭模板菜单');
-      return `界面图标全换 soft-clay ✓ · 模板 ▾ 内置 13 个（新增模板只保留视频学习）· 内置「读书笔记」新建 ${built.nodes} 节点 · 视频学习模板实渲染 ${videoTpl.videos} 个视频（原视频 + 片段 0–1 秒 / 1–2 秒，${videoTpl.clips} 个片段卡片，两段各有视频感受）+ 示例视频可访问 ${mediaTypes.join('/')} · 保存自定义模板「${tplName}」（4 节点，保留 priority/iconTags/note/links，去掉 study）· 自定义新建换新 ID + 内部链接 ${newMeta.id.slice(0, 6)}…:${nSub.id.slice(0, 6)}… 重映射 + 外部链接保留 · 删除模板回空态`;
+      return `界面图标全换 soft-clay ✓ · 模板 ▾ 内置 14 个（含视频学习 + 精读笔记；读书笔记自带重要程度/图示标签徽章）· 内置「读书笔记」新建 ${built.nodes} 节点 · 视频学习模板实渲染 ${videoTpl.videos} 个视频（原视频 + 片段 0–1 秒 / 1–2 秒，${videoTpl.clips} 个片段卡片，两段各有视频感受）+ 示例视频可访问 ${mediaTypes.join('/')} · 保存自定义模板「${tplName}」（4 节点，保留 priority/iconTags/note/links，去掉 study）· 自定义新建换新 ID + 内部链接 ${newMeta.id.slice(0, 6)}…:${nSub.id.slice(0, 6)}… 重映射 + 外部链接保留 · 删除模板回空态`;
     } finally {
       await p.close().catch(() => {});
       await mutApi('/api/templates').then((r) => { for (const t of r.templates || []) mutApi('/api/templates/' + encodeURIComponent(t.id), { method: 'DELETE' }).catch(() => {}); }).catch(() => {});
