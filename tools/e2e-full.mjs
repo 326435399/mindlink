@@ -4,8 +4,8 @@
 // - 写入实例：克隆真实库中的代表知识图谱（含真实图片附件）+ 测试夹具，验证全部写操作与浏览器交互；
 // - 不修改真实 vault；在隔离的临时库里测试新建/编辑/删除/导入/导出/粘贴等。
 // 运行：node tools/e2e-full.mjs [--out <Markdown 报告路径，默认 kb/e2e-full-report.md>]
-// - 默认写到 kb/（不进 git），避免每次跑验收都把已跟踪的 docs/功能测试报告.md 改脏；
-// - 需要更新 docs/功能测试报告.md 时显式传 --out docs/功能测试报告.md
+// - 默认写到 kb/（已加入 .gitignore），避免每次跑验收都把报告提交进仓库；
+// - 需要另存报告时显式传 --out <路径>
 import { spawn, spawnSync } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';

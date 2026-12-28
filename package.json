@@ -2,8 +2,20 @@
   "name": "weave",
   "version": "0.26.0",
   "description": "Weave：Windows 桌面版本地优先知识库（知识图谱 / 星空图谱），逻辑图式布局 + 双向链接 + 跨文件全局搜索 + 视频学习工具台",
+  "author": "Weave contributors",
+  "license": "MIT",
+  "homepage": "https://github.com/326435399/mindlink#readme",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/326435399/mindlink.git"
+  },
+  "bugs": {
+    "url": "https://github.com/326435399/mindlink/issues"
+  },
+  "engines": {
+    "node": ">=20"
+  },
   "type": "module",
-  "private": true,
   "scripts": {
     "start": "node server.js",
     "dev": "node --watch server.js",
@@ -13,7 +25,8 @@
     "test:e2e": "node tools/e2e-full.mjs",
     "test:e2e:desktop": "node tools/e2e-desktop.mjs",
     "test:all": "npm test && node tools/e2e-full.mjs",
-    "bench": "node tools/bench.mjs"
+    "bench": "node tools/bench.mjs",
+    "screenshots": "node tools/make-screenshots.mjs"
   },
   "keywords": [
     "mindmap",
@@ -21,7 +34,6 @@
     "knowledge",
     "bidirectional-links"
   ],
-  "license": "MIT",
   "dependencies": {
     "fflate": "^0.8.4",
     "mammoth": "^1.13.1",
