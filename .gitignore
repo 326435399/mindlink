@@ -18,3 +18,6 @@ vault/.history/
 vault/.history.git/
 # 「知识库位置」在界面里切换后记住的路径（本机运行时配置）
 .weave-location.json
+
+# 内部开发档案（不随公开仓库发布）
+/internal/
